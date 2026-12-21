@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { objects } from './objects.js';
+import { analysis, validateEnvelope } from './native.js';
 
 export function failure(statusCode, message, remoteState = 'notStarted') {
   return Object.assign(new Error(message), { statusCode, remoteState });
@@ -27,7 +29,11 @@ export function conversations(home) {
     CREATE TABLE IF NOT EXISTS pending (
       accountId TEXT PRIMARY KEY REFERENCES owners(accountId), taskId TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS analyses (
+      id TEXT PRIMARY KEY REFERENCES conversations(id), refs TEXT NOT NULL
+    );
   `);
+  const business = objects(db);
 
   function blocked(account) {
     const owner = db.prepare('SELECT * FROM owners WHERE accountId = ? OR fingerprint = ?')
@@ -40,13 +46,15 @@ export function conversations(home) {
     }
   }
 
-  function lookup(input, accountId = input.accountId) {
-    if (input.operation !== 'continue') return;
-    const row = db.prepare('SELECT * FROM conversations WHERE id = ?').get(input.conversationId);
-    if (!row || (accountId !== undefined && accountId !== row.accountId)) {
+  function lookup(name, input, accountId = input.accountId) {
+    if (!input.conversationId) return business.lookup(name, input, accountId);
+    const row = db.prepare('SELECT * FROM conversations LEFT JOIN analyses USING(id) WHERE id = ?').get(input.conversationId);
+    if (!row || (accountId !== undefined && accountId !== row.accountId)
+        || (name === 'gemini.analyze') !== (row.refs !== null)) {
       throw failure(404, 'Conversation unavailable');
     }
     if (row.turnId !== input.expectedTurnId) throw failure(409, 'Conversation turn changed');
+    row.refs = JSON.parse(row.refs ?? '[]');
     return row;
   }
 
@@ -65,33 +73,48 @@ export function conversations(home) {
     db.prepare('DELETE FROM pending WHERE accountId = ?').run(account.id);
   }
 
-  function finish(account, previous, expectedModel, result) {
+  function saveConversation({ account, previous, expectedModel, result, name, input, refs }) {
     const { externalConversationId, turnId, text, model } = result ?? {};
     if (![externalConversationId, turnId, model, text].every(valid)
-        || (expectedModel && model !== expectedModel)
+        || (expectedModel && model !== expectedModel) || result.artifacts?.length
+        || (result.parentTurnId !== undefined && result.parentTurnId !== (previous?.turnId ?? null))
         || (previous && (previous.externalId !== externalConversationId || previous.turnId === turnId))) {
       throw failure(503, 'Invalid Gemini reply', 'unknown');
     }
     const conversationId = previous?.id ?? randomUUID();
+    if (previous) {
+      const update = db.prepare('UPDATE conversations SET turnId = ? WHERE id = ? AND accountId = ? AND turnId = ?');
+      if (update.run(turnId, conversationId, account.id, previous.turnId).changes !== 1) {
+        throw failure(409, 'Conversation turn changed', 'unknown');
+      }
+    } else {
+      db.prepare('INSERT INTO conversations VALUES (?, ?, ?, ?)')
+        .run(conversationId, account.id, externalConversationId, turnId);
+    }
+    const data = { conversationId, externalConversationId, turnId, parentTurnId: previous?.turnId ?? null, text, model };
+    if (name === 'gemini.analyze') {
+      Object.assign(data, analysis(input, result, refs));
+      db.prepare('INSERT INTO analyses VALUES (?,?) ON CONFLICT(id) DO UPDATE SET refs=excluded.refs')
+        .run(conversationId, JSON.stringify(refs));
+    }
+    return data;
+  }
+
+  function finish(context) {
+    const { name, account, input, expectedModel, result, readOnly } = context;
+    validateEnvelope(account, input, expectedModel, result);
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (previous) {
-        const update = db.prepare('UPDATE conversations SET turnId = ? WHERE id = ? AND accountId = ? AND turnId = ?');
-        if (update.run(turnId, conversationId, account.id, previous.turnId).changes !== 1) {
-          throw failure(409, 'Conversation turn changed', 'unknown');
-        }
-      } else {
-        db.prepare('INSERT INTO conversations VALUES (?, ?, ?, ?)')
-          .run(conversationId, account.id, externalConversationId, turnId);
-      }
-      clear(account);
+      const output = ['gemini.chat', 'gemini.analyze'].includes(name)
+        ? saveConversation(context) : business.finish(context);
+      if (!readOnly) clear(account);
       db.exec('COMMIT');
+      return output;
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
     }
-    return { conversationId, externalConversationId, turnId, parentTurnId: previous?.turnId ?? null, text, model };
   }
 
-  return { blocked, lookup, bind, begin, clear, finish, close: () => db.close() };
+  return { blocked, lookup, bind, begin, clear, finish, source: business.source, close: () => db.close() };
 }

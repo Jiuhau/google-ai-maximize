@@ -1,9 +1,12 @@
-import { BrowserError } from './session.js';
+import { BrowserStageError } from './session.js';
 
 // Runs inside an isolated tab. The raw account label never leaves the page.
 async function inspect(path, expected, options, action) {
   const onTarget = () => location.origin === 'https://gemini.google.com'
-    && location.pathname === path && !location.search && !location.hash;
+    && (location.pathname === path || (options.allowConversationPath &&
+      location.pathname.startsWith(path + '/') &&
+      /^[a-zA-Z0-9_-]{1,128}$/.test(location.pathname.slice(path.length + 1))))
+    && !location.search && !location.hash;
   const visible = element => element.checkVisibility({ visibilityProperty: true, opacityProperty: true })
     && element.getClientRects().length > 0;
   const all = (selector, root = document) => [...root.querySelectorAll(selector)].filter(visible);
@@ -45,8 +48,8 @@ export async function readPage(page, action, signal, { path = page.path, identit
     model: 'Gemini mode is unavailable or has changed.',
   };
   if (!/^[a-f0-9]{64}$/.test(value?.identity) || value.error || (identity && value.identity !== identity)) {
-    const error = new BrowserError(Object.hasOwn(problems, value?.error) ? problems[value.error] : 'Cannot verify Gemini page.',
-      value?.error === 'stale' ? 409 : 503);
+    const error = new BrowserStageError(options.phase ?? 'read', 'evaluate', value?.error === 'stale' ? 409 : 503);
+    error.message += ' ' + (Object.hasOwn(problems, value?.error) ? problems[value.error] : 'Cannot verify Gemini page.');
     if (beforeDispatch && Object.hasOwn(problems, value?.error)) error.preSubmit = true;
     throw error;
   }

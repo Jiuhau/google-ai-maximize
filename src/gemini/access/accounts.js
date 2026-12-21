@@ -1,19 +1,46 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
+import { definitions } from '../contracts.js';
 
-// Only operations with local result validation and durable ownership handling.
-export const implemented = new Map([['gemini.chat', ['new', 'continue']]]);
+export function routes(registry) {
+  const available = new Map();
+  for (const contract of definitions) {
+    const tool = registry.find(item => item.name === contract.name);
+    if (!tool) continue;
+    if (tool === contract) {
+      available.set(tool.name, [...tool.operations]);
+      continue;
+    }
+    const shape = tool.schemaFor(tool.operations).shape;
+    const ops = contract.operations.filter(op => {
+      if (!tool.operations.includes(op)) return false;
+      // Do not publish a route through an incomplete/older registry (e.g. search without query).
+      return Object.entries(contract.schemaFor([op]).shape)
+        .every(([key, field]) => field.isOptional() || Object.hasOwn(shape, key));
+    });
+    if (ops.length) available.set(contract.name, ops);
+  }
+  return available;
+}
+
+export const implemented = routes(definitions);
 
 const label = z.string().min(1).max(256).regex(/^[^\s@\p{Cc}]+$/u);
 const accountSchema = z.strictObject({
   id: label,
-  browser: z.string().min(1).max(256).regex(/^[^\p{Cc}]+$/u).refine(v => v.trim() === v),
+  transport: z.enum(['browser', 'local']).default('browser'),
+  browser: z.string().min(1).max(256).regex(/^[^\p{Cc}]+$/u).refine(v => v.trim() === v).optional(),
+  endpoint: z.string().regex(/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/)
+    .refine(v => Number(v.split(':').at(-1)) <= 65535).optional(),
+  tokenEnv: z.string().regex(/^GAM_LOCAL_[A-Z0-9_]{1,100}$/).optional(),
   profile: z.string().regex(/^\d+$/).optional(),
   identity: label,
   enabled: z.boolean().default(false),
   verified: z.record(z.string(), z.array(z.string())).default({}),
-});
+}).refine(a => a.transport === 'local'
+  ? Boolean(a.endpoint && a.tokenEnv)
+  : Boolean(a.browser && !a.endpoint && !a.tokenEnv));
 const configSchema = z.strictObject({ accounts: z.array(accountSchema) });
 
 export function accountReader(home, definitions) {
@@ -83,7 +110,8 @@ export function unavailable(account, reason) {
   };
 }
 
-export function assess(account, response) {
+export function assess(account, response, registry = implemented) {
+  if (!account.enabled) return unavailable(account, 'Disabled');
   const now = Date.now();
   const result = probeSchema.safeParse(response);
   if (!result.success || result.data.identity !== account.identity) {
@@ -106,8 +134,9 @@ export function assess(account, response) {
   const supportedOperations = {};
   const billingSafe = response.paidFallbackDisabled === true;
   if (billingSafe && !exhausted && features.success) {
-    for (const [name, ops] of implemented) {
-      const supported = ops.filter(op => account.verified[name]?.includes(op) && capabilities[name]?.includes(op));
+    for (const [name, ops] of registry) {
+      const supported = ops.filter(op => account.verified[name]?.includes(op) && capabilities[name]?.includes(op)
+        && (!activatesSchedule(name, op) || response.schedulePaidFallbackDisabled === true));
       if (supported.length) supportedOperations[name] = supported;
     }
   }
@@ -121,4 +150,8 @@ export function assess(account, response) {
     windows, checkedAt: new Date(observed).toISOString(), expiresAt: new Date(expires).toISOString(),
     supportedOperations, ...(model && { model }), ...(reason && { reason }),
   };
+}
+
+export function activatesSchedule(name, op) {
+  return name === 'gemini.schedule' && ['create', 'update', 'resume'].includes(op);
 }
