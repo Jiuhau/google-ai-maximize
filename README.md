@@ -1,8 +1,12 @@
 # Google AI Maximize
 
-面向 Google AI 订阅用户的 Windows 本地常驻服务，旨在通过统一的命令行和 MCP 接口使用 Google AI 能力。
+Windows 本地服务。命令行（CLI）和 MCP 客户端共用工具开关、任务队列和历史记录。可以用 `test.echo` 在本机验证整个任务流程，无需 Google 账号或订阅。
 
-**当前是框架首版。** 仅提供用于验证任务流程的 `test.echo` 测试工具，尚未接入任何实际 Google AI 产品。运行测试工具无需 Google 账号或订阅。
+**Gemini 操作默认不可用，尚无通过真实验收的操作。** 项目已定义 13 个候选工具的输入和校验规则。账号准入层目前只处理 `gemini.chat` 的新建和续聊。离线测试使用模拟响应，无法验证真实账号的功能、独立额度或费用归属。
+
+只有逐项验收过的操作才允许登记。服务还要核对账号身份、实际支持的操作、5 小时和每周两个额度窗口，以及付费回退是否明确关闭。费用状态未知时，管理清单保留已核实的额度，调用清单隐藏相关操作。服务不会自动切换到付费 API、购买额度或绕过平台权限。
+
+> 当前集成版本尚缺 Gemini 适配器，完整服务暂不能启动。下方启动和连接步骤适用于模块齐备的版本。
 
 ## 快速开始
 
@@ -20,9 +24,10 @@ npm start
 ```powershell
 node src/main.js status
 node src/main.js tools
+node src/main.js tools --available
 ```
 
-`status` 输出中的 `mcpUrl` 和 `connectionFile` 分别是 MCP 服务地址和连接信息文件路径。
+`status` 显示 MCP 地址和连接文件路径。`tools` 查看管理清单，包含候选工具、开关、账号状态和不可用原因。`tools --available` 只列出当前可调用的工具。没有配置账号时，默认只应看到 `test.echo` 可用。
 
 ## 提交任务
 
@@ -59,25 +64,39 @@ node src/main.js cancel $id
 
 `get` 查询任务详情，`list` 列出任务，`cancel` 请求取消任务。测试任务成功后，`result.text` 包含输入文本；启用 `writeFile` 时，`result.artifact` 包含生成的文件路径。
 
-## 工具开关
+## 额度池与工具开关
 
-工具支持额度池和单项两级开关。测试工具归属 `test` 池。
+`gemini` 是 Gemini 主池，`test` 是本地测试池。以下命令演示如何关闭、恢复主池和单项工具，以及检查实际可用清单。
 
 ```powershell
-node src/main.js pool test off
-node src/main.js pool test on
-node src/main.js tool test.echo off
-node src/main.js tool test.echo on
-node src/main.js tools
+node src/main.js pool gemini off
+node src/main.js pool gemini on
+node src/main.js tool gemini.chat off
+node src/main.js tool gemini.chat on
+node src/main.js tools --available
 ```
 
-- 两级开关均在服务重启后保留。
-- 关闭额度池会禁用池内所有工具，包括之后加入该池的新工具，同时保留各工具自身的开关偏好。
-- 禁用工具后，CLI 和 MCP 均拒绝该工具的新调用，已接受的任务继续执行，历史任务仍可查询。MCP 客户端需要重新获取工具列表以看到变化。
+- 两级开关初始均为开启，修改后在服务重启时保留。关闭额度池会禁用池内所有工具，保留单项偏好。测试池与主池互不影响。
+- 管理清单中，`enabled` 表示开关偏好，`effective` 表示当前可用状态。查看 Gemini 工具的 `operations` 确认可用操作，查看工具和账号的 `reason` 排查不可用原因。打开开关不会授予账号权限或增加额度。
+- 服务受理新请求和实际执行前都会检查开关。关池后仍能查询历史任务。关池或本地取消无法保证已发出的远端请求停止，状态未知时请先核对，避免重复提交。
 
 ## 接入 MCP 客户端
 
-服务使用 Streamable HTTP，MCP 端点为 `/mcp`。
+### Codex 和其他 stdio 客户端
+
+先启动本地服务，再让客户端以 `node` 为命令、仓库内 `src/stdio.js` 的绝对路径为唯一参数。Codex 的 TOML 配置示例如下，请将占位路径改为实际路径。
+
+```toml
+[mcp_servers.google_ai_maximize]
+command = "node"
+args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
+```
+
+转接器从本地连接文件读取端口和令牌，无需在客户端填写令牌。自定义数据目录时，服务和客户端须使用相同的 `GAM_HOME`。连接后可在客户端发现 `test_echo`，对应 CLI 的 `test.echo`。工具清单变化时转接器会通知支持刷新的客户端。如仍显示旧清单，请重新发现工具或重新连接。详见 [stdio 转接与刷新机制](docs/stdio.md)。
+
+### 直接连接 Streamable HTTP
+
+MCP 端点为 `/mcp`。直接连接时工具名保留点号，客户端需主动重新获取工具清单。
 
 连接信息存于 `GAM_HOME` 下的 `connection.json`，默认目录为 `%LOCALAPPDATA%\Google AI Maximize`。该文件包含 `url` 和 `token`。数据目录应是本机当前用户可信、可写的目录，不与其他用户共享。任务历史保存在该目录下的 SQLite 数据库中，包含任务输入、结果及错误信息，生成的成品保存在 `artifacts` 下。
 
@@ -100,7 +119,13 @@ $mcpUrl = $conn.url.TrimEnd('/') + '/mcp'
 
 每次启动使用随机端口和新的令牌。服务重启后应重新读取连接信息并更新客户端配置。连接令牌仅供本机使用，请勿外传或提交到仓库。
 
-通过 MCP 调用工具会返回任务信息，可使用任务资源 URI `tasks:///<id>` 读取任务详情。
+两种方式调用工具都会返回任务信息，可使用任务资源 URI `tasks:///<id>` 读取详情。
+
+## 模块文档
+
+- [账号、额度与未决提交](docs/accounts.md) 介绍本地配置、操作验收、账号绑定和离线核对步骤。
+- [stdio 转接](docs/stdio.md) 说明客户端配置、工具别名、发现通知和传输限制。
+- [工具契约与任务运行](docs/runtime.md) 说明候选工具、请求防重、任务状态和离线验证。
 
 ## 扩展工具
 
@@ -115,9 +140,9 @@ $mcpUrl = $conn.url.TrimEnd('/') + '/mcp'
 | `inputSchema` | Zod 对象结构，声明并校验工具输入。若支持幂等请求，可声明可选的字符串 `requestId` |
 | `execute(input, { signal, writeArtifact })` | 异步执行能力并返回可 JSON 序列化的结果，抛出错误表示任务失败 |
 
-在 `src/main.js` 的 `serve()` 中导入新增模块，将工具对象加入传给 `createStore()` 的工具数组。重启后 CLI 和 MCP 就能使用该工具，无需分别实现接口。工具名称与额度池 ID 应保持稳定，开关偏好通过这些 ID 持久保存；功能分组可按业务用途划分。
+本地工具在 `src/main.js` 的 `serve()` 中导入，加入传给 `createStore()` 的工具数组。保持工具名称与额度池 ID 稳定，开关偏好通过这些 ID 持久保存。Gemini 工具还需实现账号准入、适配器和结果校验，并逐项进行真实验收。
 
-执行过程中应在耗时操作前后检查 `signal.throwIfAborted()`，并将 `signal` 传给支持取消的 API，例如 `fetch()`。生成文本成品时，使用 `await writeArtifact('result.txt', text)`，传入单个文件名与 UTF-8 文本，函数将返回该任务目录中的文件路径。将路径放入结果对象供用户查询。
+执行过程中应在耗时操作前后检查 `signal.throwIfAborted()`，并将 `signal` 传给支持取消的 API，例如 `fetch()`。保存成品时，使用 `writeArtifact(name, data)`，传入单个文件名与 UTF-8 文本或 `Uint8Array`。将返回的本地路径放入结果对象供用户查询。
 
 开发完成后运行 `npm test`，再启动服务，通过 `node src/main.js tools` 检查注册情况，使用 `node src/main.js run <工具名> <JSON>` 提交并用 `get` 查询结果。
 
