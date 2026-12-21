@@ -38,6 +38,7 @@ function browserFixture({ wrongIdentity = false } = {}) {
         let current = target;
         let selected = false;
         let composed = false;
+          let searchSelected = false;
           let researchOpened = false;
           let researchSelected = false;
           let researchPrepared = false;
@@ -72,7 +73,17 @@ function browserFixture({ wrongIdentity = false } = {}) {
             if (action === 'findPage') {
               assert.equal(o.search, true);
               assert.equal(o.prompt, 'Find fixture evidence');
-              if (o.phase === 'preflight' || o.phase === 'compose') return reply({ count: 0 });
+              if (o.phase === 'preflight') return reply({ count: 0 });
+              if (o.phase === 'select-search') {
+                assert.equal(typeof beforeDispatch, 'function');
+                beforeDispatch();
+                searchSelected = true;
+                return reply({ selected: true });
+              }
+              if (o.phase === 'compose') {
+                assert.ok(searchSelected);
+                return reply({ count: 0 });
+              }
               if (o.phase === 'submit') return dispatch('search', '/app/search-native');
               if (o.phase === 'reply') return reply({ turnId: 'search-turn', text: 'Fixture evidence', model,
                 sources: [source], citations: [{ url: source.url, answerSpan: 'Fixture evidence' }] });

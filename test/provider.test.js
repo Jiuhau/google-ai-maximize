@@ -324,7 +324,7 @@ test('a lost browser reply blocks the account across restart until offline relea
   const receipt = suffix => readFileSync(join(f.home, 'gemini-receipts', key + suffix), 'utf8');
   const attempt = JSON.parse(receipt('.json'));
   assert.ok(Number.isFinite(Date.parse(attempt.attemptedAt)));
-  assert.deepEqual(attempt, { taskId: task.id, attemptedAt: attempt.attemptedAt, externalConversationId: null });
+  assert.deepEqual(attempt, { taskId: task.id, attemptedAt: attempt.attemptedAt, externalConversationId: null, model: 'Auto' });
   const remote = receipt('.remote.json');
   assert.deepEqual(JSON.parse(remote), { taskId: task.id, externalConversationId: 'remote' });
   assert.deepEqual(maintain('list'), [{ accountId: account.id, taskId: task.id }]);
