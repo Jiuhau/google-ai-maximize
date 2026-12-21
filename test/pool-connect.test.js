@@ -151,6 +151,73 @@ test('one session, synchronous authorization, asset and artifact callbacks, dura
   await assert.rejects(f.run(name, input, { readAsset: async () => ({}) }), { remoteState: 'notStarted' });
 });
 
+test('native search, analysis upload and media preparation preserve the single submission grant', async t => {
+  const { execute: searchFeature } = await import('../src/gemini/features/search.js');
+  const { execute: analyzeFeature } = await import('../src/gemini/features/analyze.js');
+  const { execute: podcastFeature } = await import('../src/gemini/features/podcast.js');
+  const asset = { filename: 'source.txt', mimeType: 'text/plain', bytes: Buffer.from('hello') };
+  const url = 'https://example.org/source';
+  const pcm = Buffer.alloc(8044);
+  pcm.write('RIFF'); pcm.writeUInt32LE(pcm.length - 8, 4); pcm.write('WAVEfmt ', 8);
+  pcm.writeUInt32LE(16, 16); pcm.writeUInt16LE(1, 20); pcm.writeUInt16LE(1, 22);
+  pcm.writeUInt32LE(8000, 24); pcm.writeUInt32LE(8000, 28); pcm.writeUInt16LE(1, 32);
+  pcm.writeUInt16LE(8, 34); pcm.write('data', 36); pcm.writeUInt32LE(8000, 40);
+  for (const [name, input, feature, expectedPrepare] of [
+    [search, query, searchFeature, 3],
+    ['gemini.analyze', { operation: 'analyze', requestId: 'analysis', inputRefs: ['asset'], prompt: 'read' }, analyzeFeature, 1],
+    ['gemini.podcast', { operation: 'generate', requestId: 'audio', inputRefs: ['asset'], prompt: 'read' }, podcastFeature, 4],
+  ]) {
+    const f = fixture(t, { [name]: [input.operation] }, feature);
+    let selections = 0, prepares = 0, sends = 0, uploads = 0;
+    f.app.evaluate = async (expression, signal, guard, phase) => {
+      guard?.();
+      if (phase === 'conversation-path') return '/app/remote';
+      const reply = { text: 'fact', model: 'Auto', turnId: 'turn', sources: [{ url, title: 'source' }],
+        citations: [{ url, answerSpan: 'fact' }] };
+      const data = {
+        preflight: { count: 0, uploadSelector: 'input-area input[type=file]' },
+        'select-search': () => ({ selected: ++selections === 3 }),
+        'upload-status': { ready: true },
+        probe: () => ({ selected: ++selections === 3 }),
+        read: { ready: true, upload: 'input-area input[type=file]' },
+        compose: { count: 0, composed: true }, submit: { submitted: true },
+        reply: name === search ? reply : name === 'gemini.analyze' ? {
+          ...reply, attachment: asset.filename, text: '{"answer":"hello","evidence":[{"quote":"hello","line":1}]}',
+        } : { selector: 'model-response button' },
+      }[phase];
+      assert.ok(data, phase);
+      return { identity, ...(typeof data === 'function' ? data() : data) };
+    };
+    f.app.upload = async (_, files) => { assert.deepEqual(files, [asset]); assert.ok(prepares > 0); uploads++; };
+    f.app.download = async () => pcm;
+    const result = await f.run(name, input, {
+      beforePrepare() { assert.equal(sends, 0); prepares++; },
+      beforeSend() { assert.equal(++sends, 1); },
+      readAsset: async () => asset,
+      writeArtifact: filename => join(f.home, filename),
+    });
+    assert.equal(prepares, expectedPrepare);
+    assert.equal(sends, 1);
+    assert.equal(uploads, name === search ? 0 : 1);
+    assert.equal(result.externalConversationId, 'remote');
+    assert.ok(f.records().some(row => row.externalConversationId === 'remote'));
+  }
+});
+
+test('preparation never grants markAttempt and authorization is rechecked before submission', async t => {
+  for (const [action, allowedSend] of [
+    [c => { c.beforePrepare(); c.markAttempt(); }, true],
+    [c => { c.beforeSend(); c.beforePrepare(); c.markAttempt(); }, true],
+    [c => { c.beforePrepare(); c.beforePrepare(); submit(c); }, false],
+  ]) {
+    const f = fixture(t, { [search]: ['search'] }, action);
+    await assert.rejects(f.run(search, query, { beforePrepare: () => true, beforeSend: () => allowedSend }),
+      { remoteState: 'notStarted' });
+    assert.deepEqual(f.records(), []);
+  }
+});
+
+
 test('only explicit trusted approval passes and never overrides feature checks', async t => {
   const f = fixture(t, { [research]: ['confirmPlan', 'plan'], 'gemini.agent': ['confirmAction'], 'gemini.schedule': ['pause'] }, async c => {
     assert.equal(c.confirmed, true);
@@ -339,10 +406,14 @@ test('an existing report can be exported locally without a remote dispatch recei
       artifacts: [{ path, filename: 'report.md', mimeType: 'text/markdown', sizeBytes: 6 }] };
   });
   const result = await f.run(research, { operation: 'export', requestId: 'export', versionId: 'v1',
-    externalConversationId: 'remote', format: 'markdown' }, { writeArtifact: file => join(f.home, file) });
+    externalConversationId: 'remote', format: 'markdown' }, {
+    beforePrepare() { f.events.push('prepare'); },
+    beforeSend() { assert.fail('Local export must not authorize a remote send'); },
+    writeArtifact: file => join(f.home, file),
+  });
   assert.equal(result.artifacts.length, 1);
   assert.deepEqual(f.records(), []);
-  assert.deepEqual(f.events, ['open', 'check', 'close']);
+  assert.deepEqual(f.events, ['open', 'prepare', 'close']);
 });
 
 test('availability requires actual upload/download methods in addition to base mode and verification', async t => {

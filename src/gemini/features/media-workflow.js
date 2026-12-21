@@ -175,7 +175,7 @@ export async function executeMedia(ctx, operations) {
   const authorize = () => {
     signal.throwIfAborted();
     if (Date.now() >= deadline) fail('Media preflight expired.', 503);
-    const allowed = ctx.beforeSend();
+    const allowed = (ctx.beforePrepare ?? ctx.beforeSend)();
     if (allowed === false || allowed?.then) fail('Media authorization changed.', 403);
   };
   for (let attempt = 0; attempt < 4; attempt++) {

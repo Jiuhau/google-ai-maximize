@@ -125,7 +125,7 @@ export async function createStudio(ctx, spec) {
   const authorizeSelection = () => {
     signal.throwIfAborted();
     if (Date.now() >= deadline) throw new BrowserError('Studio preflight expired.');
-    const allowed = ctx.beforeSend();
+    const allowed = (ctx.beforePrepare ?? ctx.beforeSend)();
     if (allowed === false || allowed?.then) throw new BrowserError('Studio authorization changed.', 403);
   };
   if (!(await read('probe', { beforeDispatch: authorizeSelection })).opened

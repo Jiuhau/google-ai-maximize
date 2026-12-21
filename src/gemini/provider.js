@@ -167,7 +167,7 @@ function accountKey(a) {
 
 function dispatchContext(entry, account, name, input, options, signal, receipt) {
   const { session, app: page, report, deadline } = entry;
-  const { taskId, beforeSend: check, writeArtifact, readAsset, confirmed } = options;
+  const { taskId, beforeSend: check, beforePrepare: prepareCheck = check, writeArtifact, readAsset, confirmed } = options;
   const { operation } = input;
   const query = isQuery(name, operation);
   // These operations save a verified, existing report/download locally.
@@ -187,19 +187,31 @@ function dispatchContext(entry, account, name, input, options, signal, receipt) 
     }
   }
 
-  function beforeSend() {
-    authorized = false;
+  function checkAuthorization(callback) {
     current();
-    if (attempted) throw new BrowserError('Duplicate Gemini submission.', 409);
-    if (name !== 'gemini.chat' && !query && typeof check !== 'function') {
+    if (name !== 'gemini.chat' && !query && typeof callback !== 'function') {
       throw new BrowserError('Missing Gemini authorization check.', 403);
     }
-    const allowed = check?.();
+    const allowed = callback?.();
     if (allowed === false || allowed?.then) {
       if (allowed?.then) Promise.resolve(allowed).catch(() => {});
       throw new BrowserError('Gemini authorization changed.', 403);
     }
     current();
+    return true;
+  }
+
+  function beforePrepare() {
+    // Preparation cannot grant a submission or carry a previous grant across.
+    authorized = false;
+    return checkAuthorization(prepareCheck);
+  }
+
+  function beforeSend() {
+    authorized = false;
+    current();
+    if (attempted) throw new BrowserError('Duplicate Gemini submission.', 409);
+    checkAuthorization(check);
     authorized = true;
     queueMicrotask(() => { authorized = false; });
     return true;
@@ -224,7 +236,7 @@ function dispatchContext(entry, account, name, input, options, signal, receipt) 
 
   const ctx = {
     account, name, input, signal, taskId, session, page, model: report.model, deadline,
-    beforeSend, markAttempt, onConversation, confirmed: confirmed === true,
+    beforePrepare, beforeSend, markAttempt, onConversation, confirmed: confirmed === true,
     readAsset: readAsset && (async ref => {
       signal.throwIfAborted();
       const asset = await readAsset(ref);
@@ -233,7 +245,7 @@ function dispatchContext(entry, account, name, input, options, signal, receipt) 
     }),
     writeArtifact: writeArtifact && ((filename, bytes) => {
       signal.throwIfAborted();
-      if (localExport) beforeSend();
+      if (localExport || query) beforePrepare();
       const path = writeArtifact(filename, bytes);
       if (typeof path !== 'string' || !isAbsolute(path) || writes.has(path)) {
         throw new BrowserError('Invalid Gemini artifact location.');

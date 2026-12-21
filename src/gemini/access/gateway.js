@@ -278,13 +278,16 @@ export function createAccess(home, provider, definitions) {
       // The provider may spend time preparing a request. Recheck synchronously
       // immediately before sending, without treating our own pending row as a block.
       let dispatched = false;
-      function beforeSend() {
+      function beforePrepare() {
         checkCurrent(account, combined);
-        if (dispatched) throw failure(409, 'Duplicate Gemini submission', 'unknown');
         if (!allowed(status, name, input)) throw failure(503, 'Gemini eligibility expired');
         assets.verify();
         scheduleGuard(home, name, input, previous, status);
         checkSwitch(assertEnabled);
+      }
+      function beforeSend() {
+        if (dispatched) throw failure(409, 'Duplicate Gemini submission', 'unknown');
+        beforePrepare();
         dispatched = true;
       }
       async function readAsset(ref) {
@@ -298,7 +301,7 @@ export function createAccess(home, provider, definitions) {
       let response;
       try {
         response = await provider.execute(structuredClone(account), name, providerInput(input, previous, origin),
-          { signal: combined, writeArtifact: files.write, readAsset, taskId, beforeSend, confirmed });
+          { signal: combined, writeArtifact: files.write, readAsset, taskId, beforePrepare, beforeSend, confirmed });
       } catch (error) {
         const diagnostic = permissionDiagnostic(error);
         if (readOnly) throw failure(503, diagnostic ?? 'Gemini query failed');

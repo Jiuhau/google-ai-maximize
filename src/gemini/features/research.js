@@ -70,7 +70,7 @@ export async function execute(ctx) {
   }
   function authorizeSelection() {
     checkDeadline();
-    const allowed = ctx.beforeSend();
+    const allowed = (ctx.beforePrepare ?? ctx.beforeSend)();
     if (allowed === false || allowed?.then) fail('Research authorization changed.', 403);
   }
   async function dispatch(action, extra) {

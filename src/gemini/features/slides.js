@@ -40,6 +40,10 @@ export async function execute(ctx) {
   if (!checked.downloadable || checked.externalId !== externalId || checked.versionId !== versionId
     || JSON.stringify(checked.rows) !== JSON.stringify(rows))
     throw new BrowserError('Slides version changed before download.');
+  if (!create && ctx.beforePrepare) {
+    const allowed = ctx.beforePrepare();
+    if (allowed === false || allowed?.then) throw new BrowserError('Slides download authorization changed.', 403);
+  }
   const bytes = await page.download(downloadSelector, signal);
   if (!Buffer.isBuffer(bytes) || bytes.length > 16 * 1024 * 1024
     || !bytes.subarray(0, 8).toString().match(/^%PDF-\d\.\d$/)
