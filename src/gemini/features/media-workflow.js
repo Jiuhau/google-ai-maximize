@@ -5,9 +5,9 @@ import { inspectMedia, maxMediaBytes } from './media-bytes.js';
 
 const fail = (message, status = 422) => { throw new BrowserError(message, status); };
 const config = {
-  'gemini.image': { kind: 'image', labels: ['Create images', '生成图片', '创建图片'], download: ['Download image', '下载图片', 'Download full size image', '下载完整尺寸图片'] },
-  'gemini.video': { kind: 'video', labels: ['Create videos', '生成视频', '创建视频'], download: ['Download video', '下载视频'] },
-  'gemini.music': { kind: 'audio', labels: ['Create music', '生成音乐', '创作音乐'], download: ['Download audio', 'Download music', '下载音频', '下载音乐'] },
+  'gemini.image': { kind: 'image', labels: ['Create images', '制作图片', '生成图片', '创建图片'], download: ['Download image', '下载图片', 'Download full size image', '下载完整尺寸图片'] },
+  'gemini.video': { kind: 'video', labels: ['Create videos', '制作视频', '生成视频', '创建视频'], download: ['Download video', '下载视频'] },
+  'gemini.music': { kind: 'audio', labels: ['Create music', '制作音乐', '生成音乐', '创作音乐'], download: ['Download audio', 'Download music', '下载音频', '下载音乐'] },
   'gemini.podcast': { kind: 'audio', labels: ['Audio Overview', '音频概览'], download: ['Download audio', '下载音频'] },
 };
 
@@ -37,6 +37,7 @@ export async function mediaPage({ all, only, options: o, onTarget }) {
     const inner = item.querySelector('[data-test-id="attachment-name"]');
     return (inner?.innerText || item.getAttribute('title') || item.innerText).trim();
   });
+  const uploaded = attachments.every(item => /^(complete|completed|uploaded|ready)$/i.test(item.getAttribute('data-upload-state') ?? item.getAttribute('data-state') ?? ''));
   const bound = names.length === o.filenames.length && o.filenames.every(name => names.filter(value => value === name).length === 1);
   const variant = !o.variant || exact(all('[role=radio][aria-checked=true],button[aria-pressed=true]', area), o.variant).length === 1;
 
@@ -64,6 +65,7 @@ export async function mediaPage({ all, only, options: o, onTarget }) {
 
   if (queries.length || responses.length) return { error: 'stale' };
   if (o.phase === 'probe') {
+    if (o.deadline && Date.now() >= o.deadline) return { error: 'unsafe' };
     if (draft || attachments.length || (chosen.length && !selected)) return { error: 'unsafe' };
     if (selected) {
       if (!variant) {
@@ -73,16 +75,16 @@ export async function mediaPage({ all, only, options: o, onTarget }) {
       }
       return { selected: true };
     }
-    const tools = exact(all('button,[role=menuitem],[role=option]', area), o.labels);
-    const menuOptions = exact(all('[role=menu] [role=menuitem],[role=listbox] [role=option]'), o.labels);
+    const tools = exact(all('button,[role=menuitem],[role=menuitemcheckbox],[role=option]', area), o.labels);
+    const menuOptions = exact(all('[role=menu] [role=menuitem],[role=menuitemcheckbox],[role=listbox] [role=option]'), o.labels);
     const candidates = [...new Set([...tools, ...menuOptions])];
     if (!candidates.length) {
-      const menus = exact(all('button[aria-haspopup=menu],button[aria-haspopup=listbox]', area), ['Tools', '工具']);
+      const menus = exact(all('button', area), ['Tools', '工具', '上传和工具']);
       if (menus.length !== 1 || !enabled(menus[0]) || menus[0].ariaExpanded === 'true') return { error: 'model' };
       menus[0].click();
       return { selected: false };
     }
-    if (candidates.length !== 1 || !enabled(candidates[0])) return { error: 'model' };
+    if (candidates.length !== 1 || !enabled(candidates[0]) || candidates[0].getAttribute('aria-checked') === 'true') return { error: 'model' };
     candidates[0].click();
     return { selected: false };
   }
@@ -91,7 +93,7 @@ export async function mediaPage({ all, only, options: o, onTarget }) {
     if (draft) return { error: 'unsafe' };
     if (o.checkAssets) {
       if (names.some(name => !o.filenames.includes(name))) return { error: 'unsafe' };
-      return { ready: bound && !all('[aria-busy=true],.uploading,.loading', area).length };
+      return { ready: bound && uploaded && !all('[aria-busy=true],.uploading,.loading', area).length };
     }
     if (attachments.length) return { error: 'unsafe' };
     if (!o.filenames.length) return { ready: true };
@@ -101,7 +103,7 @@ export async function mediaPage({ all, only, options: o, onTarget }) {
         || (o.filenames.length > 1 && !files[0].multiple)) return { error: 'unsafe' };
     return { ready: true, upload: selector };
   }
-  if (!bound || (o.deadline && Date.now() >= o.deadline)) return { error: 'unsafe' };
+  if (!bound || !uploaded || (o.deadline && Date.now() >= o.deadline)) return { error: 'unsafe' };
   if (o.phase === 'compose') {
     if (draft) return { error: 'unsafe' };
     if (o.prompt) {
@@ -170,13 +172,21 @@ export async function executeMedia(ctx, operations) {
   const common = { ...config[name], identity: account.identity, model, variant,
     prompt: (input.prompt ?? '').replace(/\r\n/g, '\n').trim(), filenames: assets.map(asset => asset.filename) };
   const read = (phase, options = {}) => readPage(page, mediaPage, signal, { ...common, path: base, phase, ...options });
-  for (let attempt = 0; attempt < 3; attempt++) {
-    if ((await read('probe')).selected) break;
+  const authorize = () => {
+    signal.throwIfAborted();
+    if (Date.now() >= deadline) fail('Media preflight expired.', 503);
+    const allowed = (ctx.beforePrepare ?? ctx.beforeSend)();
+    if (allowed === false || allowed?.then) fail('Media authorization changed.', 403);
+  };
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if ((await read('probe', { beforeDispatch: authorize, deadline })).selected) break;
+    await delay(250, null, { signal });
   }
   const ready = await read('read');
   if (Date.now() >= deadline || !ready.ready) fail('Native media mode unavailable.');
   if (assets.length) {
     if (!ready.upload) fail('Native asset binding unavailable.');
+    authorize();
     await page.upload(ready.upload, assets, signal);
     let bound = false;
     while (Date.now() < deadline) {

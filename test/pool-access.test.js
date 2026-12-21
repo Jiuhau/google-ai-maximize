@@ -351,3 +351,30 @@ test('dispatch repeats expiry and switch checks; disabled or expired requests ca
   }), { remoteState: 'notStarted' });
   assert.equal(sent, 0);
 });
+
+test('gateway checks preparation repeatedly without consuming the single send, and denies revoked preparation', async t => {
+  const f = fixture(t);
+  let sent = 0;
+  f.reply = (_, { beforePrepare, beforeSend }) => {
+    beforePrepare();
+    beforePrepare();
+    beforeSend();
+    sent++;
+    return grounding;
+  };
+  assert.equal((await f.execute('search', request('search', { query: 'prepared' }))).text, grounding.text);
+  assert.equal(sent, 1);
+  let enabled = true;
+  f.reply = (_, { beforePrepare, beforeSend }) => {
+    beforePrepare();
+    enabled = false;
+    beforePrepare();
+    beforeSend();
+    sent++;
+    return grounding;
+  };
+  await assert.rejects(f.execute('search', request('search', { query: 'revoked' }), 'a', {
+    assertEnabled() { if (!enabled) throw Object.assign(new Error(), { remoteState: 'notStarted' }); },
+  }), { remoteState: 'notStarted' });
+  assert.equal(sent, 1);
+});

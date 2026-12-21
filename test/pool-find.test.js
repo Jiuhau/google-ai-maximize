@@ -18,6 +18,7 @@ function fixture(name, input, { reply, upload = true, beforeSend, mismatch = fal
       beforeDispatch?.();
       const data = {
         preflight: {count:input.operation === 'followUp' ? 1 : 0, priorText, uploadSelector:'input-area input[type=file]'},
+        'select-search':{selected:true},
         'upload-status': {ready:true},
         compose: {count:input.operation === 'followUp' ? 1 : 0}, submit:{submitted:true},
         reply: {text:answer, model:'Pro', turnId:'real-turn', attachment:asset.filename, ...reply},
@@ -99,6 +100,6 @@ test('follow-up requires matching prior evidence and bound route',async()=>{
 test('denial before submission never marks or retries', async()=>{
   const {ctx,events}=fixture('gemini.search',{operation:'search',query:'query'},{beforeSend:()=>false});
   await assert.rejects(search(ctx),/Authorization/);
-  assert.equal(events.filter(e=>e==='submit').length,1);
+  assert.equal(events.filter(e=>e==='submit').length,0);
   assert.ok(!events.includes('attempt'));
 });

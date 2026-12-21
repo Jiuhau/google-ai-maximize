@@ -28,19 +28,27 @@ export async function runFind(ctx, prompt, { file, follow = false, search = fals
   const page = follow ? await session.page(route(account, 'app', externalConversationId), signal) : ctx.page;
   const common = { identity: account.identity, model, prompt, search, assetKey, filename: file?.filename,
     expectedTurnId: follow ? input.expectedTurnId : undefined, deadline };
-  const check = () => {
+  const check = (authorize = beforeSend) => {
     signal.throwIfAborted();
     if (!(deadline > Date.now())) throw new BrowserError('Preflight expired.');
-    const allowed = beforeSend();
+    const allowed = authorize();
     if (allowed === false || allowed?.then) throw new BrowserError('Authorization changed.', 403);
   };
   const pre = await readPage(page, findPage, signal, { ...common, phase: 'preflight',
     waitFor: follow ? 'model-response message-content' : 'rich-textarea .ql-editor' });
   if (!Number.isSafeInteger(pre.count) || pre.count < 0) throw new BrowserError('Invalid prior turn count.');
   if (follow) verifyPrior(pre.priorText);
+  if (search) {
+    let selected = false;
+    for (let attempt = 0; attempt < 4 && !selected; attempt++) {
+      selected = (await readPage(page, findPage, signal, { ...common, phase: 'select-search', beforeDispatch: () => check(ctx.beforePrepare ?? beforeSend) })).selected === true;
+      if (!selected) await delay(250, null, { signal });
+    }
+    if (!selected) throw new BrowserError('Native search mode unavailable.');
+  }
   if (file) {
     if (!pre.uploadSelector || typeof page.upload !== 'function') throw new BrowserError('Native upload unavailable.');
-    check();
+    check(ctx.beforePrepare ?? beforeSend);
     await page.upload(pre.uploadSelector, [file], signal);
     let ready = false;
     while (Date.now() < deadline && !ready) {

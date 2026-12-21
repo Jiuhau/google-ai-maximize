@@ -68,6 +68,11 @@ export async function execute(ctx) {
     signal.throwIfAborted();
     if (!Number.isFinite(deadline) || Date.now() >= deadline) fail('Research preflight expired.');
   }
+  function authorizeSelection() {
+    checkDeadline();
+    const allowed = (ctx.beforePrepare ?? ctx.beforeSend)();
+    if (allowed === false || allowed?.then) fail('Research authorization changed.', 403);
+  }
   async function dispatch(action, extra) {
     checkDeadline();
     const result = await read(action, {
@@ -91,8 +96,8 @@ export async function execute(ctx) {
     checkDeadline();
     const prompt = [input.topic, input.requirements].filter(Boolean).join('\n\n').trim();
     if (!validText(prompt) || Buffer.byteLength(prompt) > 32000) fail('Invalid research topic or requirements.', 400);
-    if (!ctx.model || page.path !== base || !(await read('open', { deadline, phase: 'probe' })).opened
-        || !(await read('select', { deadline, phase: 'compose', waitFor: '[role=menuitem],[role=menuitemradio]' })).selected
+    if (!ctx.model || page.path !== base || !(await read('open', { deadline, phase: 'probe', beforeDispatch: authorizeSelection })).opened
+        || !(await read('select', { deadline, phase: 'compose', beforeDispatch: authorizeSelection, waitFor: '[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox]' })).selected
         || !(await read('prepare', { prompt, deadline, phase: 'compose', waitFor: '[data-test-id="selected-tool-chip"]' })).prepared) {
       fail('Research composer unavailable.');
     }
