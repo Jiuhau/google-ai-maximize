@@ -2,7 +2,7 @@
 
 在 Windows 本机管理 Gemini Apps 账号、额度和任务。命令行、HTTP、MCP 共用同一份记录和开关。**新安装默认只有本地回显 `test.echo` 可调用。** 要查当前账号能做什么，运行 `node src/main.js tools --available`，再看对应操作。
 
-目前没有验证通过的 Gemini Apps 直连接口。网页适配依赖获得授权的 BrowserSkill。本机最近遇到权限拒绝，未完成真实联测。之前只读探测看到了 5 小时和每周用量、重置时间及 Auto 模式，没看到足以确认无额外费用的证据。此前一次新对话在网页上出现回复，自动回读和续聊仍待验收。不要据此填写验收白名单。
+13 项 Gemini 工具已接入统一的任务与账号管理框架，各项已有受限的网页操作实现。所有 Gemini 操作仍待真实账号逐项验收，公开代码不附带已放行账号。网页执行依赖用户授权的 BrowserSkill 访问 Gemini Apps；本机直连接口仅提供目录诊断，不能提交生成任务。反重力额度、付费 API 和匿名网关均不作为替代执行入口。
 
 ## 1. 先在本机跑通任务
 
@@ -28,63 +28,59 @@ node src/main.js get "<上一步返回的任务 id>"
 
 若仍在排队，稍后再查。成功时 `result.text` 返回“你好”，`result.artifact` 给出本地文件路径。全程无需 Google 账号。
 
-## 2. 先关池，再登记和核对账号
+## 2. 登记账号、检查额度及开启服务
+
+账号管理命令使用与服务相同的 `GAM_HOME`。先正常停止该数据目录下的服务。在目标浏览器中由账号本人登录 Gemini Apps，并安装、连接已授权的 BrowserSkill CLI 和扩展。用 `bsk browsers` 确认可用浏览器及唯一标签。
 
 ```powershell
-node src/main.js pool gemini off
-node src/main.js tools
+node src/accounts-cli.js add demo --browser "<唯一浏览器标签>"
+node src/accounts-cli.js check demo
+node src/accounts-cli.js list
 ```
 
-关池保留单项偏好和历史。只关闭某个工具用 `node src/main.js tool gemini.chat off`。这两个开关控制本地接单，不能更改 Google 的计费设置，也不会停止已经提交的云端工作。
+将 `demo` 换成自定的本地别名。若目标 Gemini 地址含 `/u/数字/`，在 add 命令末尾加上 `--profile` 和该实际数字；其他情况省略。add 自动绑定账号身份，新账号默认关闭、验收白名单为空，无需手工复制身份摘要。check 只读探测，list 列出本地登记和优先顺序。账号绑定失败、登录失效或权限拒绝时，先检查实际账号和正常授权。详见[本地账号管理](docs/onboard.md)。
 
-1. 仅在 BrowserSkill 已获授权、已连接且目标账号由本人登录时进行只读探测。用 `bsk browsers` 对照唯一浏览器标签，在 Gemini 的“设置 → 用量限额”核对账号和两个窗口。若提示 `permission_denied`、登录失效或要求人工操作，在这里停下，保留关闭状态。
-2. 下列命令只读检查并显示本机绑定值。若当前地址含 `/u/数字/`，加上 `--profile "<该数字>"`，否则省略。不要猜编号。
+check 的主要结果包括 5 小时及每周用量窗口（`remainingPercent` 为剩余百分比，`usedPercent` 为已用百分比）、可得的刷新时间、`quotaState`、`paidFallbackState` 和不可用原因 `reason`。费用状态必须为 `disabled`，两个适用窗口必须有可核实的正余量。费用状态 `enabled` 表示可额外收费，`unknown` 表示无法确认，此时保留已核实的用量读数，调用保持关闭。只读检查中的 `available` 是账号资格，最终可用性还需服务实时检查（`runtimeAvailability: "unknown"`）。详见[只读探测及费用判定](docs/browser.md)。
 
-   ```powershell
-   node src/gemini/browser/probe.js --browser "<唯一标签或 ID>" --bind
-   ```
+仅在对应操作已逐项核实实际原生功能、账号身份、独立 Apps 扣量、适用专项额度和无额外收费后，才在本地配置的 `verified` 白名单登记该操作。离线测试、用量观测和下列开关均不能代替实测验收。账号管理 CLI 不会填写该白名单。[账号配置字段与未决提交](docs/accounts.md)
 
-3. 把实测的 `identity` 和浏览器标签保存在 `$env:GAM_HOME\accounts.json`，采用 UTF-8。下面是新目录的结构示意。已有配置只向数组添加新账号，保留旧账号。有 profile 时在对应对象里增加字符串字段 `"profile":"<数字>"`。
+```powershell
+node src/accounts-cli.js enable demo
+node src/accounts-cli.js disable demo
+node src/accounts-cli.js prioritize demo
+```
 
-   ```json
-   {
-     "accounts": [
-       {
-         "id": "local-a",
-         "browser": "<同一浏览器标签>",
-         "identity": "<本机探测返回的校验值>",
-         "enabled": false,
-         "verified": {}
-       }
-     ]
-   }
-   ```
+enable/disable 控制账号资格；prioritize 将该账号移至首位。未指定账号的新任务选择第一个符合资格的账号，接单后固定所属账号；更换绑定使用新别名。完成账号管理后重新启动服务，另一个相同数据目录的终端可以管理池和工具开关。
 
-4. 对照探测结果中的模式、`windows` 及重置时间。两个 `remainingPercent` 都要大于零。请由账号所有者在 Google 侧核实已关闭额外付费和自动充值。若 `billingState` 为 `unknown`、`paidFallbackDisabled` 不为 `true`、窗口不全或已过期，保持关闭。有余量也不能据此启用媒体等专项功能。
-5. 逐项核实原生操作、账号归属、适用的专项限额、Apps 独立扣量和无额外收费。须有同账号前后读数，并排除并发影响和反重力额度消耗。缺少证据时保留 `verified: {}`。只有验收通过的操作才按[账号说明](docs/accounts.md)登记并启用对应账号。首次接单会绑定账号，换人须用新别名。
+```powershell
+node src/main.js pool gemini on
+node src/main.js tool gemini.chat on
+node src/main.js tools
+node src/main.js tools --available
+```
 
-需要恢复时，用 `node src/main.js pool gemini on` 和 `node src/main.js tool gemini.chat on` 恢复对应偏好。用 `tools` 看账号、`reason` 和 `effective`，再用 `tools --available` 查看实际列表。出现 `Probe pending` 时等数秒再查。打开开关不能赋予权限。详见[只读探测及费用判定](docs/browser.md)。
+`tools` 展示全部工具及当前 `reason`、`effective`；`tools --available` 只展示实时可调用的工具及开放操作。遇到 Probe pending 稍后重查。将 on 改为 off 可关池或单项工具，历史和单项偏好会保留。开关仅管理本机接单，云端收费设置及已提交任务需由账号本人在 Gemini 核查。
 
 ## 3. 准备素材和一次性授权
 
-**素材只在本机导入。** 使用已登记账号别名和数据目录外的文件，单个文件最多 20 MiB。也可按成功任务的文件名导入同账号成品。两种方式选一种。
+**素材只在本机导入。** 使用已登记账号别名（下例为 demo）和数据目录外的文件，单个文件最多 20 MiB。也可按成功任务的文件名导入同账号成品。两种方式选一种。
 
 ```powershell
-node src/assets-cli.js import local-a "<本机资料文件路径>"
-node src/assets-cli.js import-task local-a "<Gemini 任务 id>" "<原始成品文件名>"
+node src/assets-cli.js import demo "<本机资料文件路径>"
+node src/assets-cli.js import-task demo "<Gemini 任务 id>" "<原始成品文件名>"
 ```
 
-保存返回的 `ref`。只有明确支持素材的操作才把它放进 `inputRefs`，不能传本机路径、任意网址或大段 Base64。导入成功只说明本地存储和检查通过。详见[素材格式和归属限制](docs/assets.md)。
+保存返回的 `ref`。只有明确支持素材的操作才把它放进 `inputRefs`，不能传本机路径、任意网址或大段 Base64。导入成功只说明本地存储和检查通过。详见[素材格式和归属限制](docs/assets.md)及[浏览器文件传输](docs/transfer.md)。
 
 **需要人工批准时**，先核对实际目标、账号、来源、计划全文、版本和影响。以下以确认调研计划为例，仅说明授权步骤。只有对应操作已开放且获得真实计划后才使用。替换占位值，在交互式 PowerShell 中运行。
 
 ```powershell
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $proposal = @{
-  accountId = 'local-a'
+  accountId = 'demo'
   name = 'gemini.research'
   input = @{
-    accountId = 'local-a'
+    accountId = 'demo'
     operation = 'confirmPlan'
     requestId = [guid]::NewGuid().ToString()
     researchId = '<本地研究 ID>'
@@ -99,23 +95,33 @@ $proposal | ConvertTo-Json -Depth 5 -Compress | node src/consent-cli.js
 
 ## 4. 查看 13 项能力
 
-下表的名称在 CLI 中加 `gemini.` 前缀。**13 项均未完成真实账号验收。** “离线适配”表示用模拟页面验证了部分逻辑，尚未通过服务入口开放。“仅参数”表示已有输入校验，尚无执行路径。不会用普通聊天模拟原生能力，也不会回退到付费 API、匿名模型或其他额度池。
+工具名在 CLI 中使用 `gemini.` 前缀，操作通过 JSON 的 `operation` 字段选择。下表列出目前已经编写并接入的受限执行路径。**13 项均尚未通过真实账号验收**，具体模式、控件、文件和独立扣量实测通过后才可按操作开放。请求必须匹配该操作的实际支持范围，无法核验时会拒绝。统一接入及可用性检查见[号池接入说明](docs/pool-connect.md)。
 
-| 能力 | 当前实现与限制 |
+| 能力 | 已实现的操作及限制 |
 | --- | --- |
-| 对话 `chat` | 已接入实验性网页新建和续聊，默认关闭。需要核实双轮回复、远端会话和计费归属。 |
-| 联网查询 `search` | 仅参数。联网来源与引用待验。 |
-| 深度调研 `research` | [离线适配](docs/research.md)计划、修订、确认、状态、获取、取消和当前报告 Markdown 导出。自动启动、附件和云端来源未接。 |
-| 文件分析 `analyze` | 仅参数。本机素材导入不包含远端分析或追问。 |
-| 图片 `image` | 仅参数。生成、编辑、融合和原图回收待验。 |
-| 视频 `video` | 仅参数。生成、编辑和原生 GIF 待验。 |
-| 音乐 `music` | 仅参数。歌曲和纯音乐成品待验。 |
-| 播客 `podcast` | 仅参数。指定来源的音频概览待验。 |
-| 画布 `canvas` | [离线适配](docs/studio.md)创建、读取文档或源码。没有编辑和版本列表。 |
-| 幻灯片 `slides` | 离线适配创建、读取和现有 PDF 导出。依赖受控下载，未验真实文件，不支持修改和 PPTX。 |
-| 学习 `learning` | 离线适配故事书、单选或判断测验、卡片。需原生图片或答案，未验交互。 |
-| 多步任务 `agent` | 仅参数及本机授权。未接真实执行、接管和取消。 |
-| 云端计划 `schedule` | 仅参数及本机授权。未接云端增删、启停或同步。关池后仍需在 Google 查看已有计划。 |
+| 对话 `chat` | `new`、`continue`，原生新建和续聊，保存会话及轮次。自定义标题和语言未支持。[说明](docs/chat-troubleshooting.md) |
+| 联网查询 `search` | `search`，要求原生来源及行内引用对应。未支持日期、域名、来源数量及云端来源筛选。 |
+| 深度调研 `research` | `plan`、`revisePlan`、`confirmPlan`、`status`、`get`、`cancel`、`export`，人工审阅计划、版本校验及当前报告 Markdown 导出。自动启动、附件、云端来源、历史版本和 PDF/DOCX 导出未支持。[说明](docs/research.md) |
+| 文件分析 `analyze` | `analyze`、`followUp`，单份 TXT/PDF/PNG，续问需重新明确授权同一附件；TXT 引用回核原文，PDF/PNG 定位由模型报告。多附件、云端来源和全文覆盖未支持。[搜索与分析](docs/find.md) |
+| 图片 `image` | `generate`、`edit`、`blend`，单张 PNG；编辑及融合上传已登记 PNG。遮罩、数量、尺寸、多历史版本及其他格式未支持。 |
+| 视频 `video` | `generate`，可选 PNG 参考，回收 MP4 并检查基本容器及轨道；编辑、GIF、自定义时长和分辨率未支持，待验真实播放。 |
+| 音乐 `music` | `song`、`instrumental`，原生模式，回收 PCM WAV。歌词、语言、风格、时长及其它格式未支持。 |
+| 播客 `podcast` | `generate`，专用 Audio Overview 入口，TXT 素材和 PCM WAV。多文档、云端来源、语言、时长、风格、文稿未支持。[媒体四项说明](docs/media.md) |
+| 画布 `canvas` | `create`、`get`，原生文档或源码及对象版本，保存原文。编辑、版本列表、运行、部署及分享未支持。 |
+| 幻灯片 `slides` | `create`、`get`、`export`，原生对象和独立页面，已有 PDF 下载。修改、版本列表、PPTX 及指定页编辑未支持。 |
+| 学习 `learning` | `storybook`、`quiz`、`flashcards`，故事图、单选或判断及双面卡片，需原生对象。原生评分和翻卡交互尚待验收。[工作室三项说明](docs/studio.md) |
+| 多步任务 `agent` | `status`，指定已绑定 Task 线程只读状态；持续 Agent 会话中的各次运行无法独立绑定。启动、确认动作、补充输入、获取详情和取消未支持。 |
+| 云端计划 `schedule` | `list`，已识别原生列表记录及状态，覆盖范围不完整，类型、时区和运行时间可能未知。新增、详情、历史、更新、启停和删除未支持。[任务与计划](docs/automation.md) |
+
+对于需要既有 Task 的 `agent.status`，先正常停止服务，确认对应账号已启用且该操作已验收，然后从本人选择的原生 Task 线程地址取得实际线程 ID，在本机终端绑定。
+
+```powershell
+Read-Host 'Task thread ID' | node src/agent-bind-cli.js demo
+```
+
+只读取所选账号的侧栏任务链接及可见状态；成功返回本地 `agentId`，后续调用传入该 ID，重复绑定复用原 ID。[绑定条件及限制](docs/automation.md#显式绑定已有对象)
+
+本地接口目前仅支持鉴权查询指定回环服务的模型目录、搜索工具声明与已有响应的离线解析。诊断结果不证明实际发送身份、Apps 独立额度、原生对象或禁额外收费；可提交生成的本地操作数为 0。不得把目录发现或独立用量观测当成执行资格。[本地诊断范围](docs/local-provider.md)
 
 ## 5. 接入本机客户端和处理失败
 
@@ -129,7 +135,7 @@ args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
 
 - stdio 客户端先调用 `test_echo`。转接器自动读取本机连接信息，工具变化时通知支持刷新的客户端，否则重新连接。直接使用 Streamable HTTP 时从 `status` 取本机 `/mcp` 地址，使用连接文件中的本次令牌作 Bearer 认证，工具名保留点号。重启后端口和令牌会变。详见[客户端接入说明](docs/stdio.md)。
 - 调用后用 `tasks:///<id>` 或 `node src/main.js get "<任务 id>"` 查询。新请求使用唯一 `requestId`，重复同一请求沿用原键。聊天续聊传回本地 `conversationId`，将上次的 `turnId` 填入 `expectedTurnId`。绑定后不换号。详见[任务参数和状态](docs/runtime.md)。
-- `node src/main.js cancel "<任务 id>"` 请求本地取消。远端状态为 `unknown` 或提示需要核对时，不换号、不换请求键重发。保留数据库和回执，按[停服核对步骤](docs/accounts.md#离线核对未决提交)确认后再释放。
+- `node src/main.js cancel "<任务 id>"` 请求本地取消。远端状态为 `unknown` 或提示需要核对时，不换号、不换请求键重发。保留数据库和回执。针对未决聊天，停服后可用 `node src/reconcile-cli.js "<任务 id>"` 只读核对匹配的原生回复，成功仅返回 `{"confirmed":true}`，不会补写回复或解除账号锁。详见[只读回执核对](docs/reconcile.md)，并按[停服核对步骤](docs/accounts.md#离线核对未决提交)确认后再释放。
 - 数据目录仅授权本机可信用户访问，放在仓库外。账号绑定、连接令牌、任务内容、授权记录、素材、成品和回执均不要提交或分享。无需填写密码或 Cookie。
 
 开发验证使用 `npm test`，测试中的临时数据和模拟页面不能作为真实账号验收依据。项目采用 [MIT 许可证](LICENSE)。
