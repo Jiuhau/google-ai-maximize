@@ -1,0 +1,10 @@
+node_modules/
+.worktrees/
+.env*
+*.log
+*.sqlite*
+*.db*
+connection.json
+artifacts/
+coverage/
+*.tmp

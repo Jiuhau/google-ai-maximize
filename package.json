@@ -1,0 +1,19 @@
+{
+  "name": "google-ai-maximize",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Google AI Maximize — local Windows service for shared MCP and CLI tools",
+  "type": "module",
+  "engines": {
+    "node": ">=24.14.0"
+  },
+  "scripts": {
+    "start": "node src/main.js serve",
+    "cli": "node src/main.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "zod": "4.6.7"
+  }
+}
