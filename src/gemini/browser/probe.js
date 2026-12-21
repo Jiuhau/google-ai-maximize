@@ -8,7 +8,7 @@ try {
   const { values } = parseArgs({ options: {
     browser: { type: 'string' }, profile: { type: 'string' }, bind: { type: 'boolean' },
   } });
-  const signal = AbortSignal.timeout(20000);
+  const signal = AbortSignal.timeout(30000);
   session = await openSession(values, signal);
   const { identity, model, billingState, windows, checkedAt } = await inspectAccount(values, session, signal);
   await session.close();

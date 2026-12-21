@@ -92,7 +92,7 @@ export function parseWindows(rows, now) {
 }
 
 export async function readUsage(page, signal, identity) {
-  const sample = await readPage(page, usagePanel, signal, { identity, waitFor: "declared-route-island-page li button" });
+  const sample = await readPage(page, usagePanel, signal, { identity, retryReadiness: true, waitFor: "declared-route-island-page li button" });
   await delay(400, null, { signal });
   const explanation = await readPage(page, usageExplanation, signal, { identity: sample.identity });
   if (!explanation.fiveHours) throw new BrowserError('Cannot verify five-hour window.');
