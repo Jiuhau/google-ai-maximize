@@ -4,7 +4,7 @@ export function researchPage({ all, only, onTarget, options: o }) {
   const panel = only('[data-test-id="deep-research-panel"]');
   const unsafe = () => all('[role=alertdialog], [role=dialog], [data-test-id="quota-banner"], [role=alert]')
     .length > 0 || all('input-area-v2, input-area, [role=status], .banner, .notification')
-    .some(el => /额外用量|达到限额|购买|扣费|充值|升级|extra usage|upgrade|payment|buy credits|limit reached/i.test(el.innerText));
+    .some(el => /额外用量|达到限额|超出限额|购买|扣费|付费|积分|充值|升级|extra usage|upgrade|payment|buy credits|out of credits|limit reached/i.test(el.innerText));
   if (!onTarget() || unsafe()) return { error: 'unsafe' };
   const label = el => (el?.ariaLabel || el?.innerText || '').trim();
   const exactButton = (root, names) => {
@@ -20,12 +20,28 @@ export function researchPage({ all, only, onTarget, options: o }) {
     el.click();
     return true;
   };
-  if (o.action === 'prepare' || o.action === 'plan') {
+  if (o.action !== 'read' && o.action !== 'cancel') {
+    const model = only('button[data-test-id="bard-mode-menu-button"]');
+    const current = model?.innerText.trim();
+    if (!enabled(model) || !o.model || (current === '自动' ? 'Auto' : current) !== o.model
+        || !Number.isFinite(o.deadline) || Date.now() >= o.deadline) return { error: 'model' };
+  }
+  if (['open', 'select', 'prepare', 'plan'].includes(o.action)) {
+    const names = ['Deep Research', '深度研究'];
     const mode = only('[data-test-id="selected-tool-chip"]');
     const editor = only('rich-textarea .ql-editor[contenteditable=true]');
     const area = editor?.closest('input-area-v2, input-area, form');
-    if (!mode || !['Deep Research', '深度研究'].includes(label(mode)) || !editor || !area || panel
-        || all('user-query, model-response, .attachment-chip, .file-preview').length) return { error: 'model' };
+    if (!editor || !area || panel || all('user-query, model-response, .attachment-chip, .file-preview, button.stop-button').length
+        || all('[data-test-id="selected-tool-chip"]').length > 1) return { error: 'model' };
+    if (o.action === 'open' || o.action === 'select') {
+      if (mode || editor.innerText.trim()) return { error: 'stale' };
+      if (o.action === 'open') {
+        return click(only('button[data-test-id="tools-menu-button"]', area)) ? { opened: true } : { error: 'model' };
+      }
+      const choices = all('[role=menuitem],[role=menuitemradio]').filter(x => names.includes(label(x)));
+      return choices.length === 1 && click(choices[0]) ? { selected: true } : { error: 'model' };
+    }
+    if (!mode || !names.includes(label(mode))) return { error: 'model' };
     const button = exactButton(area, ['Create research plan', '创建研究计划', '制定研究计划']);
     if (!button || Date.now() >= o.deadline) return { error: 'unsafe' };
     if (o.action === 'prepare') {
@@ -38,6 +54,10 @@ export function researchPage({ all, only, onTarget, options: o }) {
     return { submitted: true };
   }
   if (!panel) return { error: 'model' };
+  if (o.topicPrompt !== undefined) {
+    const question = only('user-query');
+    if (!question || question.innerText.trim() !== o.topicPrompt) return { error: 'stale' };
+  }
   const state = panel.getAttribute('data-research-state');
   const externalId = panel.getAttribute('data-research-id');
   const plan = only('[data-test-id="research-plan"]', panel);

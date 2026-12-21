@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { runInNewContext } from 'node:vm';
 import { execute, validateSnapshot } from '../src/gemini/features/research.js';
 import { researchPage } from '../src/gemini/features/research-page.js';
 
@@ -22,7 +24,8 @@ function context(operation, snapshot = awaiting, overrides = {}) {
   } };
   const ctx = {
     account: { id: 'fixture', enabled: true, identity, browser: 'fixture', verified: { 'gemini.research': [operation] } },
-    name: 'gemini.research', input: { operation, externalConversationId: 'conversation' },
+    name: 'gemini.research', model: 'Auto',
+    input: { operation, externalConversationId: 'conversation', externalId: snapshot.externalId },
     signal: new AbortController().signal, session: { async page(path) { assert.equal(path, page.path); return page; } },
     deadline: Date.now() + 10000, confirmed: false,
     beforeSend() { calls.push('authorize'); }, markAttempt() { calls.push('attempt'); }, ...overrides,
@@ -32,6 +35,76 @@ function context(operation, snapshot = awaiting, overrides = {}) {
 
 test('ordinary page cannot qualify as a native research page', () => {
   assert.deepEqual(researchPage({ all: () => [], only: () => null, onTarget: () => true, options: { action: 'read' } }), { error: 'model' });
+});
+
+// Run the actual serialized DOM functions, starting on the same blank
+// profile-scoped page used by the browser provider.
+function blankPage(fault) {
+  const { ctx, calls } = context('plan');
+  const email = 'synthetic@example.invalid';
+  ctx.account.identity = createHash('sha256').update(email).digest('hex');
+  ctx.account.profile = '2';
+  ctx.input = { operation: 'plan', topic: 'Public documents', requestId: 'plan' };
+  const location = { origin: 'https://gemini.google.com', pathname: '/u/2/app' };
+  const visible = fields => ({ checkVisibility: () => true, getClientRects: () => [1], closest: () => null, ...fields });
+  const controls = new Map();
+  const put = (selector, ...elements) => controls.set(selector, elements);
+  const get = selector => controls.get(selector) ?? [];
+  const area = { querySelectorAll: get };
+  const editor = visible({ innerText: '', closest: () => area, focus() {} });
+  const model = visible({ innerText: '自动' });
+  let hit;
+  const button = (ariaLabel, click) => visible({ ariaLabel, click,
+    getBoundingClientRect() { hit = this; return { left: 0, top: 0, width: 5, height: 5 }; },
+    contains(element) { return element === this; },
+  });
+  const menu = '[role=menuitem],[role=menuitemradio]';
+  const select = button('Deep Research', () => {
+    calls.push('select');
+    put(menu);
+    put('[data-test-id="selected-tool-chip"]', visible({ innerText: 'Deep Research' }));
+    if (fault === 'model') model.innerText = 'Pro';
+    if (fault === 'cost') put('input-area-v2, input-area, [role=status], .banner, .notification', visible({ innerText: '额外用量' }));
+  });
+  put('button[data-test-id="tools-menu-button"]', button('Tools', () => {
+    calls.push('open');
+    put(menu, ...fault === 'ambiguous' ? [select, select] : [select]);
+  }));
+  put('a[href*="SignOutOptions"][aria-label*="@"]', visible({ ariaLabel: 'Google Account (' + email + ')' }));
+  put('button[data-test-id="bard-mode-menu-button"]', model);
+  put('rich-textarea .ql-editor[contenteditable=true]', editor);
+  put('button', button('Create research plan', () => {
+    calls.push('create');
+    location.pathname += '/conversation';
+    put('user-query', visible({ innerText: fault === 'stale' ? 'Other prompt' : editor.innerText }));
+    put('[data-test-id="deep-research-panel"]', visible({
+      getAttribute: key => key === 'data-research-id' ? awaiting.externalId : awaiting.state, querySelectorAll: get,
+    }));
+    put('[data-test-id="research-plan"]', visible({ innerText: awaiting.planText, getAttribute: () => awaiting.planId }));
+  }));
+  const document = { ...area, elementFromPoint: () => hit, execCommand(command, _, value) {
+    assert.equal(command, 'insertText');
+    editor.innerText = value;
+    return true;
+  } };
+  ctx.onConversation = id => calls.push(id);
+  ctx.page = { path: location.pathname, evaluate(expression, signal, guard) {
+    guard?.();
+    return runInNewContext(expression, { document, location, crypto, TextEncoder, setTimeout });
+  } };
+  return { ctx, calls };
+}
+
+test('select native research from the blank profile and require exact prompt before binding', async () => {
+  const { ctx, calls } = blankPage();
+  assert.equal((await execute(ctx)).planId, awaiting.planId);
+  assert.deepEqual(calls, ['open', 'select', 'authorize', 'attempt', 'create', 'conversation']);
+  for (const fault of ['ambiguous', 'model', 'cost', 'stale']) {
+    const f = blankPage(fault);
+    await assert.rejects(execute(f.ctx), /Gemini|Conversation/);
+    assert.equal(f.calls.filter(action => action === 'create').length, fault === 'stale' ? 1 : 0);
+    assert.ok(!f.calls.includes('conversation'));
+  }
 });
 test('research status is read only and account verified', async () => {
   const { ctx, calls } = context('status');
@@ -104,14 +177,16 @@ test('native research panel requires unique control and exact snapshot at start'
   let clicked = 0;
   const button = { ariaLabel: 'Start research', disabled: false, closest: () => null,
     contains: x => x === button, getBoundingClientRect: () => ({ left: 0, top: 0, width: 10, height: 10 }), click: () => clicked++ };
-  const only = selector => selector.includes('deep-research-panel') ? panel : selector.includes('research-plan') ? plan : null;
+  const model = { innerText: '自动', closest: () => null };
+  const only = selector => selector.includes('deep-research-panel') ? panel : selector.includes('research-plan') ? plan
+    : selector.includes('bard-mode-menu-button') ? model : null;
   const all = selector => selector === 'button' ? [button] : [];
   const original = globalThis.document;
   globalThis.document = { elementFromPoint: () => button };
   try {
     const args = { all, only, onTarget: () => true, options: { action: 'read' } };
     assert.deepEqual(researchPage(args), awaiting);
-    args.options = { action: 'confirmPlan', deadline: Date.now() + 1000, snapshot: { ...awaiting, planText: 'old' } };
+    args.options = { action: 'confirmPlan', model: 'Auto', deadline: Date.now() + 1000, snapshot: { ...awaiting, planText: 'old' } };
     assert.deepEqual(researchPage(args), { error: 'stale' });
     args.options.snapshot = awaiting;
     assert.deepEqual(researchPage(args), { submitted: true });
@@ -119,18 +194,41 @@ test('native research panel requires unique control and exact snapshot at start'
   } finally { globalThis.document = original; }
 });
 
-test('plan records conversation before returning native approval state', async () => {
+function planningContext(change) {
   const { ctx, calls } = context('plan');
   ctx.input = { operation: 'plan', topic: 'Public documents' };
   ctx.onConversation = id => calls.push(id);
+  let observations = 0;
   ctx.page = { path: '/app', async evaluate(expression, signal, guard, phase) {
-    if (phase === 'compose') return { identity, prepared: true };
+    if (phase === 'probe') return { identity, opened: true };
+    if (phase === 'compose') return expression.includes('"action":"select"') ? { identity, selected: true } : { identity, prepared: true };
     if (phase === 'submit') { guard(); return { identity, submitted: true }; }
-    if (phase === 'conversation-path') return '/app/conversation';
-    return { identity, ...awaiting };
+    if (phase === 'conversation-path') return change === 'path' && observations ? '/app/other' : '/app/conversation';
+    if (observations++ === 0) return { identity, ...awaiting, state: 'planning' };
+    return { identity, ...awaiting, ...(change === 'object' && { externalId: 'other' }) };
   } };
+  return { ctx, calls };
+}
+test('plan records conversation only once while waiting for native approval state', async () => {
+  const { ctx, calls } = planningContext();
   assert.equal((await execute(ctx)).researchState, 'awaitingConfirmation');
   assert.deepEqual(calls, ['authorize', 'attempt', 'conversation']);
+});
+test('plan refuses a different conversation or research object without a second attempt', async () => {
+  for (const change of ['path', 'object']) {
+    const { ctx, calls } = planningContext(change);
+    await assert.rejects(execute(ctx), /changed/);
+    assert.deepEqual(calls, ['authorize', 'attempt', 'conversation']);
+  }
+});
+test('reading research requires both native bindings and never accepts another account', async () => {
+  const { ctx, calls } = context('get');
+  ctx.input.accountId = 'other';
+  await assert.rejects(execute(ctx), /not verified/);
+  delete ctx.input.accountId;
+  delete ctx.input.externalId;
+  await assert.rejects(execute(ctx), /binding/);
+  assert.deepEqual(calls, []);
 });
 test('revision returns changed version and remote cancel requires observed terminal state', async () => {
   for (const operation of ['revisePlan', 'cancel']) {

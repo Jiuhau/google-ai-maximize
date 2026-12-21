@@ -57,10 +57,12 @@ export async function execute(ctx) {
   signal.throwIfAborted();
   const base = route(account, 'app');
   let id = input.externalConversationId;
-  if (op === 'plan' ? id !== undefined : !chatId(id)) fail('Missing or unexpected research conversation binding.', 400);
+  if (op === 'plan' ? id !== undefined || input.externalId !== undefined : !chatId(id) || !chatId(input.externalId)) {
+    fail('Missing or unexpected research conversation or object binding.', 400);
+  }
   const page = op === 'plan' ? ctx.page : await session.page(route(account, 'app', id), signal);
   const read = (action, extra = {}) => readPage(page, researchPage, signal, {
-    identity: account.identity, path: id ? route(account, 'app', id) : base, action, ...extra,
+    identity: account.identity, path: id ? route(account, 'app', id) : base, model: ctx.model, action, ...extra,
   });
   function checkDeadline() {
     signal.throwIfAborted();
@@ -80,8 +82,8 @@ export async function execute(ctx) {
     });
     if (!result.submitted) fail('Native research action was not observed.');
   }
-  async function snapshot() {
-    const raw = await read('read', { waitFor: '[data-test-id="deep-research-panel"]' });
+  async function snapshot(topicPrompt) {
+    const raw = await read('read', { topicPrompt, waitFor: '[data-test-id="deep-research-panel"]' });
     const { identity, ...value } = raw;
     return { raw: value, result: validateSnapshot(value, id, input.externalId) };
   }
@@ -89,16 +91,27 @@ export async function execute(ctx) {
     checkDeadline();
     const prompt = [input.topic, input.requirements].filter(Boolean).join('\n\n').trim();
     if (!validText(prompt) || Buffer.byteLength(prompt) > 32000) fail('Invalid research topic or requirements.', 400);
-    if (!(await read('prepare', { prompt, deadline, phase: 'compose' })).prepared) fail('Research composer unavailable.');
+    if (!ctx.model || page.path !== base || !(await read('open', { deadline, phase: 'probe' })).opened
+        || !(await read('select', { deadline, phase: 'compose', waitFor: '[role=menuitem],[role=menuitemradio]' })).selected
+        || !(await read('prepare', { prompt, deadline, phase: 'compose', waitFor: '[data-test-id="selected-tool-chip"]' })).prepared) {
+      fail('Research composer unavailable.');
+    }
     await dispatch('plan', { prompt });
+    let researchId;
     for (let attempt = 0; attempt < 30; attempt++) {
       await delay(500, null, { signal });
       const path = await page.evaluate('location.origin === "https://gemini.google.com" && !location.search && !location.hash ? location.pathname : null', signal, undefined, 'conversation-path');
-      if (path === base) continue;
+      if (path === base && !id) continue;
       if (!path?.startsWith(base + '/') || !chatId(path.slice(base.length + 1))) fail('Unknown research destination.');
-      id = path.slice(base.length + 1);
-      ctx.onConversation?.(id);
-      const { result } = await snapshot();
+      const current = path.slice(base.length + 1);
+      if (id && current !== id) fail('Research conversation changed.');
+      const first = !id;
+      id = current;
+      const { result } = await snapshot(prompt);
+      if (first) {
+        researchId = result.externalId;
+        ctx.onConversation?.(id);
+      } else if (researchId !== result.externalId) fail('Native research identity changed.');
       if (result.researchState === 'awaitingConfirmation') return result;
       if (result.researchState !== 'planning') fail('Native plan review state not observed.');
     }
