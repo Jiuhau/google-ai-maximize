@@ -33,7 +33,7 @@ export const directIdentity = z.string().regex(/^[a-f0-9]{64}$/);
 
 export function directProbeReason(error) {
   switch (error?.code) {
-    case 'LOGIN_REQUIRED': return 'LOGIN_REQUIRED: Dedicated SDK login required';
+    case 'LOGIN_REQUIRED': return 'LOGIN_REQUIRED: Dedicated SDK session missing or invalid. No first-time interactive authorization; stop without existing app-specific authorization.';
     case 'IDENTITY_MISMATCH': return 'SDK account identity mismatch';
     case 'NOT_INSTALLED':
     case 'ERR_MODULE_NOT_FOUND': return 'SDK worker or dependency unavailable';
@@ -46,7 +46,7 @@ export function directProbeReason(error) {
     case 'DUPLICATE_SUBMISSION': return 'Previous verification or submission requires review';
     case 'TURN_MISMATCH': return 'SDK conversation turn changed';
     case 'INVALID_RESPONSE': return 'SDK probe returned invalid evidence';
-    default: return 'SDK account probe failed. Check dedicated SDK setup and login.';
+    default: return 'SDK account probe failed. Check existing dedicated SDK session configuration.';
   }
 }
 

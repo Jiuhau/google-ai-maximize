@@ -34,6 +34,7 @@ async function fixture(t, mode = 'ok', timeoutMs = 5000) {
         process.stdin.on('end', () => {
           const request = JSON.parse(raw);
           const mode = ${JSON.stringify(mode)};
+          const launch = ${launches};
           const emit = data => process.stdout.write(JSON.stringify(data) + '\\n');
           if (mode === 'hang') return setInterval(() => {}, 1000);
           if (mode === 'bad-json') return process.stdout.write('private-sensitive-marker\\n');
@@ -41,12 +42,20 @@ async function fixture(t, mode = 'ok', timeoutMs = 5000) {
             message:'private-sensitive-marker',remoteState:'notStarted',retryable:false}});
           if (request.action === 'probe') {
             const now = Date.now();
-            return emit({ok:true,result:{identity:mode === 'mismatch' ? 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' : 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+            if (mode === 'verification-post-fail' && launch === 4) return emit({ok:false,error:{
+              code:'QUOTA_UNKNOWN',remoteState:'notStarted',retryable:false}});
+            const remaining = mode === 'verification-empty' && launch >= 4 ? 0
+              : mode === 'verification-decrease' && launch >= 4 ? 40 : 50;
+            const resetAt = mode === 'verification-reset' && launch >= 4
+              ? '2099-02-01T00:00:00Z' : '2099-01-01T00:00:00Z';
+            return emit({ok:true,result:{identity:(mode === 'mismatch' || mode === 'verification-post-binding' && launch === 4) ? 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' : 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
               authenticated:true, model:'Auto', capabilities:{'gemini.chat':['new','continue']},
-              windows: mode === 'no-quota' ? [] : [{kind:'5h',remainingPercent:50},{kind:'week',remainingPercent:80}],
-              paidFallbackDisabled:mode === 'billing' ? null : true, checkedAt:now, expiresAt:now+(mode === 'short-lived' ? 500 : 10000)}});
+              windows: mode === 'no-quota' ? [] : [{kind:'5h',remainingPercent:remaining,resetAt},{kind:'week',remainingPercent:80}],
+              paidFallbackDisabled:(mode === 'billing' || mode === 'verification-post-billing' && launch === 4) ? null : true, checkedAt:mode === 'verification-stale' && launch === 2 ? now-1000 : now, expiresAt:now+(mode === 'short-lived' ? 500 : 10000)}});
           }
-          if (mode === 'verification') {
+          if (mode === 'verification-chat-fail') return emit({ok:false,error:{
+            code:'WORKER_ERROR',remoteState:'unknown',retryable:false}});
+          if (mode.startsWith('verification')) {
             const fs = require('node:fs');
             const filename = require('node:path').join(process.env.GAM_HOME, 'verification-number');
             let number;
@@ -176,7 +185,7 @@ test('worker rechecks chat binding and reports a changed identity without remote
 test('missing interpreter and dedicated login have distinct safe diagnostics', async t => {
   const { direct, home } = await fixture(t, 'login');
   await assert.rejects(direct.probe(account), error =>
-    error.code === 'LOGIN_REQUIRED' && directDiagnostic(error) === 'Direct Gemini login required.');
+    error.code === 'LOGIN_REQUIRED' && directDiagnostic(error) === 'Dedicated SDK session missing or invalid. Stop without existing app-specific authorization.');
   const original = process.env.GAM_DIRECT_PYTHON;
   process.env.GAM_DIRECT_PYTHON = join(home, 'missing-python.exe');
   const absent = createDirectProvider(home);
@@ -218,5 +227,48 @@ for (const [mode, code] of [['login', 'LOGIN_REQUIRED'], ['no-quota', 'QUOTA_UNK
     await assert.rejects(direct.verifyTwoTurns({ id: account.id, transport: account.transport },
       async () => assert.fail()), { code });
     assert.equal(launches(), 1);
+  });
+}
+for (const [mode, code, expectedLaunches, change] of [
+  ['verification', null, 7, 'unchanged'],
+  ['verification-decrease', null, 7, 'decreaseObserved'],
+  ['verification-reset', null, 7, 'resetOrIncrease'],
+  ['verification-empty', 'QUOTA_EXHAUSTED', 4, 'decreaseObserved'],
+  ['verification-chat-fail', 'WORKER_ERROR', 4, 'unknown'],
+  ['verification-post-fail', 'QUOTA_UNKNOWN', 4, undefined],
+  ['verification-post-binding', 'IDENTITY_MISMATCH', 4, undefined],
+  ['verification-post-billing', 'PAID_FALLBACK_UNKNOWN', 4, 'unknown'],
+  ['verification-stale', 'QUOTA_UNKNOWN', 2, undefined],
+]) {
+  test('verification fresh evidence: ' + mode, async t => {
+    const { direct, home, launches } = await fixture(t, mode);
+    const initial = await direct.probe(account);
+    let final;
+    const attempt = direct.verifyTwoTurns(account, async () => {
+      assert.equal(launches(), 1);
+      return true; // offline synthetic subprocess fixture only
+    }, evidence => { if (evidence.rounds) final = evidence; });
+    if (code) await assert.rejects(attempt, { code });
+    else await attempt;
+    assert.equal(launches(), expectedLaunches);
+    assert.equal(final.status, code ? 'failed' : 'completed');
+    assert.equal(final.independentDebitProven, false);
+    const first = final.rounds[0];
+    if (first.before) assert.ok(Date.parse(first.before.checkedAt) > initial.checkedAt);
+    if (first.after) {
+      assert.ok(Date.parse(first.after.checkedAt) > Date.parse(first.before.checkedAt));
+      assert.equal(first.changes[0].change, change);
+      assert.equal(first.responseMatched, mode === 'verification-chat-fail' ? null : true);
+      assert.ok(first.before.windows[0].resetAt);
+    }
+    if (!code) {
+      assert.equal(final.bothResponsesMatched, true);
+      assert.ok(Date.parse(final.rounds[1].before.checkedAt) > Date.parse(first.after.checkedAt));
+    } else assert.equal(final.rounds.length, 1);
+    const { readFileSync } = await import('node:fs');
+    const persisted = readFileSync(join(home, 'direct', 'private', final.record + '.json'), 'utf8');
+    assert.deepEqual(JSON.parse(persisted), final);
+    assert.doesNotMatch(persisted, /conversation-1|private-sensitive-marker|aaaaaaaaaaaaaaaa/);
+    await assert.rejects(direct.verifyTwoTurns(account, async () => assert.fail()));
   });
 }

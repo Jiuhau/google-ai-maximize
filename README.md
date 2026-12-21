@@ -17,16 +17,14 @@ uv sync --frozen --project direct --python 3.13
 
 双击 `direct-check.cmd` 查看专用登录、5 小时与每周余额、额外扣费状态。终端自动检查用 `.\direct-check.cmd --check`，结束后立即返回。检查不登记账号、安装依赖、启用工具或发送消息。
 
-首次配置需要已有的本应用专用授权会话。只有本人在本机交互终端执行 `.\direct-check.cmd --login` 才会进入专用 SDK 隐藏输入，认证成功后使用当前 Windows 用户 DPAPI 加密保存。SDK 没有独立 Google 交互登录页，缺少应用专用授权时保持未配置。秘密不要放进命令参数、环境变量、聊天和 Git。默认账号别名为 `personal`，快捷入口默认使用隔离数据目录 `%LOCALAPPDATA%\Google AI Maximize Direct`，优先采用已设置的绝对 `GAM_HOME`。服务、账号管理、登录、检查及验收须使用同一 Windows 用户和同一目录。
+SDK 无首次交互授权入口。配置需要本人已有的本应用专用授权会话，没有就停止。只有本人在本机交互终端执行 `.\direct-check.cmd --configure-existing` 才会进入专用 SDK 隐藏输入，认证成功后使用当前 Windows 用户 DPAPI 加密保存。SDK 没有独立 Google 交互登录页，缺少应用专用授权时保持未配置。不要从其他客户端或浏览器获取凭据，也不要向 AI 提供任何秘密。秘密不要放进命令参数、环境变量、聊天和 Git。默认账号别名为 `personal`，快捷入口默认使用隔离数据目录 `%LOCALAPPDATA%\Google AI Maximize Direct`，优先采用已设置的绝对 `GAM_HOME`。服务、账号管理、登录、检查及验收须使用同一 Windows 用户和同一目录。
 
-本人完成登录和只读检查后，在对应服务停止时运行 `.\direct-check.cmd --verify`（同等命令为 `node direct/verify.mjs personal`）。只在交互式终端明确确认后，使用固定的随机数字提示最多发送两轮，期间每轮重新核对专用绑定、余额和费用。两轮成功返回验收记录编号，记录保存在本机私有目录；中途失败或重复尝试会停止，需要本人核对。该命令不登记或启用账号。
+本人已有专用授权且只读检查通过后，在对应服务停止时运行 `.\direct-check.cmd --verify`（同等命令为 `node direct/verify.mjs personal`）。只在交互式终端明确确认后，使用固定的随机数字提示最多发送两轮，期间每轮重新核对专用绑定、余额和费用。两轮回答匹配时返回记录编号，记录保存在本机私有目录；中途失败也保留已有证据，首次发送后任一窗口耗尽即停止。重复尝试会停止，需要本人核对。该命令不登记或启用账号。
 
-旧服务占用默认目录时可以保留它运行，新建隔离目录。以下连续示例在同一 PowerShell 中使用同一目录。先只读检查，再由本人决定是否进入隐藏登录及两轮验收。获得成功记录并核实后再运行后续账号管理命令（替换记录编号，已登记账号跳过 direct-add）。服务锁不允许同一目录同时启动两个服务或验收。
+旧服务占用默认目录时可以保留它运行，新建隔离目录。以下连续示例在同一 PowerShell 中使用同一目录。先只读检查。缺少专用授权时停止；已有专用授权才可选择配置及两轮验收。两轮分别记录发送前和发送后全新额度证据、时间、费用及回答匹配情况，观察到剩余量减少仍需独立核实扣量。获得独立验收证据并核实后再运行后续账号管理命令（替换记录编号，已登记账号跳过 direct-add）。服务锁不允许同一目录同时启动两个服务或验收。
 
 ```powershell
 $env:GAM_HOME = Join-Path $env:LOCALAPPDATA 'Google AI Maximize Direct'
-.\direct-check.cmd --check
-.\direct-check.cmd --login
 .\direct-check.cmd --check
 .\direct-check.cmd --verify
 node src/accounts-cli.js direct-add personal

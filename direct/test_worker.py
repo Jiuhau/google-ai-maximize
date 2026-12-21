@@ -143,6 +143,18 @@ class DirectTests(unittest.TestCase):
                    expectedIdentity=identity or self.state["identity"])
         return worker.process(req)
 
+    def test_configuration_without_existing_authorization_stops_before_credentials(self):
+        with (patch.object(sys, "argv", ["login.py", "--personal"]),
+              patch.object(sys.stdin, "isatty", return_value=True),
+              patch.object(sys.stderr, "isatty", return_value=True),
+              patch("builtins.input", return_value=""),
+              patch.object(login.getpass, "getpass") as hidden):
+            with self.assertRaises(Failure) as error:
+                login.login()
+        self.assertEqual(error.exception.error["code"], "LOGIN_REQUIRED")
+        hidden.assert_not_called()
+        self.assertFalse(Vault("personal").path.exists())
+
     def test_probe_and_enrollment(self):
         a = self.call()["result"]
         self.assertTrue(a["authenticated"] and a["paidFallbackDisabled"])

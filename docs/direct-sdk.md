@@ -16,9 +16,9 @@ $py = Join-Path (Get-Location) 'direct\.venv\Scripts\python.exe'
 
 ## 账号本人操作
 
-SDK 没有独立的 Google 交互登录页。首次配置需要本人已有的本应用专用授权会话。没有这种会话时，保持未配置状态。不要输入 Google 密码、其他客户端或浏览器的凭据，也不要把任何秘密发给他人。
+SDK 没有独立的 Google 交互登录页。首次配置需要本人已有的本应用专用授权会话。没有这种会话时，退出并保持未配置状态；本入口不能提供首次交互授权。不要输入 Google 密码、其他客户端或浏览器的凭据，也不要把任何秘密发给 AI 或他人。
 
-1. 在本机交互式 PowerShell 中执行 `& $py -I direct/login.py`。按隐藏提示依次输入本地账号别名（与 Node 的 accountId 完全一致）、专用 `__Secure-1PSID` 和可选的 `__Secure-1PSIDTS`。入口拒绝管道，不接收命令行或环境变量中的秘密。
+1. 在本机交互式 PowerShell 中执行 `& $py -I direct/login.py`。先输入本地账号别名（与 Node 的 accountId 完全一致），仅已有专用授权时输入 YES 继续，否则直接退出。随后按隐藏提示输入专用 `__Secure-1PSID` 和可选的 `__Secure-1PSIDTS`。入口拒绝管道，不接收命令行或环境变量中的秘密。
 2. 入口只初始化 SDK 和查询账号状态、模型，不发送消息。验证成功才保存。执行 `& $py -I direct/login.py --check` 可只输入别名复核，不显示身份或密钥。刷新同一会话的时间凭据可重新执行第一步。不同会话使用新别名，须重新绑定，旧会话不能转移。
 3. 通过服务的 `probe` 核对状态。其 `identity` 是本地随机绑定校验值，不能证明邮箱、Google 账号主体或订阅等级。服务单独管理 `transport=gemini-webapi`、启用状态和已验证操作。不要记录原始请求、返回值或进程环境。
 

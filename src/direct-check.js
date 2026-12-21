@@ -29,7 +29,7 @@ try {
 } catch (error) {
   const descriptions = {
     NOT_INSTALLED: '缺少项目专用 Python SDK 或依赖，请先完成项目安装。',
-    LOGIN_REQUIRED: '缺少有效的本机专用 SDK 登录，请本人运行一次专用登录。',
+    LOGIN_REQUIRED: '缺少有效的本应用专用授权会话。SDK 无首次交互授权入口；没有已有专用授权，请停止。',
     QUOTA_UNKNOWN: '额度证据不可用或已过期。',
     WORKER_TIMEOUT: 'SDK 检查超时。',
     INVALID_RESPONSE: 'SDK 返回的检查结果无效。',

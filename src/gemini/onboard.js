@@ -252,7 +252,7 @@ function status(account, sample, blocked) {
 
 // The service holds this same SQLite lock for its lifetime. Management commands
 // refuse concurrent writers and avoid overlapping a service-owned browser session.
-export async function manageAccounts(home, command, { open = openSession, inspect = inspectAccount, probeModes = probeNativeModes, directProvider, confirm } = {}) {
+export async function manageAccounts(home, command, { open = openSession, inspect = inspectAccount, probeModes = probeNativeModes, directProvider, confirm, verificationProgress } = {}) {
   const filename = path.join(home, 'accounts.json');
   if (command.action === 'list') return load(snapshot(filename)).accounts.map(localStatus);
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -281,7 +281,7 @@ export async function manageAccounts(home, command, { open = openSession, inspec
           fail('Local interactive verification required.');
         }
         try {
-          return { record: await directProvider.verifyTwoTurns(bound, confirm) };
+          return { record: await directProvider.verifyTwoTurns(bound, confirm, verificationProgress) };
         } catch (error) {
           fail(directProbeReason(error));
         }

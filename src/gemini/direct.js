@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,7 +20,7 @@ const workerCodes = new Map([
   ['SDK_TIMEOUT', 'WORKER_TIMEOUT'], ['LOGIN_TIMEOUT', 'WORKER_TIMEOUT'],
 ]);
 const messages = {
-  LOGIN_REQUIRED: 'Direct Gemini login required.',
+  LOGIN_REQUIRED: 'Dedicated SDK session missing or invalid. Stop without existing app-specific authorization.',
   IDENTITY_MISMATCH: 'Direct Gemini account identity mismatch.',
   QUOTA_EXHAUSTED: 'Direct Gemini quota exhausted.',
   QUOTA_UNKNOWN: 'Direct Gemini quota unavailable.',
@@ -207,20 +207,22 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
     return task.finally(() => active.delete(task));
   }
 
-  async function probe(account, { signal } = {}) {
+  async function probe(account, { signal, fresh = false } = {}) {
     const id = accountId(account);
     if (lifetime.signal.aborted || signal?.aborted) throw new DirectError('WORKER_TIMEOUT');
     const cached = observations.get(id);
-    if (account.identity && cached?.identity === account.identity && cached.expiresAt > Date.now()) {
+    if (!fresh && account.identity && cached?.identity === account.identity && cached.expiresAt > Date.now()) {
       return structuredClone(cached);
     }
     observations.delete(id);
+    const startedAt = Date.now();
     const report = snapshot(await run({ action: 'probe', accountId: id }, signal), account);
+    if (fresh && report.checkedAt < startedAt) throw new DirectError('QUOTA_UNKNOWN');
     if (account.identity && !runningAccounts.has(id)) observations.set(id, report);
     return structuredClone(report);
   }
 
-  async function executeChat(account, name, input, { signal, taskId, beforeSend } = {}, verification = false) {
+  async function executeChat(account, name, input, { signal, taskId, beforeSend, observeBefore } = {}, verification = false) {
     const id = accountId(account);
     const expectedIdentity = account.identity;
     const op = input?.operation;
@@ -238,7 +240,8 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
     if (runningAccounts.has(id) || uncertainAccounts.has(id)) throw new DirectError('DUPLICATE_SUBMISSION', 'unknown');
     runningAccounts.add(id);
     try {
-      const report = await probe(account, { signal });
+      const report = await probe(account, { signal, fresh: verification });
+      observeBefore?.(report);
       observations.delete(id);
       if (report.identity !== expectedIdentity) throw new DirectError('IDENTITY_MISMATCH');
       authorize(report, model, op);
@@ -252,11 +255,11 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
         const allowed = beforeSend();
         if (allowed?.then) Promise.resolve(allowed).catch(() => {});
         if (allowed === false || allowed?.then) throw new DirectError('NOT_AUTHORIZED');
-        try { receipt.begin(input.externalConversationId, model); }
+        try { receipt.begin(verification ? undefined : input.externalConversationId, model); }
         catch { throw new DirectError('DUPLICATE_SUBMISSION', 'unknown'); }
       });
       const result = answer(value, fields);
-      try { receipt.bind(result.externalConversationId); }
+      try { if (!verification) receipt.bind(result.externalConversationId); }
       catch { throw new DirectError('DUPLICATE_SUBMISSION', 'unknown'); }
       return result;
     } catch (error) {
@@ -274,7 +277,7 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
 
   // Local acceptance only: two fixed synthetic prompts, no verified flag or
   // general-purpose execution entry. The caller holds the local service lock.
-  async function verifyTwoTurns(account, confirm) {
+  async function verifyTwoTurns(account, confirm, progress = () => {}) {
     const report = await probe(account);
     authorize(report, 'Auto', 'new');
     authorize(report, 'Auto', 'continue');
@@ -291,20 +294,78 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
     const options = { flag: 'wx', mode: 0o600, flush: true };
     writeFileSync(marker, JSON.stringify({ record, startedAt: new Date().toISOString() }), options);
     const number = String(randomInt(10000000, 100000000));
-    const send = (input, suffix) => executeChat(bound, chat,
-      { ...input, accountId: bound.id, model: 'Auto', requestId: record + suffix },
-      { taskId: record + suffix, beforeSend: () => true }, true);
-    const first = await send({ operation: 'new', prompt: '请记住这串随机数字，并只回复数字：' + number }, '-1');
-    if (first.text.trim() !== number) throw new DirectError('INVALID_RESPONSE');
-    const second = await send({ operation: 'continue', prompt: '请只回复上一轮记住的数字。',
-      externalConversationId: first.externalConversationId, expectedTurnId: first.turnId }, '-2');
-    if (second.text.trim() !== number) throw new DirectError('INVALID_RESPONSE');
-    writeFileSync(join(directory, record + '.json'), JSON.stringify({
-      record, completedAt: new Date().toISOString(), model: 'Auto',
-      operations: ['new', 'continue'], bothResponsesMatched: true,
-      initialWindows: report.windows.map(({ kind, remainingPercent }) => ({ kind, remainingPercent })),
-      paidFallbackDisabled: true,
-    }), options);
+    const evidence = { record, model: 'Auto', status: 'started', rounds: [],
+      bothResponsesMatched: false, independentDebitProven: false };
+    const filename = join(directory, record + '.json');
+    const save = () => {
+      const temporary = filename + '.tmp';
+      writeFileSync(temporary, JSON.stringify(evidence), { mode: 0o600, flush: true });
+      renameSync(temporary, filename);
+    };
+    const project = ({ checkedAt, windows, paidFallbackDisabled }) =>
+      ({ checkedAt: new Date(checkedAt).toISOString(), windows, paidFallbackDisabled });
+    const send = async (input, suffix) => {
+      const round = { operation: input.operation, responseMatched: null, quotaChange: 'unknown' };
+      evidence.rounds.push(round);
+      let result;
+      let dispatchError;
+      try {
+        result = await executeChat(bound, chat,
+          { ...input, accountId: bound.id, model: 'Auto', requestId: record + suffix },
+          { taskId: record + suffix, beforeSend: () => true, observeBefore: sample => {
+            round.before = project(sample);
+            save();
+            progress(structuredClone(round));
+          } }, true);
+      } catch (error) {
+        if (error?.remoteState !== 'unknown') throw error;
+        dispatchError = error;
+      }
+      if (result) round.responseMatched = result.text.trim() === number;
+      save();
+      let after;
+      try { after = await probe(bound, { fresh: true }); }
+      catch (error) { throw dispatchError ?? error; }
+      round.after = project(after);
+      round.changes = round.before.windows.map(before => {
+        const next = after.windows.find(window => window.kind === before.kind);
+        const reset = next && ((before.resetAt || next.resetAt)
+          && Date.parse(before.resetAt) !== Date.parse(next.resetAt)
+          || (before.resetAt && Date.parse(before.resetAt) <= after.checkedAt));
+        return { kind: before.kind, change: dispatchError || !next || after.paidFallbackDisabled !== true ? 'unknown'
+          : reset || next.remainingPercent > before.remainingPercent ? 'resetOrIncrease'
+          : next.remainingPercent < before.remainingPercent ? 'decreaseObserved' : 'unchanged' };
+      });
+      round.quotaChange = round.changes.some(change => change.change === 'unknown') ? 'unknown' : 'observed';
+      save();
+      progress(structuredClone(round));
+      if (dispatchError) throw dispatchError;
+      if (after.windows.length !== 2) throw new DirectError('QUOTA_UNKNOWN');
+      if (after.paidFallbackDisabled !== true) throw new DirectError(
+        after.paidFallbackDisabled === false ? 'PAID_FALLBACK_ENABLED' : 'PAID_FALLBACK_UNKNOWN');
+      if (!round.responseMatched) throw new DirectError('INVALID_RESPONSE');
+      if (input.operation === 'new' && after.windows.some(window => window.remainingPercent <= 0)) {
+        throw new DirectError('QUOTA_EXHAUSTED');
+      }
+      return result;
+    };
+    writeFileSync(filename, JSON.stringify(evidence), options);
+    try {
+      const first = await send({ operation: 'new', prompt: '请记住这串随机数字，并只回复数字：' + number }, '-1');
+      await send({ operation: 'continue', prompt: '请只回复上一轮记住的数字。',
+        externalConversationId: first.externalConversationId, expectedTurnId: first.turnId }, '-2');
+      evidence.status = 'completed';
+    } catch (error) {
+      evidence.status = 'failed';
+      evidence.failure = directDiagnostic(error) ?? 'Local verification stopped.';
+      throw error;
+    } finally {
+      evidence.completedAt = new Date().toISOString();
+      evidence.bothResponsesMatched = evidence.rounds.length === 2
+        && evidence.rounds.every(round => round.responseMatched === true);
+      save();
+      progress(structuredClone(evidence));
+    }
     return record;
   }
 

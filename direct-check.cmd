@@ -3,6 +3,7 @@ setlocal
 cd /d "%~dp0"
 if not defined GAM_HOME set "GAM_HOME=%LOCALAPPDATA%\Google AI Maximize Direct"
 if /i "%~1"=="--check" goto check
+if /i "%~1"=="--configure-existing" goto login
 if /i "%~1"=="--login" goto login
 if /i "%~1"=="--verify" goto verify
 if not "%~1"=="" goto usage
@@ -29,7 +30,7 @@ if not exist "direct\.venv\Scripts\python.exe" (
   echo 缺少项目 Python SDK。[NOT_INSTALLED]
   exit /b 1
 )
-echo 请仅在本人本机交互式终端填写本应用专用授权。
+echo 本入口仅配置已有本应用专用授权，不提供首次交互授权。没有已有授权请停止。不要向 AI 提供秘密。
 "direct\.venv\Scripts\python.exe" -I direct\login.py --personal
 exit /b %errorlevel%
 
@@ -48,5 +49,5 @@ node direct\verify.mjs personal
 exit /b %errorlevel%
 
 :usage
-echo direct-check.cmd [--check ^| --login ^| --verify]
+echo direct-check.cmd [--check ^| --configure-existing ^| --verify]
 exit /b 2

@@ -17,7 +17,7 @@ class Failure(Exception):
 
 
 def login_required():
-    return Failure("LOGIN_REQUIRED", "Configure or refresh the local SDK login.")
+    return Failure("LOGIN_REQUIRED", "Dedicated SDK session missing or invalid. Stop without existing app-specific authorization.")
 
 
 def digest(value):
