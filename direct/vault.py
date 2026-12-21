@@ -1,0 +1,106 @@
+"""Current-user DPAPI storage. No account identifiers in filenames or messages."""
+
+import hashlib
+import json
+import os
+import secrets
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+
+
+class Failure(Exception):
+    def __init__(self, code, message, state="notStarted"):
+        super().__init__(message)
+        self.error = dict(code=code, message=message, remoteState=state, retryable=False)
+
+
+def login_required():
+    return Failure("LOGIN_REQUIRED", "Configure or refresh the local SDK login.")
+
+
+def digest(value):
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def valid(value):
+    return isinstance(value, str) and bool(value.strip()) and "\0" not in value
+
+
+def data_root():
+    root = os.getenv("GAM_HOME")
+    if not root:
+        root = Path(os.environ["LOCALAPPDATA"]) / "Google AI Maximize"
+    if not Path(root).is_absolute():
+        raise Failure("INVALID_HOME", "Use an absolute application data root.")
+    return Path(root).resolve() / "direct"
+
+
+class Vault:
+    def __init__(self, account):
+        if not valid(account) or len(account) > 256 or account != account.strip():
+            raise Failure("INVALID_REQUEST", "Invalid local account alias.")
+        root = data_root()
+        self.path = root / (digest(account) + ".dpapi")
+        self.entropy = ("gam-direct-v1:" + os.path.normcase(str(self.path))).encode()
+
+    @contextmanager
+    def locked(self, *, create=False):
+        if not create and not self.path.is_file():
+            raise login_required()
+        import msvcrt
+
+        if create:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+        # Windows releases the byte-range lock even if the parent kills this worker.
+        with self.path.with_suffix(".lockfile").open("a+b") as lock:
+            lock.seek(0)
+            try:
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                raise Failure("ACCOUNT_BUSY", "Account in use by another worker.") from None
+            yield
+
+    def load(self):
+        import win32crypt
+
+        try:
+            _, clear = win32crypt.CryptUnprotectData(
+                self.path.read_bytes(), self.entropy, None, None, 1
+            )
+            state = json.loads(clear)
+            if state["version"] != 1 or not valid(state["sid"]):
+                raise ValueError
+            return state
+        except Exception:
+            raise login_required() from None
+
+    def save(self, state):
+        import win32crypt
+
+        blob = win32crypt.CryptProtectData(
+            json.dumps(state, allow_nan=False).encode(), "GAM direct", self.entropy,
+            None, None, 1  # CRYPTPROTECT_UI_FORBIDDEN, current user only
+        )
+        with tempfile.NamedTemporaryFile(dir=self.path.parent, delete_on_close=False,
+                                         suffix=".tmp") as tmp:
+            tmp.write(blob)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            tmp.close()
+            os.replace(tmp.name, self.path)
+
+    def credentials(self, sid, timestamp):
+        if not valid(sid) or any(
+            not 33 <= ord(c) <= 126 or c in ';,"' for c in sid + timestamp
+        ):
+            raise login_required()
+        if self.path.exists():
+            state = self.load()
+            if not secrets.compare_digest(state["sid"], sid):
+                raise Failure("BINDING_CHANGED", "Use a new alias for a different session.")
+        else:
+            state = dict(version=1, sid=sid, identity=secrets.token_hex(32),
+                         chats={}, requests={}, pending=None)
+        state["timestamp"] = timestamp
+        return state
