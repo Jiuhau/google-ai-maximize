@@ -1,0 +1,151 @@
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { ErrorCode } from '@modelcontextprotocol/sdk/types.js';
+
+const main = fileURLToPath(new URL('../src/main.js', import.meta.url));
+const exec = promisify(execFile);
+const requestOptions = { timeout: 5000 };
+
+async function waitFor(description, read, timeout = 10000) {
+  const deadline = Date.now() + timeout;
+  do {
+    const result = await read();
+    if (result !== undefined) return result;
+    await delay(100);
+  } while (Date.now() < deadline);
+  assert.fail(`Timed out waiting for ${description}`);
+}
+
+test('CLI and MCP share tasks, artifacts and tool preferences', { timeout: 60000 }, async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'gam-interop-'));
+  const env = { ...process.env, GAM_HOME: home };
+  const clients = new Set();
+  const server = spawn(process.execPath, [main, 'serve'], {
+    env, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  let launchError;
+  let stderr = '';
+  server.on('error', error => { launchError = error; });
+  server.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  const serverClosed = new Promise(resolve => server.once('close', resolve));
+
+  t.after(async () => {
+    try {
+      await Promise.all([...clients].map(client => client.close()));
+    } finally {
+      if (server.exitCode === null && server.signalCode === null) server.kill('SIGKILL');
+      await serverClosed;
+      await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  const connection = await waitFor('connection.json', async () => {
+    if (launchError) throw launchError;
+    assert.equal(server.exitCode, null, stderr);
+    assert.equal(server.signalCode, null, stderr);
+    try {
+      return JSON.parse(await readFile(path.join(home, 'connection.json'), 'utf8'));
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  });
+  assert.match(connection.url, /^http:\/\/127\.0\.0\.1:\d+$/);
+  assert.equal(typeof connection.token, 'string');
+  assert.ok(connection.token.length > 0);
+
+  async function cli(...args) {
+    const { stdout } = await exec(process.execPath, [main, ...args], {
+      env, windowsHide: true, timeout: 5000, encoding: 'utf8',
+    });
+    return JSON.parse(stdout);
+  }
+
+  async function connect() {
+    const client = new Client({ name: 'gam-interop-test', version: '1.0.0' });
+    clients.add(client);
+    await client.connect(new StreamableHTTPClientTransport(new URL(connection.url + '/mcp'), {
+      requestInit: { headers: { Authorization: `Bearer ${connection.token}` } },
+    }), requestOptions);
+    return client;
+  }
+
+  async function toolNames(client) {
+    const response = await client.listTools(undefined, requestOptions);
+    return response.tools.map(tool => tool.name);
+  }
+
+  const first = await connect();
+  assert.deepEqual(await toolNames(first), ['test.echo']);
+
+  const text = '跨接口验证 — Hello 👋';
+  const call = await first.callTool({
+    name: 'test.echo', arguments: { text, delayMs: 1500, writeFile: true },
+  }, undefined, requestOptions);
+  assert.notEqual(call.isError, true);
+  assert.equal(call.content.length, 1);
+  assert.equal(call.content[0].type, 'text');
+  const submitted = JSON.parse(call.content[0].text);
+  assert.equal(typeof submitted.id, 'string');
+  assert.equal(submitted.tool, 'test.echo');
+  assert.equal(submitted.status, 'queued');
+  await first.close();
+  clients.delete(first);
+
+  const completed = await waitFor('task completion through CLI', async () => {
+    const task = await cli('get', submitted.id);
+    assert.equal(task.id, submitted.id);
+    if (['queued', 'running'].includes(task.status)) return undefined;
+    assert.equal(task.status, 'succeeded', JSON.stringify(task));
+    return task;
+  });
+  assert.equal(completed.result.text, text);
+  assert.equal(await readFile(completed.result.artifact, 'utf8'), text);
+
+  const second = await connect();
+  const uri = `tasks:///${submitted.id}`;
+  const resource = await second.readResource({ uri }, requestOptions);
+  assert.equal(resource.contents.length, 1);
+  assert.equal(resource.contents[0].uri, uri);
+  assert.equal(resource.contents[0].mimeType, 'application/json');
+  assert.deepEqual(JSON.parse(resource.contents[0].text), completed);
+
+  async function assertUnavailable() {
+    assert.deepEqual(await toolNames(second), []);
+    await assert.rejects(second.callTool({
+      name: 'test.echo', arguments: { text: 'disabled' },
+    }, undefined, requestOptions), {
+      code: ErrorCode.InvalidParams,
+      message: /Tool unavailable: test\.echo/,
+    });
+  }
+
+  await cli('pool', 'test', 'off');
+  await assertUnavailable();
+  await cli('pool', 'test', 'on');
+  assert.deepEqual(await toolNames(second), ['test.echo']);
+
+  await cli('tool', 'test.echo', 'off');
+  await assertUnavailable();
+  await cli('pool', 'test', 'off');
+  await cli('pool', 'test', 'on');
+  await assertUnavailable();
+  const preferences = await cli('tools');
+  assert.equal(preferences.pools.find(pool => pool.id === 'test').enabled, true);
+  const echo = preferences.tools.find(tool => tool.id === 'test.echo');
+  assert.equal(echo.enabled, false);
+  assert.equal(echo.effective, false);
+
+  await cli('tool', 'test.echo', 'on');
+  assert.deepEqual(await toolNames(second), ['test.echo']);
+  const listed = await cli('list');
+  assert.deepEqual(listed.tasks, [completed]);
+});
