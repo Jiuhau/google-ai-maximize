@@ -268,13 +268,24 @@ export async function manageAccounts(home, command, { open = openSession, inspec
     if (!alias.safeParse(id).success) fail('Invalid account alias.');
     const index = data.accounts.findIndex(a => a.id === id);
     let account = data.accounts[index];
-    if (action === 'direct-check' || action === 'direct-add') {
+    if (['direct-check', 'direct-add', 'direct-verify'].includes(action)) {
       if (!directAlias.safeParse(id).success) fail('Invalid SDK account alias.');
       if (account && (action === 'direct-add' || account.transport !== 'gemini-webapi')) fail('Account alias already exists.');
       const candidate = account ?? { id, transport: 'gemini-webapi', enabled: false, verified: {}, acceptance: {} };
       const sample = await observeDirect(home, candidate, directProvider);
       const bound = { ...candidate, identity: sample.identity };
       const blocked = historyReason(home, bound);
+      if (action === 'direct-verify') {
+        if (blocked) fail(blocked);
+        if (typeof directProvider?.verifyTwoTurns !== 'function' || typeof confirm !== 'function') {
+          fail('Local interactive verification required.');
+        }
+        try {
+          return { record: await directProvider.verifyTwoTurns(bound, confirm) };
+        } catch (error) {
+          fail(directProbeReason(error));
+        }
+      }
       if (action === 'direct-add') {
         if (blocked) fail(blocked);
         data.accounts.push(bound);

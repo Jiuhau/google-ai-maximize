@@ -21,10 +21,10 @@ async def verify(state):
 
 
 def login():
-    if sys.argv[1:] not in ([], ["--check"]) or not (sys.stdin.isatty() and sys.stderr.isatty()):
+    if sys.argv[1:] not in ([], ["--check"], ["--personal"]) or not (sys.stdin.isatty() and sys.stderr.isatty()):
         raise Failure("TTY_REQUIRED", "Use a local interactive console.")
     warnings.simplefilter("error", getpass.GetPassWarning)
-    account = getpass.getpass("Local account alias (hidden): ")
+    account = "personal" if sys.argv[1:] == ["--personal"] else getpass.getpass("Local account alias (hidden): ")
     vault = Vault(account)
     check = sys.argv[1:] == ["--check"]
     with vault.locked(create=not check):

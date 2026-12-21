@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import secrets
+import re
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -38,7 +39,8 @@ def data_root():
 
 class Vault:
     def __init__(self, account):
-        if not valid(account) or len(account) > 256 or account != account.strip():
+        if (not isinstance(account, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", account)
+                or re.fullmatch(r"con|prn|aux|nul|com[1-9]|lpt[1-9]", account, re.IGNORECASE)):
             raise Failure("INVALID_REQUEST", "Invalid local account alias.")
         root = data_root()
         self.path = root / (digest(account) + ".dpapi")

@@ -39,6 +39,12 @@ export function directProbeReason(error) {
     case 'ERR_MODULE_NOT_FOUND': return 'SDK worker or dependency unavailable';
     case 'WORKER_TIMEOUT': return 'SDK account probe timed out';
     case 'QUOTA_UNKNOWN': return 'SDK quota evidence unavailable or expired';
+    case 'QUOTA_EXHAUSTED': return 'SDK quota exhausted';
+    case 'PAID_FALLBACK_UNKNOWN': return 'SDK paid fallback is unknown';
+    case 'PAID_FALLBACK_ENABLED': return 'SDK paid fallback is enabled';
+    case 'NOT_AUTHORIZED': return 'Local verification not authorized';
+    case 'DUPLICATE_SUBMISSION': return 'Previous verification or submission requires review';
+    case 'TURN_MISMATCH': return 'SDK conversation turn changed';
     case 'INVALID_RESPONSE': return 'SDK probe returned invalid evidence';
     default: return 'SDK account probe failed. Check dedicated SDK setup and login.';
   }

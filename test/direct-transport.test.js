@@ -21,8 +21,9 @@ async function fixture(t, mode = 'ok', timeoutMs = 5000) {
     spawnProcess(python, args, options) {
       launches++;
       assert.ok(isAbsolute(python));
-      assert.match(args[0], /direct[\\/]worker\.py$/);
-      assert.equal(args.length, 1);
+      assert.equal(args[0], '-I');
+      assert.match(args[1], /direct[\\/]worker\.py$/);
+      assert.equal(args.length, 2);
       assert.equal(options.env.GAM_HOME, home);
       assert.equal(options.shell, false);
       assert.equal(options.stdio[2], 'ignore');
@@ -44,6 +45,21 @@ async function fixture(t, mode = 'ok', timeoutMs = 5000) {
               authenticated:true, model:'Auto', capabilities:{'gemini.chat':['new','continue']},
               windows: mode === 'no-quota' ? [] : [{kind:'5h',remainingPercent:50},{kind:'week',remainingPercent:80}],
               paidFallbackDisabled:mode === 'billing' ? null : true, checkedAt:now, expiresAt:now+(mode === 'short-lived' ? 500 : 10000)}});
+          }
+          if (mode === 'verification') {
+            const fs = require('node:fs');
+            const filename = require('node:path').join(process.env.GAM_HOME, 'verification-number');
+            let number;
+            if (request.input.operation === 'new') {
+              number = /[0-9]{8}$/.exec(request.input.prompt)?.[0];
+              if (!number) process.exit(3);
+              fs.writeFileSync(filename, number, { flag: 'wx' });
+            } else {
+              if (request.input.expectedTurnId !== 'first' || request.input.externalConversationId !== 'conversation-1') process.exit(3);
+              number = fs.readFileSync(filename, 'utf8');
+            }
+            return emit({ok:true,result:{text:number,externalConversationId:'conversation-1',
+              turnId:request.input.operation === 'new' ? 'first' : 'second',model:'Auto'}});
           }
           if (Object.keys(request.input).some(k => !['operation','prompt','requestId','model','externalConversationId','expectedTurnId'].includes(k))
             || request.accountId !== 'test-account' || request.expectedIdentity !== 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' || request.taskId !== 'task-1' || request.input.prompt !== '你好') process.exit(3);
@@ -173,3 +189,34 @@ test('missing interpreter and dedicated login have distinct safe diagnostics', a
     else process.env.GAM_DIRECT_PYTHON = original;
   }
 });
+
+test('local two-turn verification uses fixed synthetic prompts and cannot repeat or enable an account', async t => {
+  const { direct, home } = await fixture(t, 'verification');
+  const candidate = { id: account.id, transport: account.transport };
+  await assert.rejects(direct.verifyTwoTurns(candidate, async () => false), { code: 'NOT_AUTHORIZED' });
+  let confirmations = 0;
+  const record = await direct.verifyTwoTurns(candidate, async report => {
+    confirmations++;
+    assert.equal(report.paidFallbackDisabled, true);
+    assert.equal(report.windows.length, 2);
+    return true;
+  });
+  assert.match(record, /^direct-/);
+  assert.equal(confirmations, 1);
+  await assert.rejects(direct.verifyTwoTurns(candidate, async () => assert.fail()), { code: 'DUPLICATE_SUBMISSION' });
+  const { existsSync, readFileSync } = await import('node:fs');
+  assert.equal(existsSync(join(home, 'accounts.json')), false);
+  const receipt = JSON.parse(readFileSync(join(home, 'direct', 'private', record + '.json'), 'utf8'));
+  assert.equal(receipt.bothResponsesMatched, true);
+  assert.equal(Object.hasOwn(receipt, 'identity'), false);
+  await assert.rejects(direct.execute(candidate, 'gemini.chat', input, { taskId: 'unaccepted', beforeSend() {} }),
+    { code: 'INVALID_REQUEST' });
+});
+for (const [mode, code] of [['login', 'LOGIN_REQUIRED'], ['no-quota', 'QUOTA_UNKNOWN'], ['billing', 'PAID_FALLBACK_UNKNOWN']]) {
+  test('local verification blocks ' + mode + ' before confirmation', async t => {
+    const { direct, launches } = await fixture(t, mode);
+    await assert.rejects(direct.verifyTwoTurns({ id: account.id, transport: account.transport },
+      async () => assert.fail()), { code });
+    assert.equal(launches(), 1);
+  });
+}

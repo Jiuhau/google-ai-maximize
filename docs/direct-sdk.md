@@ -4,12 +4,11 @@
 
 ## 独立环境
 
-在项目根目录的 PowerShell 中执行。解释器放在仓库外受信任、只有本人能修改的目录。服务使用相同的 Windows 用户、绝对解释器路径和 `GAM_HOME`。不要在处理请求时在线安装依赖。
+在项目根目录的 PowerShell 中执行。解释器放在项目内 direct/.venv，服务自动使用该绝对路径。服务使用相同的 Windows 用户和 `GAM_HOME`。不要在处理请求时在线安装依赖。
 
 ```powershell
-$env:UV_PROJECT_ENVIRONMENT = 'E:\cache\google-ai-maximize\feat-direct-sdk-211'
-uv sync --directory direct --locked --python 3.13 --default-index https://pypi.org/simple
-$py = Join-Path $env:UV_PROJECT_ENVIRONMENT 'Scripts\python.exe'
+uv sync --frozen --project direct --python 3.13
+$py = Join-Path (Get-Location) 'direct\.venv\Scripts\python.exe'
 & $py -I direct/test_worker.py
 ```
 

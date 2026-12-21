@@ -22,3 +22,4 @@ private/
 .venv/
 __pycache__/
 *.pyc
+.direct-e2e-*/

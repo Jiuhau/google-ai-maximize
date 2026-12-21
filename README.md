@@ -2,7 +2,43 @@
 
 在 Windows 本机管理 Gemini Apps 账号、额度和任务。命令行、HTTP、MCP 共用同一份记录和开关。**新安装默认只有本地回显 `test.echo` 可调用。** 要查当前账号能做什么，运行 `node src/main.js tools --available`，再看对应操作。
 
-13 项 Gemini 工具已接入统一的任务与账号管理框架，各项已有受限的网页操作实现。所有 Gemini 操作仍待真实账号逐项验收，公开代码不附带已放行账号。网页执行依赖用户授权的 BrowserSkill 访问 Gemini Apps；本机直连接口仅提供目录诊断，不能提交生成任务。反重力额度、付费 API 和匿名网关均不作为替代执行入口。
+13 项 Gemini 工具已接入统一的任务与账号管理框架，各项已有受限的网页操作实现。所有 Gemini 操作仍待真实账号逐项验收，公开代码不附带已放行账号。网页执行依赖用户授权的 BrowserSkill 访问 Gemini Apps；独立 Gemini SDK 直连已接入文本新建和同一会话续聊，需完成专用登录、账号和费用资格验收。反重力额度、付费 API 和匿名网关均不作为替代执行入口。
+
+## 本机 Gemini SDK 直连
+
+本轮仅供 Windows 本机个人使用，未发布。独立的 Gemini-API 2.1.1（AGPL-3.0）通过 Python 3.13 子进程调用，Node 24 的任务、账号、额度和操作开关沿用原框架。实际支持 `gemini.chat` 的 `new` 和 `continue`，逻辑模型为 Auto，无需开启网页控制。
+
+在该项目目录安装依赖（已安装可跳过）。
+
+```powershell
+npm ci
+uv sync --frozen --project direct --python 3.13
+```
+
+双击 `direct-check.cmd` 查看专用登录、5 小时与每周余额、额外扣费状态。终端自动检查用 `.\direct-check.cmd --check`，结束后立即返回。检查不登记账号、安装依赖、启用工具或发送消息。
+
+首次配置需要已有的本应用专用授权会话。只有本人在本机交互终端执行 `.\direct-check.cmd --login` 才会进入专用 SDK 隐藏输入，认证成功后使用当前 Windows 用户 DPAPI 加密保存。SDK 没有独立 Google 交互登录页，缺少应用专用授权时保持未配置。秘密不要放进命令参数、环境变量、聊天和 Git。默认账号别名为 `personal`，快捷入口默认使用隔离数据目录 `%LOCALAPPDATA%\Google AI Maximize Direct`，优先采用已设置的绝对 `GAM_HOME`。服务、账号管理、登录、检查及验收须使用同一 Windows 用户和同一目录。
+
+本人完成登录和只读检查后，在对应服务停止时运行 `.\direct-check.cmd --verify`（同等命令为 `node direct/verify.mjs personal`）。只在交互式终端明确确认后，使用固定的随机数字提示最多发送两轮，期间每轮重新核对专用绑定、余额和费用。两轮成功返回验收记录编号，记录保存在本机私有目录；中途失败或重复尝试会停止，需要本人核对。该命令不登记或启用账号。
+
+旧服务占用默认目录时可以保留它运行，新建隔离目录。以下连续示例在同一 PowerShell 中使用同一目录。先只读检查，再由本人决定是否进入隐藏登录及两轮验收。获得成功记录并核实后再运行后续账号管理命令（替换记录编号，已登记账号跳过 direct-add）。服务锁不允许同一目录同时启动两个服务或验收。
+
+```powershell
+$env:GAM_HOME = Join-Path $env:LOCALAPPDATA 'Google AI Maximize Direct'
+.\direct-check.cmd --check
+.\direct-check.cmd --login
+.\direct-check.cmd --check
+.\direct-check.cmd --verify
+node src/accounts-cli.js direct-add personal
+node src/accounts-cli.js accept personal gemini.chat new --record "<记录编号>"
+node src/accounts-cli.js accept personal gemini.chat continue --record "<记录编号>"
+node src/accounts-cli.js enable personal
+npm start
+```
+
+新服务启动后，从另一个 PowerShell 先设置相同的 GAM_HOME，再用 node src/main.js pool gemini on 和 node src/main.js tool gemini.chat on 开启工具。双窗口均有正余量且额外扣费明确关闭才允许自动生成。费用未知也会阻止发送。账号操作详见 [直连账号管理](docs/direct-accounts.md)，登录与本地保护见 [SDK 说明](docs/direct-sdk.md)。
+
+已通过隔离 CLI → Node → Python → 实装 SDK 两轮续聊及重复请求联测，HTTP 末端由脱敏 Wire 响应，执行了真实 SDK 的协议和 DPAPI。真实本机检查返回缺专用登录；尚无真实订阅额度或生成验收。复现隔离验证使用 `node direct/e2e.mjs`。
 
 ## 1. 先在本机跑通任务
 

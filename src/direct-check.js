@@ -1,5 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { createDirectProvider } from './gemini/direct.js';
 
 const home = path.resolve(process.env.GAM_HOME || path.join(
@@ -11,6 +13,11 @@ const home = path.resolve(process.env.GAM_HOME || path.join(
 delete process.env.GAM_DIRECT_PYTHON;
 const provider = createDirectProvider(home);
 try {
+  const interpreter = fileURLToPath(new URL('../direct/.venv/Scripts/python.exe', import.meta.url));
+  const dependencies = spawnSync(interpreter, ['-I', '-c',
+    'import importlib.metadata as m; import gemini_webapi, win32crypt; assert m.version("gemini-webapi") == "2.1.1"'],
+    { stdio: 'ignore', windowsHide: true, timeout: 10000 });
+  if (dependencies.status !== 0) throw Object.assign(new Error(), { code: 'NOT_INSTALLED' });
   const report = await provider.probe({ id: 'personal', transport: 'gemini-webapi' });
   console.log('专用 SDK 登录：已认证');
   for (const [kind, label] of [['5h', '5 小时'], ['week', '每周']]) {
@@ -27,7 +34,9 @@ try {
     WORKER_TIMEOUT: 'SDK 检查超时。',
     INVALID_RESPONSE: 'SDK 返回的检查结果无效。',
   };
-  console.log(descriptions[error?.code] || '专用 SDK 检查失败。');
+  const code = Object.hasOwn(descriptions, error?.code) ? error.code : 'WORKER_ERROR';
+  console.log((descriptions[code] || '专用 SDK 检查失败。') + ' [' + code + ']');
+  console.log('5 小时余额：未知\n每周余额：未知\n额外扣费：未知，禁止自动生成');
   process.exitCode = 1;
 } finally {
   await provider.close();

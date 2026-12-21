@@ -207,10 +207,11 @@ class DirectTests(unittest.TestCase):
         self.assertEqual(self.call(self.new)["error"]["code"], "BINDING_CHANGED")
         self.assertIn(GRPC.READ_USER_PREFERENCES, self.wire.events)
         self.assertFalse(self.wire.posts)
-        v = Vault("../beta")
-        self.assertEqual(v.path.parent, self.home / "direct")
+        for alias in ("../beta", "CON", "a" * 129):
+            self.assertEqual(self.call(alias=alias)["error"]["code"], "INVALID_REQUEST")
+        v = Vault("beta")
         v.path.write_bytes(Vault("alpha").path.read_bytes())
-        self.assertEqual(self.call(alias="../beta")["error"]["code"], "LOGIN_REQUIRED")
+        self.assertEqual(self.call(alias="beta")["error"]["code"], "LOGIN_REQUIRED")
 
     def test_guest_and_no_quota(self):
         for mode in ("guest", "expired"):

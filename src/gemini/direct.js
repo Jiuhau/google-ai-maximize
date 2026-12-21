@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BrowserError, chatId } from './browser/session.js';
@@ -148,7 +149,7 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
       if (signal.aborted) { fail('WORKER_TIMEOUT'); return; }
       let child;
       try {
-        child = spawnProcess(python, [worker], {
+        child = spawnProcess(python, ['-I', worker], {
           cwd: root, windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'ignore'],
           env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => environmentKeys.test(key))), GAM_HOME: resolve(home), PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
         });
@@ -219,13 +220,14 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
     return structuredClone(report);
   }
 
-  async function execute(account, name, input, { signal, taskId, beforeSend } = {}) {
+  async function executeChat(account, name, input, { signal, taskId, beforeSend } = {}, verification = false) {
     const id = accountId(account);
     const expectedIdentity = account.identity;
     const op = input?.operation;
     const model = input?.model ?? 'Auto';
-    if (!directIdentity.safeParse(expectedIdentity).success || account.enabled !== true || name !== chat
-        || !operations.includes(op) || !Array.isArray(account.verified?.[chat]) || !account.verified[chat].includes(op)
+    if (!directIdentity.safeParse(expectedIdentity).success || name !== chat
+        || !operations.includes(op) || (!verification && (account.enabled !== true
+          || !Array.isArray(account.verified?.[chat]) || !account.verified[chat].includes(op)))
         || (input.accountId !== undefined && input.accountId !== id)
         || Object.hasOwn(input, 'confirmed') || input.title !== undefined || input.language !== undefined || typeof input.prompt !== 'string' || !input.prompt.trim()
         || (typeof input.requestId !== 'string' || !input.requestId.trim()) || !modelName(model) || (typeof taskId !== 'string' || !taskId.trim())
@@ -266,10 +268,50 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
     }
   }
 
+  function execute(account, name, input, options) {
+    return executeChat(account, name, input, options);
+  }
+
+  // Local acceptance only: two fixed synthetic prompts, no verified flag or
+  // general-purpose execution entry. The caller holds the local service lock.
+  async function verifyTwoTurns(account, confirm) {
+    const report = await probe(account);
+    authorize(report, 'Auto', 'new');
+    authorize(report, 'Auto', 'continue');
+    const bound = { id: account.id, transport: 'gemini-webapi', identity: report.identity };
+    const directory = join(home, 'direct', 'private');
+    const binding = createHash('sha256').update(report.identity).digest('hex');
+    const marker = join(directory, binding + '.verification.json');
+    if (existsSync(marker)) throw new DirectError('DUPLICATE_SUBMISSION');
+    if (typeof confirm !== 'function' || await confirm({
+      windows: report.windows, paidFallbackDisabled: true,
+    }) !== true) throw new DirectError('NOT_AUTHORIZED');
+    const record = 'direct-' + randomUUID();
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const options = { flag: 'wx', mode: 0o600, flush: true };
+    writeFileSync(marker, JSON.stringify({ record, startedAt: new Date().toISOString() }), options);
+    const number = String(randomInt(10000000, 100000000));
+    const send = (input, suffix) => executeChat(bound, chat,
+      { ...input, accountId: bound.id, model: 'Auto', requestId: record + suffix },
+      { taskId: record + suffix, beforeSend: () => true }, true);
+    const first = await send({ operation: 'new', prompt: '请记住这串随机数字，并只回复数字：' + number }, '-1');
+    if (first.text.trim() !== number) throw new DirectError('INVALID_RESPONSE');
+    const second = await send({ operation: 'continue', prompt: '请只回复上一轮记住的数字。',
+      externalConversationId: first.externalConversationId, expectedTurnId: first.turnId }, '-2');
+    if (second.text.trim() !== number) throw new DirectError('INVALID_RESPONSE');
+    writeFileSync(join(directory, record + '.json'), JSON.stringify({
+      record, completedAt: new Date().toISOString(), model: 'Auto',
+      operations: ['new', 'continue'], bothResponsesMatched: true,
+      initialWindows: report.windows.map(({ kind, remainingPercent }) => ({ kind, remainingPercent })),
+      paidFallbackDisabled: true,
+    }), options);
+    return record;
+  }
+
   async function close() {
     lifetime.abort();
     observations.clear();
     await Promise.allSettled([...active]);
   }
-  return { probe, execute, close };
+  return { probe, execute, verifyTwoTurns, close };
 }
