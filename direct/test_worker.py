@@ -1,0 +1,284 @@
+"""Offline integration tests: patch HTTP below the real pinned SDK, never GeminiClient."""
+
+import asyncio
+import json
+import os
+import secrets
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from curl_cffi.requests import AsyncSession
+from curl_cffi.requests.exceptions import ReadTimeout
+from gemini_webapi.constants import Endpoint, GRPC
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+import login
+import worker
+from vault import Failure, Vault
+
+
+class Response:
+    status_code = 200
+
+    def __init__(self, text):
+        self.text = text
+
+    def raise_for_status(self):
+        pass
+
+    async def aiter_content(self):
+        yield self.text.encode()
+
+    async def aclose(self):
+        pass
+
+
+def candidate(n):
+    return [f"rc_{n}", [f"回答 {n}"], *([None] * 6), [2]]
+
+
+class Wire:
+    def __init__(self):
+        self.mode = "ok"
+        self.posts = []
+        self.calls = []
+        self.events = []
+
+    async def request(self, method, url, **kwargs):
+        self.calls.append(url)
+        assert kwargs["allow_redirects"] is False
+        if url == Endpoint.INIT:
+            return Response("" if self.mode == "expired" else '"SNlM0e":"fixture"')
+        if url == Endpoint.BATCH_EXEC:
+            rpc = kwargs["params"]["rpcids"]
+            self.events.append(rpc)
+            if rpc == GRPC.GET_USER_STATUS:
+                status = 1016 if self.mode == "guest" else 1000
+                body = [None] * 14 + [status, [["abc", "Flash"]]]
+            elif rpc == GRPC.GET_USAGE_INFO:
+                body = [2, [[10, 1 if self.mode == "empty" else .25, 1],
+                            [5, 1 if self.mode == "weekly" else .5, 2]], self.mode == "paid"]
+                if self.mode == "missing":
+                    body[1].pop()
+                if self.mode == "unknown":
+                    body[2] = None
+            elif rpc == GRPC.LIST_CONVERSATION_TURNS:
+                n = 9 if self.mode == "stale" else 1
+                body = [[[["c_test", f"r_{n}"], None, None, [[candidate(n)]]]]]
+            elif rpc == GRPC.READ_USER_PREFERENCES:
+                if self.mode == "swap":
+                    v = Vault("alpha")
+                    state = v.load()
+                    state["identity"] = secrets.token_hex(32)
+                    v.save(state)
+                body = []
+            else:
+                raise AssertionError("unexpected RPC")
+            return Response(json.dumps([["wrb.fr", rpc, json.dumps(body)]]))
+        assert url == Endpoint.GENERATE and method == "POST"
+        native = json.loads(json.loads(kwargs["data"]["f.req"])[1])[2]
+        self.posts.append(native)
+        if self.mode == "timeout":
+            raise ReadTimeout("private-fixture")
+        if self.mode == "http":
+            response = Response("")
+            response.status_code = 503
+            return response
+        n = 2 if native[0] else 1
+        if n == 2:
+            assert native == ["c_test", "r_1", "rc_1", "opaque", *([None] * 5), "context-1"]
+        body = [None] * 26
+        body[1] = ["c_test", f"r_{n}", None, "opaque"]
+        body[4] = [candidate(n)]
+        body[25] = f"context-{n}"
+        frame = json.dumps([["wrb.fr", None, json.dumps(body)]])
+        return Response(f"{len(frame)+1}\n{frame}")
+
+    async def observe(self, client):
+        # Interface fixture for the independently delivered quota module.
+        await client._fetch_usage_info()
+        info = client.usage_info
+        checked = worker.now()
+        windows = [
+            dict(kind=k, remainingPercent=100 - info[name]["usage_percentage"])
+            for k, name in (("5h", "current_5h"), ("week", "weekly"))
+        ]
+        return dict(windows=windows, checkedAt=checked, expiresAt=checked + 15000,
+                    paidFallbackDisabled=None if self.mode == "unknown"
+                    else info["use_overage_ai_credits"] is False)
+
+
+class DirectTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.enterContext(patch.dict(os.environ, GAM_HOME=tmp.name, GEMINI_COOKIE_PATH=tmp.name))
+        self.wire = Wire()
+        self.enterContext(patch.object(AsyncSession, "request", self.wire.request))
+        try:
+            import quota
+        except ModuleNotFoundError:
+            self.enterContext(patch.dict(sys.modules, quota=types.SimpleNamespace(
+                observe_usage=self.wire.observe)))
+        self.state = self.enroll("alpha")
+        self.new = dict(operation="new", prompt="测试", requestId="one")
+
+    def enroll(self, alias):
+        vault = Vault(alias)
+        with vault.locked(create=True):
+            state = vault.credentials(secrets.token_hex(), secrets.token_hex())
+            asyncio.run(login.verify(state), loop_factory=asyncio.SelectorEventLoop)
+            vault.save(state)
+        return state
+
+    def call(self, data=None, alias="alpha", identity=None):
+        req = dict(action="probe" if data is None else "chat", accountId=alias, input=data,
+                   expectedIdentity=identity or self.state["identity"])
+        return worker.process(req)
+
+    def test_probe_and_enrollment(self):
+        a = self.call()["result"]
+        self.assertTrue(a["authenticated"] and a["paidFallbackDisabled"])
+        self.assertEqual([75, 50], [w["remainingPercent"] for w in a["windows"]])
+        self.assertEqual(a["identity"], self.call()["result"]["identity"])
+        self.assertTrue(a["models"])
+        self.assertEqual(self.wire.events.count(GRPC.GET_USAGE_INFO), 2)
+        self.assertFalse(self.wire.posts)
+        self.assertFalse(list(self.home.rglob(".cached*")))
+        self.assertFalse(self.state["sid"].encode() in Vault("alpha").path.read_bytes())
+        with self.assertRaises(Failure):
+            Vault("alpha").credentials(secrets.token_hex(), "")
+        with patch.dict(sys.modules, quota=None):
+            sample = self.call()["result"]
+            self.assertEqual(sample["windows"], [])
+            self.assertIsNone(sample["paidFallbackDisabled"])
+            self.assertTrue(sample["authenticated"])
+
+    def test_two_turns_and_isolation(self):
+        first = self.call(self.new)["result"]
+        self.assertEqual(first["text"], "回答 1")
+        follow = dict(operation="continue", prompt="再问", requestId="two",
+                      externalConversationId=first["externalConversationId"],
+                      expectedTurnId=first["turnId"])
+        other = self.enroll("beta")
+        self.assertEqual(self.call(follow, "beta", other["identity"])["error"]["code"], "TURN_MISMATCH")
+        self.wire.mode = "stale"
+        self.assertEqual(self.call(follow)["error"]["code"], "TURN_MISMATCH")
+        self.wire.mode = "ok"
+        second = self.call(follow)["result"]
+        self.assertEqual(second, dict(externalConversationId="c_test", turnId="rc_2",
+                                      text="回答 2", model="Auto"))
+        self.assertEqual(self.wire.posts[1], ["c_test", "r_1", "rc_1", "opaque",
+                                             None, None, None, None, None, "context-1"])
+        self.assertEqual(self.call(dict(follow, requestId="three"))["error"]["code"], "TURN_MISMATCH")
+        self.assertEqual(self.call(self.new)["error"]["code"], "DUPLICATE")
+        self.assertEqual(len(self.wire.posts), 2)
+        self.assertEqual(self.wire.events.count(GRPC.GET_USAGE_INFO), 2)
+
+    def test_missing_and_explicit_model(self):
+        registered = self.call()["result"]["models"][0]
+        with patch.dict(sys.modules, quota=None):
+            self.assertEqual(self.call(self.new)["error"]["code"], "QUOTA_UNAVAILABLE")
+        for data, code in (
+            (dict(self.new, model="unlisted"), "MODEL_UNAVAILABLE"),
+            (dict(self.new, accountId="beta"), "BINDING_CHANGED"),
+            (dict(self.new, expectedTurnId="orphan"), "INVALID_REQUEST"),
+            (dict(self.new, operation="continue"), "INVALID_REQUEST"),
+        ):
+            self.assertEqual(self.call(data)["error"]["code"], code)
+        self.assertFalse(self.wire.posts)
+        self.assertEqual(self.call(dict(self.new, model=registered))["result"]["model"], registered)
+
+    def test_binding_and_lock(self):
+        with Vault("alpha").locked():
+            self.assertEqual(self.call()["error"]["code"], "ACCOUNT_BUSY")
+        for expected in (None, "wrong"):
+            result = worker.process(dict(action="chat", accountId="alpha", input=self.new,
+                                         expectedIdentity=expected))
+            self.assertEqual(result["error"]["code"], "BINDING_CHANGED")
+        self.wire.mode = "swap"
+        self.assertEqual(self.call(self.new)["error"]["code"], "BINDING_CHANGED")
+        self.assertIn(GRPC.READ_USER_PREFERENCES, self.wire.events)
+        self.assertFalse(self.wire.posts)
+        v = Vault("../beta")
+        self.assertEqual(v.path.parent, self.home / "direct")
+        v.path.write_bytes(Vault("alpha").path.read_bytes())
+        self.assertEqual(self.call(alias="../beta")["error"]["code"], "LOGIN_REQUIRED")
+
+    def test_guest_and_no_quota(self):
+        for mode in ("guest", "expired"):
+            self.wire.mode = mode
+            self.assertEqual(self.call()["error"]["code"], "LOGIN_REQUIRED")
+        self.assertNotIn(Endpoint.GOOGLE, self.wire.calls)
+        for mode in ("empty", "weekly", "missing", "paid", "unknown"):
+            self.wire.mode = mode
+            self.assertEqual(self.call(self.new)["error"]["code"], "QUOTA_UNAVAILABLE")
+        self.assertFalse(self.wire.posts)
+
+    def uncertain(self, mode):
+        self.wire.mode = mode
+        result = self.call(self.new)
+        self.assertEqual(result["error"]["remoteState"], "unknown")
+        self.assertFalse(result["error"]["retryable"])
+        self.assertNotIn("private-fixture", json.dumps(result))
+        self.assertEqual(self.call(self.new)["error"]["code"], "PENDING")
+        self.assertEqual(self.call(dict(self.new, requestId="next"))["error"]["code"], "PENDING")
+        self.assertEqual(len(self.wire.posts), 1)
+
+    def test_transport_timeout(self):
+        self.uncertain("timeout")
+
+    def test_retryable_sdk_error(self):
+        self.uncertain("http")
+
+    def test_restart_between_turns(self):
+        # Every child gets a new interpreter, SDK session and JSON pipe.
+        child = """
+import sys, types
+sys.path.insert(0, 'direct')
+from test_worker import AsyncSession, Wire, worker
+wire = Wire()
+AsyncSession.request = wire.request
+try:
+    import quota
+except ModuleNotFoundError:
+    sys.modules['quota'] = types.SimpleNamespace(observe_usage=wire.observe)
+worker.main()
+"""
+        def invoke(data):
+            req = dict(action="chat", accountId="alpha", input=data,
+                       expectedIdentity=self.state["identity"])
+            result = subprocess.run([sys.executable, "-I", "-c", child], cwd=ROOT.parent,
+                                    input=(json.dumps(req)+"\n").encode(), capture_output=True,
+                                    timeout=20, check=True)
+            self.assertEqual(result.stderr, b"")
+            self.assertEqual(len(result.stdout.splitlines()), 1)
+            return json.loads(result.stdout)["result"]
+
+        first = invoke(self.new)
+        second = invoke(dict(operation="continue", prompt="续聊", requestId="again",
+                             externalConversationId=first["externalConversationId"],
+                             expectedTurnId=first["turnId"]))
+        self.assertEqual(second["text"], "回答 2")
+        self.assertNotEqual(first["turnId"], second["turnId"])
+
+    def test_cli_from_outside(self):
+        for line, code in [('{"action":"probe","accountId":"missing"}', "LOGIN_REQUIRED"),
+                           ("bad", "INVALID_REQUEST")]:
+            result = subprocess.run([sys.executable, "-I", ROOT / "worker.py"],
+                                    input=(line+"\n").encode(), capture_output=True,
+                                    cwd=self.home, timeout=10, check=True)
+            self.assertEqual(result.stderr, b"")
+            self.assertEqual(len(result.stdout.splitlines()), 1)
+            self.assertEqual(json.loads(result.stdout)["error"]["code"], code)
+
+
+if __name__ == "__main__":
+    unittest.main()

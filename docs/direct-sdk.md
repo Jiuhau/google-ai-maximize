@@ -1,0 +1,45 @@
+# Gemini Apps 直连（Windows 本机自用）
+
+`gemini-webapi` 2.1.1 是独立安装的第三方依赖，沿用其 AGPL v3 许可。这里没有打包上游源码。Node 24 服务为每次调用启动一个 Python 3.13 进程，工作目录用项目根目录。只支持文本新聊与续聊。不使用付费 API、浏览器会话导入或匿名模式。
+
+## 独立环境
+
+在项目根目录的 PowerShell 中执行。解释器放在仓库外受信任、只有本人能修改的目录。服务使用相同的 Windows 用户、绝对解释器路径和 `GAM_HOME`。不要在处理请求时在线安装依赖。
+
+```powershell
+$env:UV_PROJECT_ENVIRONMENT = 'E:\cache\google-ai-maximize\feat-direct-sdk-211'
+uv sync --directory direct --locked --python 3.13 --default-index https://pypi.org/simple
+$py = Join-Path $env:UV_PROJECT_ENVIRONMENT 'Scripts\python.exe'
+& $py -I direct/test_worker.py
+```
+
+如果服务已有数据目录，先让当前终端的 `GAM_HOME` 指向同一绝对路径。未设置时沿用 `%LOCALAPPDATA%\Google AI Maximize`。数据目录放在仓库外，仅本人可访问。
+
+## 账号本人操作
+
+SDK 没有独立的 Google 交互登录页。首次配置需要本人已有的本应用专用授权会话。没有这种会话时，保持未配置状态。不要输入 Google 密码、其他客户端或浏览器的凭据，也不要把任何秘密发给他人。
+
+1. 在本机交互式 PowerShell 中执行 `& $py -I direct/login.py`。按隐藏提示依次输入本地账号别名（与 Node 的 accountId 完全一致）、专用 `__Secure-1PSID` 和可选的 `__Secure-1PSIDTS`。入口拒绝管道，不接收命令行或环境变量中的秘密。
+2. 入口只初始化 SDK 和查询账号状态、模型，不发送消息。验证成功才保存。执行 `& $py -I direct/login.py --check` 可只输入别名复核，不显示身份或密钥。刷新同一会话的时间凭据可重新执行第一步。不同会话使用新别名，须重新绑定，旧会话不能转移。
+3. 通过服务的 `probe` 核对状态。其 `identity` 是本地随机绑定校验值，不能证明邮箱、Google 账号主体或订阅等级。服务单独管理 `transport=gemini-webapi`、启用状态和已验证操作。不要记录原始请求、返回值或进程环境。
+
+凭据、完整原生会话元数据和请求状态通过当前用户 DPAPI 加密保存在 `GAM_HOME\direct`。文件名由别名摘要生成，保护范围包含完整文件路径。更换 Windows 用户或移动数据目录会影响解密。进程使用账号级文件锁和原子替换，不持久化问答正文。SDK 的浏览器查找、共享明文缓存、匿名回退和后台刷新均关闭。
+
+## 调用约定
+
+以 `& $py -I direct/worker.py` 启动。每个进程只读一行 UTF-8 JSON，标准输出仅一行 JSON。父进程通过私有管道传入请求并解析结果。不能把完整协议内容输出到终端或日志。
+
+| 操作 | 字段及结果 |
+| --- | --- |
+| `probe` | 顶层 `action`、`accountId`。先校验本地绑定和 SDK 实际认证，再调用 `quota.observe_usage(client)` 一次。返回认证状态、绑定校验值、逻辑模型 Auto、可用模型列表、聊天能力、用量与快照时间。缺少额度模块或读取失败时仍可诊断，窗口为空、自动收费状态未知。 |
+| `chat` | 顶层额外必填 `expectedIdentity`，由 Node 取已核过的账号绑定值。可带 `taskId`。在 `input` 中给出 `operation`、`requestId`、`prompt` 和可选的 `model`。未指定模型使用 Auto。显式模型须来自本次账号的可用列表。 |
+| `new` | 不带旧会话和轮次。成功返回 `text`、`externalConversationId`（原生 cid）、`turnId`（选中候选 rcid）、`model`。Auto 不推断实际型号。 |
+| `continue` | 传回 `externalConversationId` 和 `expectedTurnId`。恢复全部 metadata，包括 cid、rid、rcid 和上下文。用 SDK 只读核对最近一轮，任何不一致均停止。 |
+
+聊天独立读取一次新额度，要求 5 小时和每周剩余量均大于零，且明确禁止自动使用超额积分。底层发出生成请求前再次检查绑定、快照有效期和当前会话，落盘未决标记。未认证返回 `LOGIN_REQUIRED`。失败统一返回固定错误文案、`remoteState` 和 `retryable=false`。
+
+SDK 公共入口使用 `GeminiClient.init/list_models/start_chat`、`ChatSession.read_history/send_message` 和 `close`。2.1.1 的默认初始化还会读取近期聊天，生成装饰器默认最多重试五次。版本相关限制集中在 SDK 适配层，保留只读身份检查，禁用生成重试、重定向和断流后猜测最新回答。升级前须复核这些行为并重跑传输测试。
+
+超时、异常中断或无法确认返回时，已有的未决标记阻止后续生成，仍允许只读探测。不要重发、换请求号重试或删除状态。需由本人核对远端结果后处理，本入口不自动消除未决状态。成功的请求号也不可复用。
+
+离线测试用合成数据替换 HTTP 传输，实际运行锁定的 SDK、Windows DPAPI 和跨进程续聊。额度模块未集成时仅测试使用接口夹具。离线测试不验证真实订阅、实时额度或实际生成。
