@@ -65,14 +65,19 @@ export async function studioPage({ all, only, onTarget, options: o }) {
   const selectedMode = label(selected);
   if (o.phase === 'probe') {
     if (editor.innerText.trim() || selected) return { error: 'unsafe' };
-    const menu = only('button[data-test-id="tools-menu-button"]');
-    if (!enabled(menu)) return { error: 'model' };
+    const area = editor.closest('input-area-v2,input-area,form');
+    if (!area) return { error: 'unsafe' };
+    if (all('[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox]').some(x => label(x) === o.mode)) return { opened: true };
+    const menus = all('button', area).filter(x => ['上传和工具', 'Tools', '工具'].includes(label(x)));
+    if (menus.length > 1) return { error: 'model' };
+    const menu = menus[0] ?? only('button[data-test-id="tools-menu-button"]', area);
+    if (!enabled(menu) || menu.ariaExpanded === 'true') return { error: 'model' };
     menu.click();
     return { opened: true };
   }
   if (o.phase === 'compose' && !selected) {
-    const choices = all('[role=menuitem],[role=menuitemradio]').filter(x => label(x) === o.mode);
-    if (choices.length !== 1 || !enabled(choices[0]) || editor.innerText.trim()) return { error: 'model' };
+    const choices = all('[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox]').filter(x => label(x) === o.mode);
+    if (choices.length !== 1 || choices[0].getAttribute('aria-checked') === 'true' || !enabled(choices[0]) || editor.innerText.trim()) return { error: 'model' };
     choices[0].click();
     return { selected: true };
   }
@@ -117,8 +122,14 @@ export async function createStudio(ctx, spec) {
   const read = (phase, extra) => readPage(page, studioPage, signal, { ...common, phase, ...extra });
   if (!input.requestId || !model || (input.model && input.model !== model) || !(deadline > Date.now()) || page.path !== base)
     throw new BrowserError('Studio preflight expired or model mismatch.');
-  if (!(await read('probe')).opened
-    || !(await read('compose', { waitFor: '[role=menuitem],[role=menuitemradio]' })).selected
+  const authorizeSelection = () => {
+    signal.throwIfAborted();
+    if (Date.now() >= deadline) throw new BrowserError('Studio preflight expired.');
+    const allowed = ctx.beforeSend();
+    if (allowed === false || allowed?.then) throw new BrowserError('Studio authorization changed.', 403);
+  };
+  if (!(await read('probe', { beforeDispatch: authorizeSelection })).opened
+    || !(await read('compose', { beforeDispatch: authorizeSelection, waitFor: '[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox]' })).selected
     || !(await read('compose', { waitFor: '[data-test-id="selected-tool-chip"]' })).composed)
     throw new BrowserError('Native Studio mode unavailable.');
   const submitted = await read('submit', { beforeDispatch() {

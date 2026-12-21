@@ -147,6 +147,7 @@ test('workflow uploads only registered asset bytes, marks once and writes downlo
         const [path, expected, options] = JSON.parse('[' + expression.slice(start + 2, end) + ']');
         assert.equal(expected, identity);
         if (phase === 'probe') {
+          before();
           selected = true;
           return { identity, selected: true };
         }
@@ -195,7 +196,7 @@ test('workflow uploads only registered asset bytes, marks once and writes downlo
       });
       assert.equal(result.artifacts[0].mimeType, mime);
       assert.equal(result.externalConversationId, 'native123');
-      assert.deepEqual(calls, [...(refs.length ? ['readAsset', 'upload'] : []), 'authorize', 'mark', 'submit', 'bind', 'download', 'write']);
+      assert.deepEqual(calls, [...(refs.length ? ['readAsset', 'authorize', 'authorize', 'upload'] : ['authorize']), 'authorize', 'mark', 'submit', 'bind', 'download', 'write']);
     } finally { globalThis.document = oldDocument; globalThis.Node = oldNode; }
   }
 });

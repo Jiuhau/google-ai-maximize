@@ -14,7 +14,12 @@ export async function findPage({ all, only, onTarget, options: o }) {
   const text = body?.innerText.trim();
   const count = responses.length;
   const draft = editor.innerText.replace(/\r\n/g, '\n').trim();
-  const blocked = () => all('[role=dialog],[role=alert],[data-test-id="quota-banner"],.selected-tool,[data-test-id="selected-tool-chip"]').length
+  const toolLabel = el => (el.ariaLabel || el.innerText || '').trim();
+  const searchNames = ['在 Google 上搜索', 'Search Google', 'Search on Google'];
+  const selectedTools = () => all('.selected-tool,[data-test-id="selected-tool-chip"]', area);
+  const searchSelected = () => selectedTools().length === 1 && searchNames.includes(toolLabel(selectedTools()[0]));
+  const blocked = () => all('[role=dialog],[role=alert],[data-test-id="quota-banner"]').length
+    || (selectedTools().length && !(o.search && searchSelected()))
     || all('input-area-v2,input-area,[role=status],.banner,.notification').some(x =>
       /额外用量|达到限额|付费|购买|扣费|升级|积分|充值|超出限额|extra usage|upgrade|out of credits|payment|buy credits|limit reached/i.test(x.innerText.replace(editor.innerText, '')));
   const busy = () => all('[role=progressbar],[aria-busy=true],.uploading,.loading,.response-streaming,button.stop-button,button[aria-label="Stop response"],button[aria-label="停止回答"]').length;
@@ -59,6 +64,18 @@ export async function findPage({ all, only, onTarget, options: o }) {
   }
   if (Date.now() >= o.deadline || count !== queries.length || turnId !== o.expectedTurnId ||
       (o.expectedTurnId ? !text || !queries.some(query => matchesFile(query) && query.innerText.includes(o.assetKey)) : count !== 0)) return { error: 'stale' };
+  if (o.phase === 'select-search') {
+    if (!o.search || draft || busy() || chips(area).length) return { error: 'unsafe' };
+    if (searchSelected()) return { selected: true };
+    const choices = all('[role=menuitemcheckbox],[role=menuitemradio],[role=menuitem]').filter(x => searchNames.includes(toolLabel(x)));
+    const menus = all('button', area).filter(x => ['上传和工具', 'Tools', '工具'].includes(toolLabel(x)));
+    const control = choices.length === 1 ? choices[0] : !choices.length && menus.length === 1 && menus[0].ariaExpanded !== 'true' ? menus[0] : null;
+    if (!control || control.disabled || control.ariaDisabled === 'true' || control.getAttribute('aria-checked') === 'true'
+      || control.closest('[inert],[aria-hidden=true]') || !onTarget()) return { error: 'model' };
+    control.click();
+    return { selected: false };
+  }
+  if (o.search && !searchSelected() && o.phase !== 'preflight') return { error: 'model' };
   if (o.phase === 'preflight') {
     if (draft || busy() || chips(area).length) return { error: 'unsafe' };
     const inputs = [...document.querySelectorAll(uploadSelector)];

@@ -70,7 +70,7 @@ test('create Canvas binds real object and saves source once', async () => {
   assert.equal(result.content, native.content);
   assert.equal(result.artifacts[0].sizeBytes, Buffer.byteLength(native.content));
   assert.deepEqual(ctx.events.filter(e => ['authorize', 'attempt', 'bind', 'artifact'].includes(e)),
-    ['authorize', 'attempt', 'bind', 'artifact']);
+    ['authorize', 'authorize', 'authorize', 'attempt', 'bind', 'artifact']);
 });
 
 test('unsupported option, unverified account, mode denial and authorization denial do not submit', async () => {
@@ -104,7 +104,7 @@ test('read Canvas uses stored binding and does not mark attempt', async () => {
 
 test('Studio accepts the probe’s Chinese Auto label only with the right tool and no cost warning', async () => {
   let opens = 0;
-  const editor = { innerText: '' };
+  const editor = { innerText: '', closest: () => ({}) };
   const model = { ariaLabel: '选择模型', innerText: '自动', closest: () => null };
   const menu = { closest: () => null, click() { opens++; } };
   const options = { phase: 'probe', model: 'Auto', objectSelector: 'canvas-panel', deadline: Date.now() + 5000 };

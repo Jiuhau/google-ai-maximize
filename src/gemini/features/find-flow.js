@@ -38,6 +38,14 @@ export async function runFind(ctx, prompt, { file, follow = false, search = fals
     waitFor: follow ? 'model-response message-content' : 'rich-textarea .ql-editor' });
   if (!Number.isSafeInteger(pre.count) || pre.count < 0) throw new BrowserError('Invalid prior turn count.');
   if (follow) verifyPrior(pre.priorText);
+  if (search) {
+    let selected = false;
+    for (let attempt = 0; attempt < 4 && !selected; attempt++) {
+      selected = (await readPage(page, findPage, signal, { ...common, phase: 'select-search', beforeDispatch: check })).selected === true;
+      if (!selected) await delay(250, null, { signal });
+    }
+    if (!selected) throw new BrowserError('Native search mode unavailable.');
+  }
   if (file) {
     if (!pre.uploadSelector || typeof page.upload !== 'function') throw new BrowserError('Native upload unavailable.');
     check();

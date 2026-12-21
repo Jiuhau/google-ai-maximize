@@ -36,10 +36,14 @@ export function researchPage({ all, only, onTarget, options: o }) {
     if (o.action === 'open' || o.action === 'select') {
       if (mode || editor.innerText.trim()) return { error: 'stale' };
       if (o.action === 'open') {
-        return click(only('button[data-test-id="tools-menu-button"]', area)) ? { opened: true } : { error: 'model' };
+        if (all('[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox]').some(x => names.includes(label(x)))) return { opened: true };
+        const menus = all('button', area).filter(x => ['上传和工具', 'Tools', '工具'].includes(label(x)));
+        if (menus.length > 1) return { error: 'model' };
+        const menu = menus[0] ?? only('button[data-test-id="tools-menu-button"]', area);
+        return menu?.ariaExpanded !== 'true' && click(menu) ? { opened: true } : { error: 'model' };
       }
-      const choices = all('[role=menuitem],[role=menuitemradio]').filter(x => names.includes(label(x)));
-      return choices.length === 1 && click(choices[0]) ? { selected: true } : { error: 'model' };
+      const choices = all('[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox]').filter(x => names.includes(label(x)));
+      return choices.length === 1 && choices[0].getAttribute('aria-checked') !== 'true' && click(choices[0]) ? { selected: true } : { error: 'model' };
     }
     if (!mode || !names.includes(label(mode))) return { error: 'model' };
     const button = exactButton(area, ['Create research plan', '创建研究计划', '制定研究计划']);

@@ -58,7 +58,7 @@ function blankPage(fault) {
     getBoundingClientRect() { hit = this; return { left: 0, top: 0, width: 5, height: 5 }; },
     contains(element) { return element === this; },
   });
-  const menu = '[role=menuitem],[role=menuitemradio]';
+  const menu = '[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox]';
   const select = button('Deep Research', () => {
     calls.push('select');
     put(menu);
@@ -66,7 +66,8 @@ function blankPage(fault) {
     if (fault === 'model') model.innerText = 'Pro';
     if (fault === 'cost') put('input-area-v2, input-area, [role=status], .banner, .notification', visible({ innerText: '额外用量' }));
   });
-  put('button[data-test-id="tools-menu-button"]', button('Tools', () => {
+  select.getAttribute = () => 'false';
+  put('button[data-test-id="tools-menu-button"]', button('上传和工具', () => {
     calls.push('open');
     put(menu, ...fault === 'ambiguous' ? [select, select] : [select]);
   }));
@@ -98,7 +99,7 @@ function blankPage(fault) {
 test('select native research from the blank profile and require exact prompt before binding', async () => {
   const { ctx, calls } = blankPage();
   assert.equal((await execute(ctx)).planId, awaiting.planId);
-  assert.deepEqual(calls, ['open', 'select', 'authorize', 'attempt', 'create', 'conversation']);
+  assert.deepEqual(calls, ['authorize', 'open', 'authorize', 'select', 'authorize', 'attempt', 'create', 'conversation']);
   for (const fault of ['ambiguous', 'model', 'cost', 'stale']) {
     const f = blankPage(fault);
     await assert.rejects(execute(f.ctx), /Gemini|Conversation/);
