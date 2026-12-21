@@ -190,7 +190,7 @@ export function createTasks(store, home, gemini) {
       const live = listed.find(candidate => candidate.name === name);
       // A partial discovery result cannot decide admission. prepare awaits fresh evidence.
       if (!listed.probePending && !live?.inputSchema.safeParse(input).success) {
-        throw requestError('Tool unavailable', 404);
+        throw requestError(gemini.admissionDiagnostic?.(name, input) ?? 'Tool unavailable', 404);
       }
       checkEnabled(tool);
       const binding = await gemini.prepare(name, structuredClone(input));

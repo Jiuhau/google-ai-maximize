@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 import { billing, parseWindows, readUsage } from '../src/gemini/browser/usage.js';
-import { route } from '../src/gemini/browser/session.js';
+import { BrowserPermissionError, route } from '../src/gemini/browser/session.js';
 import { browserProvider, eligibility } from '../src/gemini/provider.js';
 import { createGemini } from '../src/gemini/index.js';
 import { createStore } from '../src/store.js';
@@ -148,10 +148,13 @@ function fixture(t, state = {}) {
     };
     return {
       path,
-      async evaluate(expression, signal, beforeDispatch) {
+      async evaluate(expression, signal, beforeDispatch, phase) {
         signal.throwIfAborted();
+        const denied = state.denied?.phase === phase && state.denied;
+        if (denied && denied.action !== 'evaluate') throw new BrowserPermissionError(phase, denied.action);
         if (beforeDispatch) state.beforeDispatch?.();
         beforeDispatch?.();
+        if (denied) throw new BrowserPermissionError(phase, denied.action);
         if (state.disconnect && expression.includes('"phase":"reply"')) throw new Error('sensitive detail');
         return runInNewContext(expression, { document, location, crypto, TextEncoder, Node: { DOCUMENT_POSITION_FOLLOWING: 4 } });
       },
@@ -226,6 +229,35 @@ test('persist observed remote ID before reply polling, redact errors, do not res
   await assert.rejects(f.run(), { remoteState: 'notStarted' });
   assert.equal(f.events.filter(e => e === 'click').length, 1);
 });
+
+for (const [phase, action, attempted, clicked, bound] of [
+  ['compose', 'evaluate', false, false, false],
+  ['submit', 'sync', false, false, false],
+  ['submit', 'evaluate', true, false, false],
+  ['conversation-path', 'observe', true, true, false],
+  ['reply', 'evaluate', true, true, true],
+]) {
+  test(`permission denial preserves ${phase}/${action} and submission state`, async t => {
+    const f = fixture(t, { denied: { phase, action } });
+    await assert.rejects(f.run(), error => {
+      assert.equal(error.code, 'permission_denied');
+      assert.equal(error.phase, phase);
+      assert.equal(error.action, action);
+      assert.equal(error.statusCode, attempted ? 409 : 403);
+      assert.equal(error.remoteState, attempted ? 'unknown' : 'notStarted');
+      assert.ok(error.message.includes(`permission_denied during ${phase} (${action})`));
+      if (attempted) assert.equal(error.retryable, false);
+      return true;
+    });
+    const dir = join(f.home, 'gemini-receipts');
+    const records = existsSync(dir) ? readdirSync(dir) : [];
+    assert.equal(records.some(x => !x.endsWith('.remote.json')), attempted);
+    assert.equal(records.some(x => x.endsWith('.remote.json')), bound);
+    assert.equal(f.events.filter(e => e === 'click').length, Number(clicked));
+    if (attempted) await assert.rejects(f.run(), { remoteState: 'notStarted' });
+    assert.equal(f.events.filter(e => e === 'click').length, Number(clicked));
+  });
+}
 
 test('gateway retains the original browser observation and revokes access before dispatch', async t => {
   const checkedAt = Date.now() - 4000;

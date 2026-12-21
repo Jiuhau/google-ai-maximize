@@ -1,7 +1,13 @@
 import { accountReader, assess, implemented, unavailable } from './accounts.js';
 import { conversations, failure } from './conversations.js';
+import { permissionDiagnostic } from '../browser/session.js';
 
 const displayBudget = 150;
+
+// Reasons are constructed here or by assess(), which emits only fixed strings.
+function probePermissionReason(status) {
+  return status?.reason?.startsWith('BrowserSkill permission_denied') ? status.reason : undefined;
+}
 
 export function createAccess(home, provider, definitions) {
   const read = accountReader(home, definitions);
@@ -52,8 +58,8 @@ export function createAccess(home, provider, definitions) {
     try {
       const result = await provider.probe(structuredClone(account), { signal });
       return assess(account, result);
-    } catch {
-      return unavailable(account, 'Account probe failed');
+    } catch (error) {
+      return unavailable(account, permissionDiagnostic(error) ?? 'Account probe failed');
     }
   }
 
@@ -135,17 +141,37 @@ export function createAccess(home, provider, definitions) {
     checkOpen();
     const input = validate(name, raw);
     const target = history.lookup(input)?.accountId ?? input.accountId;
+    let diagnostic;
     for (const account of read().accounts) {
       if (target !== undefined && target !== account.id) continue;
       if (!account.verified[name]?.includes(input.operation) || disabled(account)) continue;
       const status = await probe(account, true);
       checkCurrent(account);
-      if (!allowed(status, name, input)) continue;
+      if (!allowed(status, name, input)) {
+        diagnostic ??= probePermissionReason(status);
+        continue;
+      }
       history.lookup(input);
       history.bind(account);
       return { accountId: account.id };
     }
-    throw failure(503, 'No eligible Gemini account');
+    throw failure(503, diagnostic ?? 'No eligible Gemini account');
+  }
+
+  // Discovery can hide a tool before prepare() runs. Reuse its safe, current
+  // probe reason without initiating another browser operation.
+  function admissionDiagnostic(name, input) {
+    let target;
+    try { target = history.lookup(input)?.accountId ?? input.accountId; } catch { return; }
+    for (const account of read().accounts) {
+      if ((target !== undefined && target !== account.id) || disabled(account)
+          || !account.verified[name]?.includes(input.operation)) continue;
+      const entry = cache.get(account);
+      if (entry?.until > Date.now()) {
+        const diagnostic = probePermissionReason(entry.status);
+        if (diagnostic) return diagnostic;
+      }
+    }
   }
 
   async function execute(name, raw, { signal, accountId, writeArtifact, taskId, assertEnabled }) {
@@ -163,7 +189,7 @@ export function createAccess(home, provider, definitions) {
       const previous = history.lookup(input, account.id);
       const status = await inspect(account, combined);
       checkCurrent(account, combined);
-      if (!allowed(status, name, input)) throw failure(503, 'Gemini eligibility changed');
+      if (!allowed(status, name, input)) throw failure(503, probePermissionReason(status) ?? 'Gemini eligibility changed');
       if (previous) input.externalConversationId = previous.externalId;
       assertEnabled?.();
       history.bind(account);
@@ -179,11 +205,13 @@ export function createAccess(home, provider, definitions) {
         response = await provider.execute(structuredClone(account), name, input,
           { signal: combined, writeArtifact, taskId, beforeSend });
       } catch (error) {
+        const diagnostic = permissionDiagnostic(error);
         if (error?.remoteState === 'notStarted') {
           history.clear(account);
-          throw failure(503, 'Gemini submission did not start');
+          throw failure(503, diagnostic ? 'Gemini submission did not start. ' + diagnostic : 'Gemini submission did not start');
         }
-        throw failure(503, 'Gemini submission needs reconciliation', 'unknown');
+        throw failure(503, diagnostic ? 'Gemini submission needs reconciliation. ' + diagnostic
+          : 'Gemini submission needs reconciliation', 'unknown');
       }
       try {
         return history.finish(account, previous, status.model, response);
@@ -220,5 +248,5 @@ export function createAccess(home, provider, definitions) {
     return closing;
   }
 
-  return { tools, describe, availableTools, prepare, invalidate, close };
+  return { tools, describe, availableTools, prepare, admissionDiagnostic, invalidate, close };
 }

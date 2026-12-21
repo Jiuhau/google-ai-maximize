@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { BrowserError, openSession, route } from './browser/session.js';
+import { BrowserError, openSession, permissionDiagnostic, route } from './browser/session.js';
 import { createReceipt } from './browser/receipt.js';
 import { readUsage } from './browser/usage.js';
 import { readMode, sendChat, validateChat } from './browser/chat.js';
@@ -69,7 +69,7 @@ export function browserProvider(open, inspect, home) {
       const sample = await inspect(account, session, signal);
       return { ...eligibility(sample), session, app: sample.app };
     } catch (error) {
-      await session.close();
+      await session.close().catch(() => {});
       throw error;
     }
   }
@@ -127,6 +127,11 @@ export function browserProvider(open, inspect, home) {
       } catch (error) {
         if (!attempted || error?.preSubmit) throw error;
         uncertain.add(id);
+        const diagnostic = permissionDiagnostic(error);
+        if (diagnostic) {
+          error.message = 'Gemini submission state unknown. ' + diagnostic + ' Check Apps before retrying.';
+          throw Object.assign(error, { statusCode: 409, remoteState: 'unknown', retryable: false });
+        }
         throw Object.assign(new BrowserError('Gemini submission state unknown. Check Apps before retrying.', 409),
           { remoteState: 'unknown', retryable: false });
       } finally {

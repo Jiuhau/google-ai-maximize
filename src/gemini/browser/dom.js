@@ -34,7 +34,7 @@ async function inspect(path, expected, options, action) {
 
 export async function readPage(page, action, signal, { path = page.path, identity, beforeDispatch, ...options } = {}) {
   const args = [path, identity, options].map(x => JSON.stringify(x ?? null)).join(',');
-  const value = await page.evaluate('(' + inspect + ')(' + args + ',' + action + ')', signal, beforeDispatch);
+  const value = await page.evaluate('(' + inspect + ')(' + args + ',' + action + ')', signal, beforeDispatch, options.phase);
   const problems = {
     route: 'Unexpected Gemini page. Check the Google profile and sign-in.',
     login: 'Sign in to Gemini Apps manually in the selected browser.',

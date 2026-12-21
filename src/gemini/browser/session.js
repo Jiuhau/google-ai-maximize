@@ -10,6 +10,31 @@ export class BrowserError extends Error {
   }
 }
 
+function permissionMessage(phase, action) {
+  const valid = phase === 'session' ? ['start', 'stop'].includes(action)
+    : phase === 'open-page' ? action === 'create'
+      : ['read', 'probe', 'compose', 'submit', 'conversation-path', 'reply'].includes(phase)
+        && ['observe', 'sync', 'evaluate'].includes(action);
+  return valid ? `BrowserSkill permission_denied during ${phase} (${action}).` : undefined;
+}
+
+export class BrowserPermissionError extends BrowserError {
+  constructor(phase, action) {
+    super(permissionMessage(phase, action) ?? 'BrowserSkill permission_denied.', 403);
+    this.code = 'permission_denied';
+    if (permissionMessage(phase, action)) {
+      this.phase = phase;
+      this.action = action;
+    }
+  }
+}
+
+export function permissionDiagnostic(error) {
+  if (error instanceof BrowserPermissionError && error.code === 'permission_denied') {
+    return permissionMessage(error.phase, error.action) ?? 'BrowserSkill permission_denied.';
+  }
+}
+
 export function checkTarget({ browser, profile }) {
   if (typeof browser !== 'string' || !browser.trim() || browser.length > 256
       || /[\x00-\x1f]/u.test(browser)
@@ -45,7 +70,7 @@ export async function openSession(account, signal) {
   let started = false;
   let closing;
 
-  async function call(tool, action, params, signal) {
+  async function call(tool, action, params, signal, phase = 'session') {
     const args = { action, ...(tool === 'tabs' ? { caller_scope: scope } : { scope }),
       ...(session && { session }), ...params };
     try {
@@ -54,7 +79,7 @@ export async function openSession(account, signal) {
         undefined, { signal, timeout: action === 'stop' ? 2500 : 9000 });
       const data = JSON.parse(result.content[0].text);
       if (!result.isError && data?.ok !== false) return data;
-      if (data?.code === 'permission_denied') throw new BrowserError('BrowserSkill denied access. Check browser permissions.', 403);
+      if (data?.code === 'permission_denied') throw new BrowserPermissionError(phase, action);
       if (['observe', 'sync'].includes(action) &&
           /No observable document|still finishing|navigat|observation changed/i.test(data?.message)) {
         return null;
@@ -83,15 +108,15 @@ export async function openSession(account, signal) {
       throw new BrowserError('Invalid Gemini path.', 400);
     }
     const { tab_id } = await call('tabs', 'create',
-      { active: false, url: 'https://gemini.google.com' + path }, signal);
+      { active: false, url: 'https://gemini.google.com' + path }, signal, 'open-page');
     if (!Number.isSafeInteger(tab_id) || tab_id < 1) throw new BrowserError('Missing background tab.');
-    async function evaluate(expression, signal, beforeDispatch) {
+    async function evaluate(expression, signal, beforeDispatch, phase = 'read') {
       // A retry is allowed only before any evaluate request was sent.
       for (let attempt = 0; attempt < 4; attempt++) {
         if (attempt) await delay(350, null, { signal });
-        const seen = await call('inspect', 'observe', { tab_id, max_depth: 1, max_tokens: 100 }, signal);
+        const seen = await call('inspect', 'observe', { tab_id, max_depth: 1, max_tokens: 100 }, signal, phase);
         if (!seen) continue;
-        const sync = await call('session', 'sync', { tab_id, max_tokens: 100 }, signal);
+        const sync = await call('session', 'sync', { tab_id, max_tokens: 100 }, signal, phase);
         if (!sync) continue;
         if (sync.tab_id !== tab_id || !sync.context_id || !sync.observation_id) break;
         signal.throwIfAborted();
@@ -99,7 +124,7 @@ export async function openSession(account, signal) {
         const result = await call('interact', 'evaluate', {
           context: sync.context_id, observation: sync.observation_id, sync_after: false,
           tab_id, params: { expression, await_promise: true, timeout_ms: 6500 },
-        }, signal);
+        }, signal, phase);
         if (result.ok !== true || result.tab_id !== tab_id) break;
         return result.value;
       }
@@ -116,8 +141,9 @@ export async function openSession(account, signal) {
     if (!result.session_id || !result.agent_window_id) throw new BrowserError('Missing isolated browser session.');
     session = result.session_id;
     return { page, close };
-  } catch {
+  } catch (error) {
     await close().catch(() => {});
+    if (error instanceof BrowserPermissionError) throw error;
     throw new BrowserError('Start BrowserSkill and connect the selected browser first.');
   }
 }

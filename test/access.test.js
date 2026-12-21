@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { z } from 'zod';
 import { createAccess } from '../src/gemini/access/gateway.js';
+import { BrowserPermissionError } from '../src/gemini/browser/session.js';
 
 const chat = 'gemini.chat';
 const search = 'gemini.search';
@@ -402,6 +403,28 @@ test('provider failures are redacted and uncertain submissions stay blocked acro
   await assert.rejects(restarted.prepare(chat, initial), { statusCode: 503 });
   assert.deepEqual(await restarted.availableTools(), []);
   assert.equal(submissions.length, 2);
+});
+
+test('probe denials retain only fixed diagnostics during listing, admission and execution', async t => {
+  const { gateway, execute, configure, fake, submissions } = setup(t);
+  configure(account());
+  const denied = new BrowserPermissionError('probe', 'evaluate');
+  denied.message = 'private browser response';
+  fake.probe = () => { throw denied; };
+  const diagnostic = 'BrowserSkill permission_denied during probe (evaluate).';
+  assert.equal((await gateway.describe()).accounts[0].reason, diagnostic);
+  assert.equal(gateway.admissionDiagnostic(chat, initial), diagnostic);
+  await assert.rejects(gateway.prepare(chat, initial), { message: diagnostic, remoteState: 'notStarted' });
+  await assert.rejects(execute(), { message: diagnostic, remoteState: 'notStarted' });
+  assert.equal(submissions.length, 0);
+  fake.probe = () => { throw Object.assign(new Error('private'), { code: 'permission_denied', phase: 'probe', action: 'evaluate' }); };
+  gateway.invalidate();
+  assert.equal((await gateway.describe()).accounts[0].reason, 'Account probe failed');
+  assert.equal(gateway.admissionDiagnostic(chat, initial), undefined);
+  denied.phase = 'private browser data';
+  fake.probe = () => { throw denied; };
+  gateway.invalidate();
+  assert.equal((await gateway.describe()).accounts[0].reason, 'BrowserSkill permission_denied.');
 });
 
 test('invalid chat results never overwrite the previous conversation', async t => {

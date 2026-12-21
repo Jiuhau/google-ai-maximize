@@ -137,7 +137,8 @@ export async function sendChat(session, homePage, account, input, model, deadlin
   while (!signal.aborted) {
     await delay(externalConversationId ? 800 : 350, null, { signal });
     if (!externalConversationId) {
-      const path = await page.evaluate('location.origin === "https://gemini.google.com" ? location.pathname : null', signal);
+      const path = await page.evaluate('location.origin === "https://gemini.google.com" ? location.pathname : null',
+        signal, undefined, 'conversation-path');
       if (path === base) continue;
       if (!path?.startsWith(base + '/') || !chatId(path.slice(base.length + 1))) throw new BrowserError('Unknown conversation.');
       externalConversationId = path.slice(base.length + 1);

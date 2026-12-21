@@ -14,6 +14,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { McpError } from '@modelcontextprotocol/sdk/types.js';
 import { createGemini } from '../src/gemini/index.js';
+import { BrowserPermissionError } from '../src/gemini/browser/session.js';
 import { createHandler } from '../src/http.js';
 import { createMcpHandler } from '../src/mcp.js';
 import { createStore } from '../src/store.js';
@@ -52,16 +53,19 @@ async function fixture(t, configure = () => {}) {
 
   const executions = [];
   const probes = [];
+  const faults = {};
   const provider = {
     async probe(account) {
       probes.push(account.id);
       // Yield so simultaneous submissions can overlap eligibility checks.
       await delay(10);
+      faults.probe?.();
       return structuredClone(states[account.id]);
     },
     async execute(account, name, input, { signal, taskId }) {
       executions.push({ accountId: account.id, name, input: structuredClone(input), taskId });
       await delay(15, undefined, { signal });
+      faults.execute?.();
       assert.equal(name, chat);
       return {
         externalConversationId: input.operation === 'continue'
@@ -200,10 +204,54 @@ async function fixture(t, configure = () => {}) {
   }
 
   return {
-    states, executions, probes, gemini, store, tasks, client, home,
+    states, executions, probes, faults, gemini, store, tasks, client, home,
     request, submit, accepted, rejected, completed, listTools, mcpAccepted, mcpRejected, cli,
   };
 }
+
+test('CLI exposes sanitized probe and submission permission diagnostics and preserves reconciliation', async t => {
+  const f = await fixture(t);
+  const denial = (phase, action, remoteState) => {
+    const error = new BrowserPermissionError(phase, action);
+    error.message = 'private browser response';
+    if (remoteState) error.remoteState = remoteState;
+    throw error;
+  };
+  f.faults.probe = () => denial('probe', 'evaluate');
+  const catalog = await f.cli('tools');
+  assert.equal(catalog.accounts[0].reason, 'BrowserSkill permission_denied during probe (evaluate).');
+  await assert.rejects(f.cli('run', chat, JSON.stringify(newChat('probe-denied'))), error => {
+    assert.match(error.stderr, /permission_denied during probe \(evaluate\)/);
+    assert.doesNotMatch(error.stderr, /private browser response/);
+    return true;
+  });
+  assert.equal(f.executions.length, 0);
+  delete f.faults.probe;
+  f.gemini.invalidate();
+
+  async function failed(input) {
+    const queued = await f.accepted(input);
+    const deadline = Date.now() + 5000;
+    do {
+      const task = await f.cli('get', queued.id);
+      if (!['queued', 'running'].includes(task.status)) return task;
+      await delay(20);
+    } while (Date.now() < deadline);
+    assert.fail('Task did not finish');
+  }
+  f.faults.execute = () => denial('submit', 'sync', 'notStarted');
+  const early = await failed(newChat('early-denied', { accountId: 'first' }));
+  assert.equal(early.error, 'Gemini submission did not start. BrowserSkill permission_denied during submit (sync).');
+  assert.equal(early.remoteState, 'notStarted');
+  assert.equal(early.retryable, false);
+  f.faults.execute = () => denial('conversation-path', 'observe', 'unknown');
+  const uncertain = await failed(newChat('unknown-denied', { accountId: 'first' }));
+  assert.equal(uncertain.error, 'Gemini submission needs reconciliation. BrowserSkill permission_denied during conversation-path (observe).');
+  assert.equal(uncertain.remoteState, 'unknown');
+  assert.equal(uncertain.retryable, false);
+  await f.rejected(newChat('blocked-after-denial', { accountId: 'first' }));
+  assert.equal(f.executions.length, 2);
+});
 
 test('Gemini uses account order, respects explicit accounts, and skips exhausted accounts for new requests', async t => {
   const f = await fixture(t);
