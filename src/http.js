@@ -110,10 +110,11 @@ export function createHandler({ store, tasks, mcp, token }) {
         const kind = preference[1] === 'pools' ? 'pool' : 'tool';
         const id = decodeId(preference[2]);
         const available = await store.describe();
-        if (!(kind === 'pool' ? available.pools : available.tools).some(item => item.id === id)) {
+        const current = (kind === 'pool' ? available.pools : available.tools).find(item => item.id === id);
+        if (!current) {
           throw new HttpError(404, `${kind} not found`);
         }
-        store.setEnabled(kind, id, body.enabled);
+        if (current.enabled !== body.enabled) tasks.setEnabled(kind, id, body.enabled);
         result = await tasks.describe();
       } else if (method === 'POST' && path === '/tasks') {
         const body = await readJson(req);

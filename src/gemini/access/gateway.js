@@ -8,8 +8,13 @@ export function createAccess(home, provider, definitions) {
   const history = conversations(home);
   const shutdown = new AbortController();
   const tails = new Map();
-  const cache = new WeakMap();
+  let cache = new WeakMap();
   let closing;
+
+  function invalidate() {
+    // In-flight probes still settle on their original entries, outside the new cache.
+    cache = new WeakMap();
+  }
 
   function checkOpen(signal) {
     if (shutdown.signal.aborted || signal?.aborted) throw failure(503, 'Gemini operation stopped');
@@ -209,5 +214,5 @@ export function createAccess(home, provider, definitions) {
     return closing;
   }
 
-  return { tools, describe, availableTools, prepare, close };
+  return { tools, describe, availableTools, prepare, invalidate, close };
 }

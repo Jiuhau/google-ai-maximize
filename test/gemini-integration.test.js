@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { McpError } from '@modelcontextprotocol/sdk/types.js';
 import { createGemini } from '../src/gemini/index.js';
@@ -199,7 +200,7 @@ async function fixture(t, configure = () => {}) {
   }
 
   return {
-    states, executions, probes, gemini, store, tasks, client,
+    states, executions, probes, gemini, store, tasks, client, home,
     request, submit, accepted, rejected, completed, listTools, mcpAccepted, mcpRejected, cli,
   };
 }
@@ -259,6 +260,63 @@ for (const [name, invalidate] of [
     assert.equal(f.store.list().length, 0);
   });
 }
+
+test('null billing evidence preserves verified windows but never publishes or admits chat', async t => {
+  const f = await fixture(t, (_accounts, states) => {
+    states.first.paidFallbackDisabled = null;
+    states.first.windows[0].remainingPercent = 43;
+    states.second.identity = 'mismatched';
+    states.second.paidFallbackDisabled = null;
+  });
+  const catalog = await f.cli('tools');
+  const [verified, unverified] = catalog.accounts;
+  assert.equal(verified.balanceState, 'reported');
+  assert.deepEqual(verified.windows, f.states.first.windows);
+  assert.equal(verified.paidFallbackAllowed, false);
+  assert.match(verified.reason, /paid fallback/i);
+  assert.deepEqual(verified.supportedOperations, {});
+  assert.equal(unverified.windows, undefined);
+  assert.equal(catalog.tools.find(row => row.id === chat).effective, false);
+  assert.deepEqual((await f.cli('tools', '--available')).tools.map(row => row.id), ['test.echo']);
+  assert.deepEqual((await f.listTools()).map(tool => tool.name), ['test.echo']);
+  await f.rejected(newChat('billing-null'), 404);
+  await f.mcpRejected(newChat('billing-null-mcp'));
+  assert.equal(f.executions.length, 0);
+  assert.equal(f.store.list().length, 0);
+});
+
+test('switch changes refresh Gemini eligibility across the service and stdio bridge', async t => {
+  const f = await fixture(t);
+  const client = new Client({ name: 'stdio-integration-test', version: '1.0.0' });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: [fileURLToPath(new URL('../src/stdio.js', import.meta.url))],
+    env: { GAM_HOME: f.home },
+  }), options);
+  const names = async () => (await client.listTools(undefined, options)).tools.map(tool => tool.name).sort();
+  assert.deepEqual(await names(), ['gemini_chat', 'test_echo']);
+
+  await f.cli('pool', 'gemini', 'off');
+  for (const state of Object.values(f.states)) state.paidFallbackDisabled = null;
+  const restored = await f.cli('pool', 'gemini', 'on');
+  assert.equal(restored.tools.find(row => row.id === chat).effective, false);
+  assert.deepEqual(await names(), ['test_echo']);
+  await assert.rejects(client.callTool({ name: 'gemini_chat', arguments: newChat('stale-stdio') },
+    undefined, options), { code: -32602 });
+  assert.equal(f.executions.length, 0);
+
+  await f.cli('tool', chat, 'off');
+  for (const state of Object.values(f.states)) state.paidFallbackDisabled = true;
+  await f.cli('tool', chat, 'on');
+  assert.deepEqual(await names(), ['gemini_chat', 'test_echo']);
+  const reply = await client.callTool({ name: 'gemini_chat', arguments: newChat('fresh-stdio') },
+    undefined, options);
+  const task = await f.completed(JSON.parse(reply.content[0].text).id);
+  const resource = await client.readResource({ uri: 'tasks:///' + task.id }, options);
+  assert.deepEqual(JSON.parse(resource.contents[0].text), task);
+  assert.equal(f.executions.length, 1);
+});
 
 test('Gemini exposes only verified operations and rejects a stale MCP tool invocation after a quota change', async t => {
   const f = await fixture(t, accounts => {

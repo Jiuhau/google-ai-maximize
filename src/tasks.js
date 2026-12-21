@@ -66,6 +66,12 @@ export function createTasks(store, home, gemini) {
   const accountQueues = new Map();
   let closed = false;
 
+  function setEnabled(kind, id, enabled) {
+    store.setEnabled(kind, id, enabled);
+    const pool = kind === 'pool' ? id : store.getTool(id).pool;
+    if (pool === 'gemini') gemini?.invalidate?.();
+  }
+
   async function describe() {
     let state;
     try {
@@ -274,5 +280,5 @@ export function createTasks(store, home, gemini) {
     store.interrupt();
   }
 
-  return { describe, listTools, submit, getTask, cancel, close };
+  return { describe, setEnabled, listTools, submit, getTask, cancel, close };
 }
