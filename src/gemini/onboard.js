@@ -151,7 +151,11 @@ async function observe(account, open, inspect) {
 function status(account, sample, blocked) {
   let assessed;
   try {
-    assessed = assess({ ...account, verified: account.verified ?? {} }, eligibility(sample).report);
+    // Diagnose the configured account's quota even while disabled. Verified
+    // operations are candidates only; the service probes actual capabilities
+    // again before admitting or executing an operation.
+    const verified = account.verified ?? {};
+    assessed = assess({ ...account, enabled: true, verified }, eligibility(sample, sample.model?.trim() ? verified : {}).report);
   } catch {
     return { ...localStatus(account), reason: 'Invalid or expired quota evidence', quotaState: 'unknown', available: false };
   }
@@ -160,7 +164,7 @@ function status(account, sample, blocked) {
     ...(assessed.windows && { windows: assessed.windows }),
     ...(assessed.checkedAt && { checkedAt: assessed.checkedAt }),
     available: !blocked && account.enabled === true && Object.keys(assessed.supportedOperations).length > 0,
-    reason: blocked ?? assessed.reason ?? (account.enabled !== true ? 'Disabled' : 'Account eligible; pool and tool switches also apply'),
+    reason: blocked ?? (account.enabled !== true ? 'Disabled' : assessed.reason ?? 'Account quota eligible; service checks actual capabilities and switches'),
   };
 }
 

@@ -38,6 +38,9 @@ function browserFixture({ wrongIdentity = false } = {}) {
         let current = target;
         let selected = false;
         let composed = false;
+          let researchOpened = false;
+          let researchSelected = false;
+          let researchPrepared = false;
         return {
           path: target,
           async evaluate(expression, signal, beforeDispatch) {
@@ -75,8 +78,29 @@ function browserFixture({ wrongIdentity = false } = {}) {
                 sources: [source], citations: [{ url: source.url, answerSpan: 'Fixture evidence' }] });
             }
             if (action === 'researchPage') {
-              if (o.action === 'prepare') return reply({ prepared: true });
-              if (o.action === 'plan') return dispatch('plan', '/app/research-thread');
+              if (o.action === 'open') {
+                assert.equal(researchOpened, false);
+                beforeDispatch?.();
+                researchOpened = true;
+                return reply({ opened: true });
+              }
+              if (o.action === 'select') {
+                assert.ok(researchOpened && !researchSelected);
+                beforeDispatch?.();
+                researchSelected = true;
+                return reply({ selected: true });
+              }
+              if (o.action === 'prepare') {
+                assert.ok(researchSelected && !researchPrepared);
+                assert.equal(o.prompt, 'Fixture topic');
+                researchPrepared = true;
+                return reply({ prepared: true });
+              }
+              if (o.action === 'plan') {
+                assert.ok(researchPrepared);
+                assert.equal(o.prompt, 'Fixture topic');
+                return dispatch('plan', '/app/research-thread');
+              }
               if (o.action === 'read') return reply({ ...plan, state: researchState });
               if (o.action === 'confirmPlan') {
                 assert.equal(o.snapshot.planId, plan.planId);
@@ -87,8 +111,8 @@ function browserFixture({ wrongIdentity = false } = {}) {
             }
             if (action === 'studioPage') {
               assert.equal(o.mode, 'Canvas');
-              if (o.phase === 'probe') return reply({ opened: true });
-              if (o.phase === 'compose' && !selected) { selected = true; return reply({ selected }); }
+              if (o.phase === 'probe') { beforeDispatch?.(); return reply({ opened: true }); }
+              if (o.phase === 'compose' && !selected) { beforeDispatch?.(); selected = true; return reply({ selected }); }
               if (o.phase === 'compose') { composed = true; return reply({ composed }); }
               if (o.phase === 'submit') {
                 assert.ok(selected && composed);
