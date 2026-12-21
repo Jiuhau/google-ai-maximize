@@ -1,8 +1,54 @@
-import { accountReader, assess, implemented, unavailable } from './accounts.js';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { accountReader, activatesSchedule, assess, routes, unavailable } from './accounts.js';
 import { conversations, failure } from './conversations.js';
 import { permissionDiagnostic } from '../browser/session.js';
+import { requiresConsent, consumeConsent } from '../consent.js';
+import { materials, outputs, references } from './materials.js';
 
 const displayBudget = 150;
+const queries = new Set(['get', 'versions', 'status', 'list', 'history']);
+
+function scheduleGuard(home, name, input, previous, status) {
+  if (!activatesSchedule(name, input.operation)) return;
+  const tasks = (previous?.kind ?? input.kind) === 'tasks';
+  const dependency = tasks ? 'gemini.agent' : 'gemini.chat';
+  if (!status.supportedOperations[dependency]?.includes(tasks ? 'start' : 'new')) {
+    throw failure(403, 'Schedule dependency unavailable');
+  }
+  let db;
+  try {
+    db = new DatabaseSync(path.join(home, 'tasks.sqlite'), { readOnly: true });
+    if (db.prepare("SELECT 1 FROM preferences WHERE kind='tool' AND id=? AND enabled=0").get(dependency)) {
+      throw failure(403, 'Disabled');
+    }
+  } catch {
+    throw failure(403, 'Schedule dependency unavailable');
+  } finally {
+    db?.close();
+  }
+}
+
+function providerInput(input, previous, origin) {
+  const request = structuredClone(input);
+  if (previous?.turnId) request.externalConversationId = previous.externalId;
+  else {
+    if (previous?.externalId) request.externalId = previous.externalId;
+    if (previous?.externalConversationId) request.externalConversationId = previous.externalConversationId;
+    if (input.planId) request.planId = previous.externalPlanId;
+    if (previous?.cursor) request.cursor = previous.cursor;
+    if (origin?.externalId) request.externalId = origin.externalId;
+  }
+  return request;
+}
+
+function checkSwitch(assertEnabled) {
+  const enabled = assertEnabled?.();
+  if (enabled === false || enabled?.then) {
+    if (enabled?.then) Promise.resolve(enabled).catch(() => {});
+    throw failure(403, 'Gemini switch status unavailable');
+  }
+}
 
 // Reasons are constructed here or by assess(), which emits only fixed strings.
 function probePermissionReason(status) {
@@ -10,6 +56,7 @@ function probePermissionReason(status) {
 }
 
 export function createAccess(home, provider, definitions) {
+  const implemented = routes(definitions);
   const read = accountReader(home, definitions);
   const history = conversations(home);
   const shutdown = new AbortController();
@@ -57,7 +104,7 @@ export function createAccess(home, provider, definitions) {
     if (reason) return unavailable(account, reason);
     try {
       const result = await provider.probe(structuredClone(account), { signal });
-      return assess(account, result);
+      return assess(account, result, implemented);
     } catch (error) {
       return unavailable(account, permissionDiagnostic(error) ?? 'Account probe failed');
     }
@@ -134,35 +181,53 @@ export function createAccess(home, provider, definitions) {
     if (!implemented.get(name)?.includes(input?.operation)) throw failure(404, 'Operation unavailable');
     const parsed = tools.find(tool => tool.name === name)?.inputSchema.safeParse(input);
     if (!parsed?.success) throw failure(400, 'Invalid Gemini input');
+    if (parsed.data.sourceRefs?.length || parsed.data.changes?.sourceRefs !== undefined) {
+      throw failure(403, 'Connected source authorization unavailable');
+    }
+    if (Object.hasOwn(input, 'externalId') || Object.hasOwn(input, 'externalConversationId')
+        || Object.hasOwn(input, 'confirmed') || Object.values(parsed.data).some(v => typeof v === 'string' && v.includes('\0'))) {
+      throw failure(400, 'Invalid Gemini input');
+    }
     return parsed.data;
   }
 
   async function prepare(name, raw) {
     checkOpen();
     const input = validate(name, raw);
-    const target = history.lookup(input)?.accountId ?? input.accountId;
+    const previous = history.lookup(name, input);
+    const target = previous?.accountId ?? input.accountId;
     let diagnostic;
+    let denied;
     for (const account of read().accounts) {
       if (target !== undefined && target !== account.id) continue;
       if (!account.verified[name]?.includes(input.operation) || disabled(account)) continue;
+      try {
+        const assets = await materials(home, account, input, previous?.refs);
+        history.source(account.id, input, assets.digests);
+      } catch (error) {
+        if (target !== undefined || error?.statusCode !== 403) throw error;
+        denied = error;
+        continue;
+      }
+      checkCurrent(account);
       const status = await probe(account, true);
       checkCurrent(account);
       if (!allowed(status, name, input)) {
         diagnostic ??= probePermissionReason(status);
         continue;
       }
-      history.lookup(input);
+      scheduleGuard(home, name, input, history.lookup(name, input, account.id), status);
       history.bind(account);
       return { accountId: account.id };
     }
-    throw failure(503, diagnostic ?? 'No eligible Gemini account');
+    throw denied ?? failure(503, diagnostic ?? 'No eligible Gemini account');
   }
 
   // Discovery can hide a tool before prepare() runs. Reuse its safe, current
   // probe reason without initiating another browser operation.
   function admissionDiagnostic(name, input) {
     let target;
-    try { target = history.lookup(input)?.accountId ?? input.accountId; } catch { return; }
+    try { target = history.lookup(name, input)?.accountId ?? input.accountId; } catch { return; }
     for (const account of read().accounts) {
       if ((target !== undefined && target !== account.id) || disabled(account)
           || !account.verified[name]?.includes(input.operation)) continue;
@@ -186,26 +251,57 @@ export function createAccess(home, provider, definitions) {
     cache.delete(account);
     return enqueue(account, async () => {
       checkCurrent(account, combined);
-      const previous = history.lookup(input, account.id);
+      const previous = history.lookup(name, input, account.id);
+      const assets = await materials(home, account, input, previous?.refs);
+      const origin = history.source(account.id, input, assets.digests);
       const status = await inspect(account, combined);
       checkCurrent(account, combined);
       if (!allowed(status, name, input)) throw failure(503, probePermissionReason(status) ?? 'Gemini eligibility changed');
-      if (previous) input.externalConversationId = previous.externalId;
-      assertEnabled?.();
+      scheduleGuard(home, name, input, previous, status);
+      checkSwitch(assertEnabled);
       history.bind(account);
-      history.begin(account, taskId);
+      const readOnly = queries.has(input.operation);
+      const files = outputs(writeArtifact);
+      const refs = [...new Set([...previous?.refs ?? [], ...references(input)])];
+      const consentRequired = requiresConsent(name, input);
+      if (!readOnly) history.begin(account, taskId);
+      let confirmed = false;
+      if (consentRequired) {
+        try {
+          confirmed = consumeConsent(home, account.id, name, input) === true;
+        } catch { /* Missing, expired and consumed grants all fail closed. */ }
+        if (!confirmed) {
+          if (!readOnly) history.clear(account);
+          throw failure(403, 'Explicit local consent required or invalid');
+        }
+      }
       // The provider may spend time preparing a request. Recheck synchronously
       // immediately before sending, without treating our own pending row as a block.
+      let dispatched = false;
       function beforeSend() {
         checkCurrent(account, combined);
-        assertEnabled?.();
+        if (dispatched) throw failure(409, 'Duplicate Gemini submission', 'unknown');
+        if (!allowed(status, name, input)) throw failure(503, 'Gemini eligibility expired');
+        assets.verify();
+        scheduleGuard(home, name, input, previous, status);
+        checkSwitch(assertEnabled);
+        dispatched = true;
+      }
+      async function readAsset(ref) {
+        checkCurrent(account, combined);
+        checkSwitch(assertEnabled);
+        const value = await assets.read(ref);
+        checkCurrent(account, combined);
+        checkSwitch(assertEnabled);
+        return value;
       }
       let response;
       try {
-        response = await provider.execute(structuredClone(account), name, input,
-          { signal: combined, writeArtifact, taskId, beforeSend });
+        response = await provider.execute(structuredClone(account), name, providerInput(input, previous, origin),
+          { signal: combined, writeArtifact: files.write, readAsset, taskId, beforeSend, confirmed });
       } catch (error) {
         const diagnostic = permissionDiagnostic(error);
+        if (readOnly) throw failure(503, diagnostic ?? 'Gemini query failed');
         if (error?.remoteState === 'notStarted') {
           history.clear(account);
           throw failure(503, diagnostic ? 'Gemini submission did not start. ' + diagnostic : 'Gemini submission did not start');
@@ -214,8 +310,12 @@ export function createAccess(home, provider, definitions) {
           : 'Gemini submission needs reconciliation', 'unknown');
       }
       try {
-        return history.finish(account, previous, status.model, response);
+        if (consentRequired && !dispatched) throw failure(503, 'Missing dispatch check', 'unknown');
+        assets.verify();
+        return history.finish({ account, previous, name, input, expectedModel: status.model,
+          result: response, outputs: files, refs, origin, readOnly });
       } catch {
+        if (readOnly) throw failure(503, 'Unconfirmed Gemini query result');
         throw failure(503, 'Unconfirmed Gemini result requires reconciliation', 'unknown');
       }
     });
