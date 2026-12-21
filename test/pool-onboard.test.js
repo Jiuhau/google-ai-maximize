@@ -44,7 +44,10 @@ test('add binds digest, defaults disabled and unverified; controls and list stay
   const first = await f.run('add', 'alpha', '--browser', 'private-label', '--profile', '0');
   assert.equal(first.code, 0, first.error);
   assert.equal(first.output.available, false);
+  assert.equal(first.output.runtimeAvailability, 'unavailable');
+  assert.equal(first.output.paidFallbackState, 'disabled');
   assert.equal(first.output.windows.length, 2);
+  assert.ok(first.output.windows.every(w => w.usedPercent === 50 && w.remainingPercent === 50));
   assert.doesNotMatch(first.raw, /private-label|a{64}/);
   assert.deepEqual(f.read().accounts[0], {
     id: 'alpha', browser: 'private-label', profile: '0', identity: 'a'.repeat(64), enabled: false, verified: {},
@@ -69,12 +72,32 @@ test('check reports quota and blocks mismatched identity or billing, preserving 
   f.write(data);
   await f.run('enable', 'alpha');
   assert.deepEqual(f.read(), { ...data, accounts: [{ ...data.accounts[0], enabled: true }] });
-  assert.equal((await f.run('check', 'alpha')).output.available, true);
+  const eligible = (await f.run('check', 'alpha')).output;
+  assert.equal(eligible.available, true);
+  assert.equal(eligible.runtimeAvailability, 'unknown');
   f.billing = 'unknown';
-  assert.match((await f.run('check', 'alpha')).output.reason, /Paid fallback/);
+  const unknown = (await f.run('check', 'alpha')).output;
+  assert.match(unknown.reason, /Paid fallback/);
+  assert.equal(unknown.paidFallbackState, 'unknown');
+  assert.equal(unknown.available, false);
   f.identity = 'b'.repeat(64);
   assert.match((await f.run('check', 'alpha')).error, /identity mismatch/);
   assert.deepEqual(f.counts, [4, 4]);
+});
+
+test('disabled account diagnosis still reports known or unknown paid fallback', async t => {
+  const f = fixture(t);
+  f.billing = 'unknown';
+  const added = (await f.run('add', 'alpha', '--browser', 'private-label')).output;
+  assert.equal(added.enabled, false);
+  assert.equal(added.paidFallbackState, 'unknown');
+  assert.equal(added.available, false);
+  assert.match(added.reason, /Paid fallback/);
+  f.billing = 'enabled';
+  const checked = (await f.run('check', 'alpha')).output;
+  assert.equal(checked.enabled, false);
+  assert.equal(checked.paidFallbackState, 'enabled');
+  assert.equal(checked.runtimeAvailability, 'unavailable');
 });
 
 test('duplicate aliases, targets, identities and permission denial fail without writes', async t => {

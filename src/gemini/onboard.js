@@ -149,6 +149,8 @@ async function observe(account, open, inspect) {
 }
 
 function status(account, sample, blocked) {
+  const paidFallbackState = ['disabled', 'zero-no-recharge'].includes(sample.billingState) ? 'disabled'
+    : sample.billingState === 'enabled' ? 'enabled' : 'unknown';
   let assessed;
   try {
     // Diagnose the configured account's quota even while disabled. Verified
@@ -157,14 +159,18 @@ function status(account, sample, blocked) {
     const verified = account.verified ?? {};
     assessed = assess({ ...account, enabled: true, verified }, eligibility(sample, sample.model?.trim() ? verified : {}).report);
   } catch {
-    return { ...localStatus(account), reason: 'Invalid or expired quota evidence', quotaState: 'unknown', available: false };
+    return { ...localStatus(account), reason: 'Invalid or expired quota evidence', quotaState: 'unknown',
+      paidFallbackState, available: false, runtimeAvailability: 'unavailable' };
   }
+  const available = !blocked && account.enabled === true && Object.keys(assessed.supportedOperations).length > 0;
   return {
     id: account.id, enabled: account.enabled === true, quotaState: assessed.quotaState,
-    ...(assessed.windows && { windows: assessed.windows }),
+    paidFallbackState,
+    ...(assessed.windows && { windows: assessed.windows.map(window => ({ ...window, usedPercent: 100 - window.remainingPercent })) }),
     ...(assessed.checkedAt && { checkedAt: assessed.checkedAt }),
-    available: !blocked && account.enabled === true && Object.keys(assessed.supportedOperations).length > 0,
-    reason: blocked ?? (account.enabled !== true ? 'Disabled' : assessed.reason ?? 'Account quota eligible; service checks actual capabilities and switches'),
+    available, runtimeAvailability: available ? 'unknown' : 'unavailable',
+    reason: blocked ?? (paidFallbackState !== 'disabled' ? 'Paid fallback is enabled or unverified'
+      : account.enabled !== true ? 'Disabled' : assessed.reason ?? 'Account quota eligible; service checks actual capabilities and switches'),
   };
 }
 
