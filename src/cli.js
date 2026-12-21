@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -76,30 +77,48 @@ function redact(value, token) {
 
 async function request(connection, method, endpoint, body) {
   const { url, token } = connection;
+  const data = body === undefined ? undefined : JSON.stringify(body);
   let response;
   try {
-    response = await fetch(url + endpoint, {
-      method,
-      redirect: 'error',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/json',
-        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
+    response = await new Promise((resolve, reject) => {
+      const req = http.request(url + endpoint, {
+        method,
+        agent: false,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/json',
+          ...(data === undefined ? {} : {
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(data),
+          }),
+        },
+      }, res => {
+        const chunks = [];
+        res.on('data', chunk => chunks.push(chunk));
+        res.on('error', reject);
+        res.on('end', () => resolve({
+          status: res.statusCode,
+          text: Buffer.concat(chunks).toString('utf8'),
+        }));
+      });
+      req.on('error', reject);
+      req.end(data);
     });
   } catch {
     throw new Error('Cannot connect to Google AI Maximize.');
   }
 
+  if (response.status >= 300 && response.status < 400) {
+    throw new Error('Unexpected HTTP redirect.');
+  }
   let result;
   try {
-    result = await response.json();
+    result = JSON.parse(response.text);
   } catch {
     throw new Error(`Invalid JSON response (HTTP ${response.status}).`);
   }
 
-  if (!response.ok || typeof result?.error === 'string') {
+  if (response.status < 200 || response.status >= 300) {
     throw new Error(typeof result?.error === 'string'
       ? redact(result.error, token)
       : `Request failed (HTTP ${response.status}).`);
@@ -163,4 +182,3 @@ export async function runCli(argv) {
   console.log(JSON.stringify(result));
   return result;
 }
-

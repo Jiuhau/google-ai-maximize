@@ -52,6 +52,11 @@ test('CLI maps commands, reads stdin and handles failures safely', async t => {
       res.end(JSON.stringify({ error: 'failure ' + token }));
       return;
     }
+    if (req.url === '/tasks/failed') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ id: 'failed', status: 'failed', error: 'task failure' }));
+      return;
+    }
     if (req.url === '/tasks/invalid') {
       res.end('not JSON');
       return;
@@ -98,6 +103,10 @@ test('CLI maps commands, reads stdin and handles failures safely', async t => {
   assert.equal(failure.stdout, '');
   assert.deepEqual(JSON.parse(failure.stderr), { error: 'failure [redacted]' });
 
+  const failedTask = await invoke(home, ['get', 'failed']);
+  assert.equal(failedTask.code, 0);
+  assert.deepEqual(JSON.parse(failedTask.stdout), { id: 'failed', status: 'failed', error: 'task failure' });
+
   const invalid = await invoke(home, ['get', 'invalid']);
   assert.equal(invalid.code, 1);
   assert.match(JSON.parse(invalid.stderr).error, /Invalid JSON response/);
@@ -129,4 +138,3 @@ test('CLI maps commands, reads stdin and handles failures safely', async t => {
   assert.equal(help.code, 0);
   assert.match(JSON.parse(help.stdout).usage, /run <tool>/);
 });
-
