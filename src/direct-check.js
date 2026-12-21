@@ -1,0 +1,34 @@
+import os from 'node:os';
+import path from 'node:path';
+import { createDirectProvider } from './gemini/direct.js';
+
+const home = path.resolve(process.env.GAM_HOME || path.join(
+  process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
+  'Google AI Maximize',
+));
+
+// The local check uses the project's own interpreter and the application's default alias.
+delete process.env.GAM_DIRECT_PYTHON;
+const provider = createDirectProvider(home);
+try {
+  const report = await provider.probe({ id: 'personal', transport: 'gemini-webapi' });
+  console.log('专用 SDK 登录：已认证');
+  for (const [kind, label] of [['5h', '5 小时'], ['week', '每周']]) {
+    const window = report.windows.find(item => item.kind === kind);
+    console.log(label + '余额：' + (window ? window.remainingPercent + '%' : '未知'));
+  }
+  const paid = report.paidFallbackDisabled;
+  console.log('额外扣费：' + (paid === true ? '已关闭' : paid === false ? '已开启，禁止自动生成' : '未知，禁止自动生成'));
+} catch (error) {
+  const descriptions = {
+    NOT_INSTALLED: '缺少项目专用 Python SDK 或依赖，请先完成项目安装。',
+    LOGIN_REQUIRED: '缺少有效的本机专用 SDK 登录，请本人运行一次专用登录。',
+    QUOTA_UNKNOWN: '额度证据不可用或已过期。',
+    WORKER_TIMEOUT: 'SDK 检查超时。',
+    INVALID_RESPONSE: 'SDK 返回的检查结果无效。',
+  };
+  console.log(descriptions[error?.code] || '专用 SDK 检查失败。');
+  process.exitCode = 1;
+} finally {
+  await provider.close();
+}
