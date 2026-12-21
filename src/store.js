@@ -1,0 +1,104 @@
+import { DatabaseSync } from 'node:sqlite';
+
+export function createStore(filename, tools) {
+  const db = new DatabaseSync(filename);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS preferences (
+      kind TEXT NOT NULL,
+      id TEXT NOT NULL,
+      enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+      PRIMARY KEY (kind, id)
+    );
+    CREATE TABLE IF NOT EXISTS tasks (
+      id TEXT PRIMARY KEY,
+      requestId TEXT UNIQUE,
+      createdAt TEXT NOT NULL,
+      data TEXT NOT NULL
+    );
+  `);
+
+  const poolIds = new Set(tools.map(tool => tool.pool));
+  const toolIds = new Set(tools.map(tool => tool.name));
+  const readPreference = db.prepare('SELECT enabled FROM preferences WHERE kind = ? AND id = ?');
+  const writePreference = db.prepare(`
+    INSERT INTO preferences (kind, id, enabled) VALUES (?, ?, ?)
+    ON CONFLICT (kind, id) DO UPDATE SET enabled = excluded.enabled
+  `);
+  const saveTask = db.prepare(`
+    INSERT INTO tasks (id, requestId, createdAt, data) VALUES (?, ?, ?, ?)
+    ON CONFLICT (id) DO UPDATE SET
+      requestId = excluded.requestId, createdAt = excluded.createdAt, data = excluded.data
+  `);
+  const readTask = db.prepare('SELECT data FROM tasks WHERE id = ?');
+  const readRequest = db.prepare('SELECT data FROM tasks WHERE requestId = ?');
+  const listTasks = db.prepare('SELECT data FROM tasks ORDER BY createdAt DESC, rowid DESC');
+  const interruptTasks = db.prepare(`
+    UPDATE tasks
+    SET data = json_set(data, '$.status', 'interrupted', '$.updatedAt', ?)
+    WHERE json_extract(data, '$.status') IN ('queued', 'running')
+  `);
+
+  function isEnabled(kind, id) {
+    return readPreference.get(kind, id)?.enabled !== 0;
+  }
+
+  function describe() {
+    return {
+      pools: Array.from(poolIds, id => ({ id, enabled: isEnabled('pool', id) })),
+      tools: tools.map(tool => {
+        const enabled = isEnabled('tool', tool.name);
+        return {
+          id: tool.name,
+          pool: tool.pool,
+          group: tool.group,
+          enabled,
+          effective: enabled && isEnabled('pool', tool.pool),
+        };
+      }),
+    };
+  }
+
+  function setEnabled(kind, id, enabled) {
+    if (typeof enabled !== 'boolean') {
+      throw new TypeError('enabled must be a boolean');
+    }
+    if (kind !== 'tool' && kind !== 'pool') {
+      throw new Error(`Unknown preference kind: ${kind}`);
+    }
+    const ids = kind === 'tool' ? toolIds : poolIds;
+    if (!ids.has(id)) {
+      throw new Error(`Unknown ${kind}: ${id}`);
+    }
+    writePreference.run(kind, id, Number(enabled));
+    return describe();
+  }
+
+  return {
+    describe,
+    setEnabled,
+    listTools() {
+      return tools.filter(tool => isEnabled('pool', tool.pool) && isEnabled('tool', tool.name));
+    },
+    save(task) {
+      saveTask.run(task.id, task.requestId ?? null, task.createdAt, JSON.stringify(task));
+    },
+    get(id) {
+      const row = readTask.get(id);
+      return row ? JSON.parse(row.data) : undefined;
+    },
+    findRequest(requestId) {
+      if (requestId === undefined || requestId === null) return undefined;
+      const row = readRequest.get(requestId);
+      return row ? JSON.parse(row.data) : undefined;
+    },
+    list() {
+      return listTasks.all().map(row => JSON.parse(row.data));
+    },
+    interrupt() {
+      interruptTasks.run(new Date().toISOString());
+    },
+    close() {
+      db.close();
+    },
+  };
+}
