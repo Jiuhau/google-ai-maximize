@@ -15,7 +15,7 @@ lines via stdin and stdout. Stderr is discarded. Only account ID, task ID, the o
 expectedIdentity binding for chat and the required
 chat fields are forwarded. Prompts and local identity bindings never appear in process
 arguments or provider error messages. Unknown error codes and untrusted messages become a
-fixed error. The process has a 10-second OS startup timeout, a 150-second probe budget or
+fixed error. The process has a 10-second OS startup timeout, a 60-second probe budget or
 360-second chat budget (including SDK initialization, preflight and generation), an output limit, and is
 terminated on cancellation or provider close.
 
@@ -57,8 +57,8 @@ implementation and local authenticated integration verification.
 The pinned SDK has a 35-second authentication budget, a 90-second request budget and a
 100-second generation budget; the quota adapter has a 10-second read budget. Callers
 must allow sufficient time for legitimate SDK initialization and usage checks.
-The account CLI's independent 20-second deadline must be aligned with the provider's
-probe budget. Its shorter deadline currently interrupts slow authentication.
+The account CLI and provider use a 60-second probe deadline. The stdio call
+forwarding deadline is 75 seconds, while discovery still returns promptly.
 
 Offline cross-worktree verification invoked the real Python 3.13 worker with an empty
 temporary application data root and the account CLI adapter. LOGIN_REQUIRED, missing

@@ -9,7 +9,7 @@ import { createDirectProvider, directDiagnostic } from '../src/gemini/direct.js'
 import { createProvider } from '../src/gemini/provider.js';
 import { createReceipt } from '../src/gemini/browser/receipt.js';
 
-const account = { id: 'test-account', transport: 'gemini-webapi', identity: 'opaque-binding',
+const account = { id: 'test-account', transport: 'gemini-webapi', identity: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
   enabled: true, verified: { 'gemini.chat': ['new', 'continue'] } };
 const input = { operation: 'new', prompt: '你好', requestId: 'request-1' };
 
@@ -40,13 +40,13 @@ async function fixture(t, mode = 'ok', timeoutMs = 5000) {
             message:'private-sensitive-marker',remoteState:'notStarted',retryable:false}});
           if (request.action === 'probe') {
             const now = Date.now();
-            return emit({ok:true,result:{identity:mode === 'mismatch' ? 'other-binding' : 'opaque-binding',
+            return emit({ok:true,result:{identity:mode === 'mismatch' ? 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' : 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
               authenticated:true, model:'Auto', capabilities:{'gemini.chat':['new','continue']},
               windows: mode === 'no-quota' ? [] : [{kind:'5h',remainingPercent:50},{kind:'week',remainingPercent:80}],
               paidFallbackDisabled:mode === 'billing' ? null : true, checkedAt:now, expiresAt:now+(mode === 'short-lived' ? 500 : 10000)}});
           }
           if (Object.keys(request.input).some(k => !['operation','prompt','requestId','model','externalConversationId','expectedTurnId'].includes(k))
-            || request.accountId !== 'test-account' || request.expectedIdentity !== 'opaque-binding' || request.taskId !== 'task-1' || request.input.prompt !== '你好') process.exit(3);
+            || request.accountId !== 'test-account' || request.expectedIdentity !== 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' || request.taskId !== 'task-1' || request.input.prompt !== '你好') process.exit(3);
           if (mode === 'binding-change') return emit({ok:false,error:{code:'BINDING_CHANGED', message:'private-sensitive-marker',
             remoteState:'notStarted',retryable:false}});
           if (mode === 'unknown') return emit({ok:false,error:{code:'RATE_LIMITED', message:'private-sensitive-marker',
@@ -143,7 +143,7 @@ test('cached evidence is cloned, scoped to the binding, and expires without exte
   const refreshed = await direct.probe(account);
   assert.ok(refreshed.checkedAt > first.checkedAt);
   assert.equal(launches(), 2);
-  await assert.rejects(direct.probe({ ...account, identity: 'other-binding' }), { code: 'IDENTITY_MISMATCH' });
+  await assert.rejects(direct.probe({ ...account, identity: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' }), { code: 'IDENTITY_MISMATCH' });
   assert.equal(launches(), 3);
 });
 

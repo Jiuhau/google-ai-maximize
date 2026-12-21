@@ -164,7 +164,7 @@ export async function runBridge({
   pendingInterval = 1000,
   pendingWindow = 15000,
   discoveryWindow = 5000,
-  callTimeout = 45000,
+  callTimeout = 75000,
 } = {}) {
   const file = resolve(home, 'connection.json');
   // Only retain mappings actually shown to this client, never background discoveries.

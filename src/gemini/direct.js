@@ -4,6 +4,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BrowserError, chatId } from './browser/session.js';
 import { createReceipt } from './browser/receipt.js';
+import { directAlias, directIdentity } from './access/accounts.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const worker = join(root, 'direct', 'worker.py');
@@ -56,8 +57,7 @@ function token(value) {
 
 function accountId(account) {
   const id = account?.id;
-  if (account?.transport !== 'gemini-webapi' || !token(id)
-      || !/^[A-Za-z0-9_-]+$/.test(id) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(id)) {
+  if (account?.transport !== 'gemini-webapi' || !directAlias.safeParse(id).success) {
     throw new DirectError('INVALID_REQUEST');
   }
   return id;
@@ -70,7 +70,7 @@ function modelName(value) {
 
 function snapshot(value, account) {
   if (value?.authenticated !== true) throw new DirectError('LOGIN_REQUIRED');
-  if (!token(value.identity) || (account.identity && value.identity !== account.identity)) {
+  if (!directIdentity.safeParse(value.identity).success || (account.identity && value.identity !== account.identity)) {
     throw new DirectError('IDENTITY_MISMATCH');
   }
   const { checkedAt, expiresAt, windows, paidFallbackDisabled, model, models } = value;
@@ -133,7 +133,7 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
   const observations = new Map();
 
   function run(request, callerSignal, beforeWrite) {
-    const budget = timeoutMs ?? (request.action === 'probe' ? 150000 : 360000);
+    const budget = timeoutMs ?? (request.action === 'probe' ? 60000 : 360000);
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(budget),
       ...(callerSignal ? [callerSignal] : [])]);
     let sent = false;
@@ -224,7 +224,7 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
     const expectedIdentity = account.identity;
     const op = input?.operation;
     const model = input?.model ?? 'Auto';
-    if (!token(expectedIdentity) || account.enabled !== true || name !== chat
+    if (!directIdentity.safeParse(expectedIdentity).success || account.enabled !== true || name !== chat
         || !operations.includes(op) || !Array.isArray(account.verified?.[chat]) || !account.verified[chat].includes(op)
         || (input.accountId !== undefined && input.accountId !== id)
         || Object.hasOwn(input, 'confirmed') || input.title !== undefined || input.language !== undefined || typeof input.prompt !== 'string' || !input.prompt.trim()
