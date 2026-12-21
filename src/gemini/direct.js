@@ -1,0 +1,275 @@
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { BrowserError, chatId } from './browser/session.js';
+import { createReceipt } from './browser/receipt.js';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const worker = join(root, 'direct', 'worker.py');
+const chat = 'gemini.chat';
+const operations = ['new', 'continue'];
+const limit = 8 * 1024 * 1024;
+const environmentKeys = /^(systemroot|windir|path|temp|tmp|userprofile|appdata|localappdata|programdata|comspec|pathext|https?_proxy|all_proxy|no_proxy|ssl_cert_file|ssl_cert_dir)$/i;
+const workerCodes = new Map([
+  ['BINDING_CHANGED', 'IDENTITY_MISMATCH'], ['QUOTA_UNAVAILABLE', 'QUOTA_UNKNOWN'],
+  ['PENDING', 'DUPLICATE_SUBMISSION'], ['DUPLICATE', 'DUPLICATE_SUBMISSION'],
+  ['SDK_VERSION', 'NOT_INSTALLED'], ['UNCERTAIN', 'WORKER_ERROR'],
+  ['SDK_TIMEOUT', 'WORKER_TIMEOUT'], ['LOGIN_TIMEOUT', 'WORKER_TIMEOUT'],
+]);
+const messages = {
+  LOGIN_REQUIRED: 'Direct Gemini login required.',
+  IDENTITY_MISMATCH: 'Direct Gemini account identity mismatch.',
+  QUOTA_EXHAUSTED: 'Direct Gemini quota exhausted.',
+  QUOTA_UNKNOWN: 'Direct Gemini quota unavailable.',
+  PAID_FALLBACK_UNKNOWN: 'Direct Gemini paid fallback unverified.',
+  PAID_FALLBACK_ENABLED: 'Direct Gemini paid fallback enabled.',
+  MODEL_UNAVAILABLE: 'Direct Gemini model unavailable.',
+  NOT_INSTALLED: 'Direct Gemini worker or Python dependency not installed.',
+  INVALID_REQUEST: 'Invalid direct Gemini request.',
+  TURN_MISMATCH: 'Direct Gemini conversation turn changed.',
+  RATE_LIMITED: 'Direct Gemini rate limited.',
+  WORKER_ERROR: 'Direct Gemini worker failed.',
+  WORKER_TIMEOUT: 'Direct Gemini worker interrupted or timed out.',
+  INVALID_RESPONSE: 'Invalid direct Gemini worker response.',
+  NOT_AUTHORIZED: 'Direct Gemini authorization unavailable.',
+  DUPLICATE_SUBMISSION: 'Direct Gemini submission needs reconciliation.',
+};
+
+export class DirectError extends BrowserError {
+  constructor(code, remoteState = 'notStarted') {
+    code = workerCodes.get(code) ?? code;
+    super(Object.hasOwn(messages, code) ? messages[code] : messages.WORKER_ERROR, remoteState === 'unknown' ? 409 : 503);
+    this.code = Object.hasOwn(messages, code) ? code : 'WORKER_ERROR';
+    this.remoteState = remoteState;
+    this.retryable = false;
+  }
+}
+
+export function directDiagnostic(error) {
+  return error instanceof DirectError && Object.hasOwn(messages, error.code) ? messages[error.code] : undefined;
+}
+
+function token(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,256}$/.test(value);
+}
+
+function accountId(account) {
+  const id = account?.id;
+  if (account?.transport !== 'gemini-webapi' || !token(id)
+      || !/^[A-Za-z0-9_-]+$/.test(id) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(id)) {
+    throw new DirectError('INVALID_REQUEST');
+  }
+  return id;
+}
+
+function modelName(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,127}$/.test(value)
+    && value.trim() === value;
+}
+
+function snapshot(value, account) {
+  if (value?.authenticated !== true) throw new DirectError('LOGIN_REQUIRED');
+  if (!token(value.identity) || (account.identity && value.identity !== account.identity)) {
+    throw new DirectError('IDENTITY_MISMATCH');
+  }
+  const { checkedAt, expiresAt, windows, paidFallbackDisabled, model, models } = value;
+  if (!Number.isSafeInteger(checkedAt) || checkedAt > Date.now()
+      || !Number.isSafeInteger(expiresAt) || !modelName(model)
+      || ![true, false, null].includes(paidFallbackDisabled)
+      || !Array.isArray(windows) || windows.length > 2
+      || new Set(windows.map(w => w?.kind)).size !== windows.length
+      || windows.some(w => !['5h', 'week'].includes(w?.kind)
+        || !Number.isFinite(w.remainingPercent) || w.remainingPercent < 0 || w.remainingPercent > 100
+        || (w.resetAt !== undefined && !Number.isFinite(Date.parse(w.resetAt))))
+      || !Array.isArray(value.capabilities?.[chat])
+      || (models !== undefined && (!Array.isArray(models) || !models.every(modelName)))) {
+    throw new DirectError('INVALID_RESPONSE');
+  }
+  const deadline = Math.min(expiresAt, checkedAt + 15000,
+    ...windows.filter(w => w.resetAt).map(w => Date.parse(w.resetAt)));
+  if (deadline <= Date.now()) throw new DirectError('QUOTA_UNKNOWN');
+  return {
+    identity: value.identity, authenticated: true, model,
+    ...(models && { models: [...new Set(models)] }),
+    capabilities: { [chat]: operations.filter(op => value.capabilities[chat].includes(op)) },
+    windows: windows.map(({ kind, remainingPercent, resetAt }) => ({
+      kind, remainingPercent, ...(resetAt !== undefined && { resetAt }),
+    })),
+    paidFallbackDisabled, checkedAt, expiresAt: deadline,
+  };
+}
+
+function authorize(report, model, op) {
+  if (report.paidFallbackDisabled !== true) {
+    throw new DirectError(report.paidFallbackDisabled === false ? 'PAID_FALLBACK_ENABLED' : 'PAID_FALLBACK_UNKNOWN');
+  }
+  if (report.windows.length !== 2 || report.expiresAt <= Date.now()) throw new DirectError('QUOTA_UNKNOWN');
+  if (report.windows.some(w => w.remainingPercent <= 0)) throw new DirectError('QUOTA_EXHAUSTED');
+  if (!report.capabilities[chat].includes(op)) throw new DirectError('NOT_AUTHORIZED');
+  if (model !== report.model && !report.models?.includes(model)) throw new DirectError('MODEL_UNAVAILABLE');
+}
+
+function answer(value, input) {
+  if (typeof value?.text !== 'string' || !value.text.trim()
+      || !chatId(value.externalConversationId) || !token(value.turnId)
+      || value.model !== input.model
+      || (input.operation === 'continue' && (value.externalConversationId !== input.externalConversationId
+        || value.turnId === input.expectedTurnId))) {
+    throw new DirectError('INVALID_RESPONSE', 'unknown');
+  }
+  return {
+    text: value.text, externalConversationId: value.externalConversationId, turnId: value.turnId,
+    model: value.model, ...(modelName(value.actualModel) && { actualModel: value.actualModel }),
+  };
+}
+
+// spawnProcess is a trusted in-process test seam, never an account option.
+export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, startupTimeoutMs = 10000 } = {}) {
+  const lifetime = new AbortController();
+  const active = new Set();
+  const runningAccounts = new Set();
+  const uncertainAccounts = new Set();
+  const observations = new Map();
+
+  function run(request, callerSignal, beforeWrite) {
+    const budget = timeoutMs ?? (request.action === 'probe' ? 150000 : 360000);
+    const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(budget),
+      ...(callerSignal ? [callerSignal] : [])]);
+    let sent = false;
+    const task = new Promise((resolveResult, reject) => {
+      const state = () => request.action === 'chat' && sent ? 'unknown' : 'notStarted';
+      const fail = code => reject(new DirectError(code, state()));
+      const python = process.env.GAM_DIRECT_PYTHON || join(root, 'direct', '.venv', 'Scripts', 'python.exe');
+      if (!isAbsolute(python) || (spawnProcess === spawn && (!existsSync(python) || !existsSync(worker)))) {
+        fail('NOT_INSTALLED');
+        return;
+      }
+      if (signal.aborted) { fail('WORKER_TIMEOUT'); return; }
+      let child;
+      try {
+        child = spawnProcess(python, [worker], {
+          cwd: root, windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'ignore'],
+          env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => environmentKeys.test(key))), GAM_HOME: resolve(home), PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+        });
+      } catch { fail('NOT_INSTALLED'); return; }
+      const chunks = [];
+      let size = 0;
+      let stopped;
+      let authorizationError;
+      function stop(code) {
+        stopped ??= code;
+        child.kill();
+      }
+      const startupTimer = setTimeout(() => stop('WORKER_TIMEOUT'), startupTimeoutMs);
+      const abort = () => stop('WORKER_TIMEOUT');
+      signal.addEventListener('abort', abort, { once: true });
+      child.stdout.on('data', chunk => {
+        size += chunk.length;
+        if (size > limit) stop('INVALID_RESPONSE');
+        else chunks.push(chunk);
+      });
+      child.stdin.on('error', () => stop('WORKER_ERROR'));
+      child.on('error', () => stop('NOT_INSTALLED'));
+      child.once('spawn', () => {
+        clearTimeout(startupTimer);
+        if (signal.aborted || stopped) return abort();
+        try {
+          beforeWrite?.();
+          sent = true;
+          child.stdin.end(JSON.stringify(request) + '\n', 'utf8');
+        } catch (error) {
+          authorizationError = error instanceof DirectError ? error : new DirectError('NOT_AUTHORIZED');
+          child.kill();
+        }
+      });
+      child.once('close', code => {
+        clearTimeout(startupTimer);
+        signal.removeEventListener('abort', abort);
+        if (authorizationError) return reject(authorizationError);
+        if (stopped || signal.aborted || code !== 0) return fail(stopped ?? 'WORKER_ERROR');
+        try {
+          const line = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
+          if (!/^[^\r\n]+\r?\n$/.test(line)) throw new Error();
+          const response = JSON.parse(line);
+          if (response.ok === true && response.result && typeof response.result === 'object') {
+            resolveResult(response.result);
+          } else if (response.ok === false && response.error?.retryable === false
+              && ['unknown', 'notStarted'].includes(response.error.remoteState)) {
+            reject(new DirectError(response.error.code,
+              request.action === 'chat' ? response.error.remoteState : 'notStarted'));
+          } else throw new Error();
+        } catch { fail('INVALID_RESPONSE'); }
+      });
+    });
+    active.add(task);
+    return task.finally(() => active.delete(task));
+  }
+
+  async function probe(account, { signal } = {}) {
+    const id = accountId(account);
+    if (lifetime.signal.aborted || signal?.aborted) throw new DirectError('WORKER_TIMEOUT');
+    const cached = observations.get(id);
+    if (account.identity && cached?.identity === account.identity && cached.expiresAt > Date.now()) {
+      return structuredClone(cached);
+    }
+    observations.delete(id);
+    const report = snapshot(await run({ action: 'probe', accountId: id }, signal), account);
+    if (account.identity && !runningAccounts.has(id)) observations.set(id, report);
+    return structuredClone(report);
+  }
+
+  async function execute(account, name, input, { signal, taskId, beforeSend } = {}) {
+    const id = accountId(account);
+    const expectedIdentity = account.identity;
+    const op = input?.operation;
+    const model = input?.model ?? 'Auto';
+    if (!token(expectedIdentity) || account.enabled !== true || name !== chat
+        || !operations.includes(op) || !Array.isArray(account.verified?.[chat]) || !account.verified[chat].includes(op)
+        || (input.accountId !== undefined && input.accountId !== id)
+        || Object.hasOwn(input, 'confirmed') || input.title !== undefined || input.language !== undefined || typeof input.prompt !== 'string' || !input.prompt.trim()
+        || (typeof input.requestId !== 'string' || !input.requestId.trim()) || !modelName(model) || (typeof taskId !== 'string' || !taskId.trim())
+        || (op === 'continue' ? !chatId(input.externalConversationId) || !token(input.expectedTurnId)
+          : input.externalConversationId !== undefined || input.expectedTurnId !== undefined)) {
+      throw new DirectError('INVALID_REQUEST');
+    }
+    if (runningAccounts.has(id) || uncertainAccounts.has(id)) throw new DirectError('DUPLICATE_SUBMISSION', 'unknown');
+    runningAccounts.add(id);
+    try {
+      const report = await probe(account, { signal });
+      observations.delete(id);
+      if (report.identity !== expectedIdentity) throw new DirectError('IDENTITY_MISMATCH');
+      authorize(report, model, op);
+      const receipt = createReceipt(home, taskId);
+      const fields = { operation: op, prompt: input.prompt, requestId: input.requestId, model,
+        ...(op === 'continue' && { externalConversationId: input.externalConversationId, expectedTurnId: input.expectedTurnId }) };
+      const value = await run({ action: 'chat', accountId: id, expectedIdentity, taskId, input: fields }, signal, () => {
+        if (account.identity !== expectedIdentity) throw new DirectError('IDENTITY_MISMATCH');
+        authorize(report, model, op);
+        if (typeof beforeSend !== 'function') throw new DirectError('NOT_AUTHORIZED');
+        const allowed = beforeSend();
+        if (allowed?.then) Promise.resolve(allowed).catch(() => {});
+        if (allowed === false || allowed?.then) throw new DirectError('NOT_AUTHORIZED');
+        try { receipt.begin(input.externalConversationId, model); }
+        catch { throw new DirectError('DUPLICATE_SUBMISSION', 'unknown'); }
+      });
+      const result = answer(value, fields);
+      try { receipt.bind(result.externalConversationId); }
+      catch { throw new DirectError('DUPLICATE_SUBMISSION', 'unknown'); }
+      return result;
+    } catch (error) {
+      if (error?.remoteState === 'unknown') uncertainAccounts.add(id);
+      throw error;
+    } finally {
+      observations.delete(id);
+      runningAccounts.delete(id);
+    }
+  }
+
+  async function close() {
+    lifetime.abort();
+    observations.clear();
+    await Promise.allSettled([...active]);
+  }
+  return { probe, execute, close };
+}
