@@ -51,7 +51,10 @@ async function fixture(t, { fastPoll = false, fastPending = false } = {}) {
           state.tools = [tool('test.echo'), tool('gemini.chat')];
           state.pending = false;
         }
-        result = { tools: state.tools, ...(state.pending ? { _meta: { 'gam/probePending': true } } : {}) };
+        result = { tools: state.tools, _meta: {
+          ...(state.pending && { 'gam/probePending': true }),
+          ...(state.supportsReplay && { 'gam/replayOnly': true }),
+        } };
         break;
       case 'tools/call':
         state.calls.push(msg.params);
@@ -153,6 +156,26 @@ test('discovers dynamic tools, handles collisions and checks stale calls', async
   assert.equal((await rpc('tools/call', { name: 'gemini_search' })).error.code, -32602);
   assert.deepEqual((await rpc('tools/list')).result.tools, []);
   assert.equal(state.calls.length, 2);
+});
+
+test('hidden lookups need a disclosed alias, a valid key and replay-only support', async t => {
+  const { state, rpc, initialize } = await fixture(t);
+  state.supportsReplay = true;
+  await initialize();
+  await rpc('tools/list');
+  state.tools = [tool('gemini.chat')];
+  const call = (name, requestId) => rpc('tools/call', { name, arguments: { requestId } });
+  for (const key of [undefined, '', ' ', 7, 'x'.repeat(129)]) {
+    assert.equal((await call('test_echo', key)).error.code, -32602);
+  }
+  // A preflight saw chat but the client never received that listing.
+  state.tools = [];
+  assert.equal((await call('gemini_chat', 'valid')).error.code, -32602);
+  assert.equal(state.calls.length, 0);
+  assert.ok((await call('test_echo', 'valid')).result);
+  assert.deepEqual(state.calls, [{
+    name: 'test.echo', arguments: { requestId: 'valid' }, _meta: { 'gam/replayOnly': true },
+  }]);
 });
 
 test('idle connection sends change notification when live schema changes', async t => {

@@ -210,6 +210,67 @@ test('cache starts at observation, expires at reset or TTL and refreshes after s
   assert.equal(probes.length, 5);
 });
 
+test('provider timestamps cap quota validity at observation, provider expiry and window reset', async t => {
+  const { gateway, configure, probes, fake } = setup(t);
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now });
+  configure(account());
+  const timing = { checkedAt: now - 10_000, expiresAt: now + 2_000 };
+  fake.probe = row => evidence(row, timing);
+  const [status] = (await gateway.describe()).accounts;
+  assert.equal(Date.parse(status.checkedAt), timing.checkedAt);
+  assert.equal(Date.parse(status.expiresAt), timing.expiresAt);
+  t.mock.timers.tick(2000);
+  assert.deepEqual(await gateway.availableTools(), []);
+  assert.equal(probes.length, 2);
+  timing.expiresAt = now + 60_000;
+  await gateway.prepare(chat, initial);
+  assert.equal(Date.parse((await gateway.describe()).accounts[0].expiresAt), now + 5000);
+  timing.windows = evidence(account()).windows;
+  timing.windows[0].resetAt = new Date(now + 3000).toISOString();
+  await gateway.prepare(chat, initial);
+  assert.equal(Date.parse((await gateway.describe()).accounts[0].expiresAt), now + 3000);
+  for (const invalid of [
+    { checkedAt: now }, { expiresAt: now + 1000 },
+    { checkedAt: now + 3000, expiresAt: now + 4000 },
+    { checkedAt: now - 15000, expiresAt: now + 4000 },
+    { checkedAt: null, expiresAt: now + 4000 },
+  ]) {
+    fake.probe = row => evidence(row, invalid);
+    await assert.rejects(gateway.prepare(chat, initial), { statusCode: 503 });
+  }
+});
+
+test('beforeSend rechecks configuration, cancellation and switches while the submission is pending', async t => {
+  const { configure, execute, fake, gateway } = setup(t);
+  configure(account());
+  let sent = 0;
+  let change;
+  const controller = new AbortController();
+  let enabled = true;
+  const assertEnabled = () => {
+    if (!enabled) throw Object.assign(new Error('Disabled'), { remoteState: 'notStarted' });
+  };
+  fake.execute = (_row, _input, { beforeSend }) => {
+    change();
+    assert.equal(beforeSend(), undefined);
+    sent++;
+    return response(sent);
+  };
+  change = () => configure(account('a', { browser: 'another-browser' }));
+  await assert.rejects(execute(), { remoteState: 'notStarted' });
+  change = () => controller.abort();
+  await assert.rejects(execute(initial, 'a', { signal: controller.signal }), { remoteState: 'notStarted' });
+  change = () => { enabled = false; };
+  await assert.rejects(execute(initial, 'a', { assertEnabled }), { remoteState: 'notStarted' });
+  assert.equal(sent, 0);
+  assert.equal((await gateway.availableTools()).length, 1);
+  change = () => {};
+  enabled = true;
+  await execute(initial, 'a', { assertEnabled });
+  assert.equal(sent, 1);
+});
+
 test('billing uncertainty preserves verified balances only for the correct account', async t => {
   const { gateway, configure, fake } = setup(t);
   configure(account());

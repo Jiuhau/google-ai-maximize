@@ -171,8 +171,8 @@ function define(id, group, description, specs) {
 
 export const definitions = [
   define('chat', '对话调研', '新建对话或继续已有会话。', {
-    new: op({ prompt: text, ...opt({ title: text }), ...modelLanguage }),
-    continue: op({ conversationId: text, prompt: text, expectedTurnId: text, ...modelLanguage }),
+    new: op({ prompt: text, ...opt({ model: text }) }),
+    continue: op({ conversationId: text, prompt: text, expectedTurnId: text, ...opt({ model: text }) }),
   }),
   define('search', '对话调研', '联网查询并返回可追溯来源。', {
     search: op({ query: text, ...modelLanguage, ...opt({

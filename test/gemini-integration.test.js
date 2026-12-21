@@ -285,6 +285,21 @@ test('null billing evidence preserves verified windows but never publishes or ad
   assert.equal(f.store.list().length, 0);
 });
 
+test('chat never advertises or admits unsupported title and language options', async t => {
+  const f = await fixture(t);
+  const { inputSchema } = (await f.listTools()).find(tool => tool.name === chat);
+  for (const field of ['title', 'language']) {
+    assert.ok(!Object.hasOwn(inputSchema.properties, field));
+    assert.ok(!inputSchema.properties.operation.description.includes(field));
+    const input = newChat('unsupported-' + field, { [field]: 'en' });
+    await f.rejected(input, 400);
+    await f.mcpRejected(input);
+    await f.rejected({ ...input, operation: 'continue', conversationId: 'local', expectedTurnId: 'turn' }, 400);
+  }
+  assert.equal(f.store.list().length, 0);
+  assert.equal(f.executions.length, 0);
+});
+
 test('switch changes refresh Gemini eligibility across the service and stdio bridge', async t => {
   const f = await fixture(t);
   const client = new Client({ name: 'stdio-integration-test', version: '1.0.0' });
@@ -315,6 +330,18 @@ test('switch changes refresh Gemini eligibility across the service and stdio bri
   const task = await f.completed(JSON.parse(reply.content[0].text).id);
   const resource = await client.readResource({ uri: 'tasks:///' + task.id }, options);
   assert.deepEqual(JSON.parse(resource.contents[0].text), task);
+  await f.cli('pool', 'gemini', 'off');
+  assert.deepEqual(await names(), ['test_echo']);
+  const retry = input => client.callTool({ name: 'gemini_chat', arguments: input }, undefined, options);
+  const replay = await retry(newChat('fresh-stdio'));
+  assert.deepEqual(JSON.parse(replay.content[0].text), task);
+  assert.equal((await retry(newChat('fresh-stdio', { accountId: 'second' }))).isError, true);
+  await assert.rejects(retry(newChat('never-sent')), { code: -32602 });
+  // Even a race that restores the tool before the server reads the lookup must not admit it.
+  await f.cli('pool', 'gemini', 'on');
+  await assert.rejects(f.client.callTool({ name: chat, arguments: newChat('never-sent'),
+    _meta: { 'gam/replayOnly': true } }, undefined, options), { code: -32602 });
+  assert.equal(f.store.list().length, 1);
   assert.equal(f.executions.length, 1);
 });
 

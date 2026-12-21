@@ -35,7 +35,10 @@ export function createMcpHandler({ listTools, submit, getTask }) {
     server.setRequestHandler(ListToolsRequestSchema, async () => {
       const listed = await listTools();
       return {
-        ...(listed.probePending === true ? { _meta: { 'gam/probePending': true } } : {}),
+        _meta: {
+          'gam/replayOnly': true,
+          ...(listed.probePending === true ? { 'gam/probePending': true } : {}),
+        },
         tools: listed.map(({ name, description, inputSchema }) => ({
           name,
           description,
@@ -50,7 +53,9 @@ export function createMcpHandler({ listTools, submit, getTask }) {
       }
       try {
         // Admission must resolve retries before consulting the live catalog.
-        const task = await submit(params.name, params.arguments ?? {});
+        const task = await submit(params.name, params.arguments ?? {}, {
+          replayOnly: params._meta?.['gam/replayOnly'] === true,
+        });
         return { content: [{ type: 'text', text: JSON.stringify(task) }] };
       } catch (error) {
         if (error?.statusCode === 404) {

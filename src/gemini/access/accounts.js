@@ -63,6 +63,8 @@ export function accountReader(home, definitions) {
 
 const probeSchema = z.object({
   identity: label,
+  checkedAt: z.number().int().nonnegative().optional(),
+  expiresAt: z.number().int().nonnegative().optional(),
   windows: z.array(z.object({
     kind: z.enum(['5h', 'week']),
     remainingPercent: z.number().min(0).max(100),
@@ -82,14 +84,20 @@ export function unavailable(account, reason) {
 }
 
 export function assess(account, response) {
-  const observed = Date.now();
+  const now = Date.now();
   const result = probeSchema.safeParse(response);
   if (!result.success || result.data.identity !== account.identity) {
     return unavailable(account, 'Account or quota verification failed');
   }
-  const { windows } = result.data;
+  const { windows, checkedAt, expiresAt } = result.data;
+  // Untimed providers report a fresh observation. Never restart a provider's TTL on receipt.
+  if ((checkedAt === undefined) !== (expiresAt === undefined) || checkedAt > now) {
+    return unavailable(account, 'Invalid quota timestamps');
+  }
+  const observed = checkedAt ?? now;
   if (new Set(windows.map(w => w.kind)).size !== 2) return unavailable(account, 'Incomplete quota windows');
-  const expires = Math.min(observed + 15_000, ...windows.filter(w => w.resetAt).map(w => Date.parse(w.resetAt)));
+  const expires = Math.min(observed + 15_000, expiresAt ?? Infinity,
+    ...windows.filter(w => w.resetAt).map(w => Date.parse(w.resetAt)));
   if (!(expires > Date.now())) return unavailable(account, 'Expired quota evidence');
 
   const exhausted = windows.some(w => w.remainingPercent === 0);

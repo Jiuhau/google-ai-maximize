@@ -168,10 +168,16 @@ export function createAccess(home, provider, definitions) {
       assertEnabled?.();
       history.bind(account);
       history.begin(account, taskId);
+      // The provider may spend time preparing a request. Recheck synchronously
+      // immediately before sending, without treating our own pending row as a block.
+      function beforeSend() {
+        checkCurrent(account, combined);
+        assertEnabled?.();
+      }
       let response;
       try {
         response = await provider.execute(structuredClone(account), name, input,
-          { signal: combined, writeArtifact, taskId });
+          { signal: combined, writeArtifact, taskId, beforeSend });
       } catch (error) {
         if (error?.remoteState === 'notStarted') {
           history.clear(account);

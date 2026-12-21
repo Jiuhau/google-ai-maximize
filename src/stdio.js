@@ -99,6 +99,7 @@ async function fetchTools(connection, version, timeout = 10000) {
   const cursors = new Set();
   const signal = AbortSignal.timeout(Math.max(1, Math.floor(timeout)));
   let probePending = false;
+  let supportsReplay = true;
   let cursor;
   let size = 0;
   do {
@@ -109,6 +110,7 @@ async function fetchTools(connection, version, timeout = 10000) {
     if (reply.error) return { error: reply.error };
     if (!Array.isArray(reply.result?.tools)) throw Error();
     probePending ||= reply.result._meta?.['gam/probePending'] === true;
+    supportsReplay &&= reply.result._meta?.['gam/replayOnly'] === true;
     for (const tool of reply.result.tools) {
       if (typeof tool?.name !== 'string' || !tool.name || !tool.inputSchema) throw Error();
       const alias = exposedName(tool.name);
@@ -125,7 +127,7 @@ async function fetchTools(connection, version, timeout = 10000) {
       cursors.add(cursor);
     }
   } while (cursor !== undefined);
-  return { tools, names, probePending };
+  return { tools, names, probePending, supportsReplay };
 }
 
 async function* readLines(input) {
@@ -165,6 +167,8 @@ export async function runBridge({
   callTimeout = 45000,
 } = {}) {
   const file = resolve(home, 'connection.json');
+  // Only retain mappings actually shown to this client, never background discoveries.
+  const exposed = new Map();
   let version;
   let initialized = false;
   let fingerprint;
@@ -278,6 +282,9 @@ export async function runBridge({
               continue;
             }
             if (message.method === 'tools/list') {
+              for (const [alias, name] of listing.names) {
+                if (exposed.has(alias) && exposed.get(alias) !== name) throw Error();
+              }
               await send({
                 jsonrpc: '2.0', id: message.id,
                 result: {
@@ -285,15 +292,25 @@ export async function runBridge({
                   ...(listing.probePending ? { _meta: { 'gam/probePending': true } } : {}),
                 },
               });
+              for (const [alias, name] of listing.names) exposed.set(alias, name);
               listed = true;
               continue;
             }
-            const original = listing.names.get(message.params?.name);
-            if (!original) {
-              await fail(-32602, 'Tool unavailable');
-              continue;
+            const alias = message.params?.name;
+            const original = listing.names.get(alias);
+            const previous = exposed.get(alias);
+            if (original && (!previous || previous === original)) {
+              message.params = { ...message.params, name: original };
+            } else {
+              const key = message.params?.arguments?.requestId;
+              if (original || !previous || !listing.supportsReplay ||
+                  typeof key !== 'string' || !key.trim() || key.length > 128) {
+                await fail(-32602, 'Tool unavailable');
+                continue;
+              }
+              message.params = { ...message.params, name: previous,
+                _meta: { ...message.params._meta, 'gam/replayOnly': true } };
             }
-            message.params = { ...message.params, name: original };
           }
           const reply = await forward(connection, message, version,
             AbortSignal.timeout(message.method === 'tools/call' ? callTimeout : 10000));

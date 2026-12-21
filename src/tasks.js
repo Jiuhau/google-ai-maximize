@@ -220,7 +220,7 @@ export function createTasks(store, home, gemini) {
     return structuredClone(task);
   }
 
-  async function submit(name, input) {
+  async function submit(name, input, { replayOnly = false } = {}) {
     if (closed) throw requestError('Task scheduler is closed', 503);
     const tool = store.getTool(name);
     if (!tool) throw requestError('Tool unavailable', 404);
@@ -229,7 +229,10 @@ export function createTasks(store, home, gemini) {
     if (!result.success) throw requestError('Invalid tool input', 400);
     const parsed = JSON.parse(JSON.stringify(result.data));
     const { requestId } = parsed;
-    if (requestId === undefined) return admit(tool, parsed);
+    if (requestId === undefined) {
+      if (replayOnly) throw requestError('Tool unavailable', 404);
+      return admit(tool, parsed);
+    }
     const previous = store.findRequest(requestId);
     if (previous) return checkRetry(previous, name, parsed);
 
@@ -241,6 +244,9 @@ export function createTasks(store, home, gemini) {
       const original = await current.submission;
       return structuredClone(checkRetry(original, name, parsed));
     }
+    // The tool may have become available since the bridge's last discovery.
+    // A lookup must never fall through to a new admission.
+    if (replayOnly) throw requestError('Tool unavailable', 404);
     const submission = admit(tool, parsed);
     pending.set(requestId, { tool: name, input: parsed, submission });
     try {
