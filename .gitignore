@@ -15,3 +15,10 @@ artifacts/
 assets/
 coverage/
 *.tmp
+
+# Dedicated SDK local data
+private/
+*.dpapi
+.venv/
+__pycache__/
+*.pyc
