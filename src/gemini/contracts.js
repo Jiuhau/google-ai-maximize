@@ -1,0 +1,273 @@
+import { z } from 'zod';
+
+const text = z.string().min(1).refine(value => value.trim().length > 0, '不能为空白');
+const positive = z.number().int().positive();
+const requestId = z.string().min(1).max(128).refine(value => value.trim().length > 0);
+const date = z.iso.date();
+const instant = z.iso.datetime({ offset: true });
+const choice = (...values) => z.enum(values);
+const unique = (item, key = value => value) => z.array(item).refine(
+  values => new Set(values.map(key)).size === values.length, '数组元素不能重复',
+);
+const refs = unique(text);
+const sourceRefs = unique(z.strictObject({
+  connectorId: text,
+  sourceId: text,
+  scope: text.optional(),
+}), value => JSON.stringify([value.connectorId, value.sourceId, value.scope]));
+const domain = text.refine(value => /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(value), '请输入域名');
+const domains = unique(domain, value => value.toLowerCase());
+const ratio = text.refine(value => /^\d+:\d+$/.test(value) && value.split(':').every(part => Number(part) > 0), '请输入正数宽高比');
+const timeRange = z.strictObject({
+  startMs: z.number().int().nonnegative(),
+  endMs: positive,
+}).refine(value => value.startMs < value.endMs, '起点必须早于终点');
+const ageRange = text.refine(value => {
+  if (!/^\d+-\d+$/.test(value)) return false;
+  const [min, max] = value.split('-').map(Number);
+  return Number.isSafeInteger(min) && Number.isSafeInteger(max) && min > 0 && min <= max;
+}, '请输入有效年龄范围，如 8-10');
+
+const opt = fields => Object.fromEntries(Object.entries(fields).map(([key, schema]) => [key, schema.optional()]));
+const materials = opt({ inputRefs: refs, sourceRefs });
+const modelLanguage = opt({ model: text, language: text });
+const version = { expectedVersionId: text };
+const pagination = opt({ cursor: text, limit: positive });
+const issue = (ctx, field, message) => ctx.addIssue({ code: 'custom', path: [field], message });
+function requireMaterials(value, ctx) {
+  if (!value.inputRefs?.length && !value.sourceRefs?.length) {
+    issue(ctx, 'inputRefs', '至少提供一项素材或来源');
+  }
+}
+function ordered(value, ctx, from, to) {
+  if (value[from] !== undefined && value[to] !== undefined && value[from] > value[to]) {
+    issue(ctx, to, '结束时间不能早于开始时间');
+  }
+}
+function onlyFields(value, ctx, fields) {
+  for (const field of fields) {
+    if (value[field] !== undefined) issue(ctx, field, '当前模式不允许该字段');
+  }
+}
+const timing = z.strictObject({
+  timeZone: text.refine(value => {
+    try {
+      new Intl.DateTimeFormat('en', { timeZone: value });
+      return !/^[+-]/.test(value);
+    } catch {
+      return false;
+    }
+  }, '请输入 IANA 时区'),
+  mode: choice('once', 'daily', 'weekly', 'monthly'),
+  ...opt({
+    runAt: instant,
+    localTime: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
+    startDate: date,
+    endDate: date,
+    weekdays: unique(z.number().int().min(1).max(7)).refine(values => values.length > 0),
+    dayOfMonth: z.number().int().min(1).max(31),
+  }),
+}).superRefine((value, ctx) => {
+  if (value.mode === 'once') {
+    onlyFields(value, ctx, ['localTime', 'startDate', 'endDate', 'weekdays', 'dayOfMonth']);
+    if (!value.runAt) {
+      issue(ctx, 'runAt', '单次计划必须提供运行时间');
+      return;
+    }
+    try {
+      const offset = new Intl.DateTimeFormat('en', {
+        timeZone: value.timeZone, timeZoneName: 'longOffset',
+      }).formatToParts(new Date(value.runAt)).find(part => part.type === 'timeZoneName').value;
+      const actual = value.runAt.endsWith('Z') ? '+00:00' : value.runAt.slice(-6);
+      const expected = offset === 'GMT' ? '+00:00' : offset.slice(3);
+      if (actual !== expected) issue(ctx, 'runAt', '时间偏移必须与指定时区一致');
+    } catch {
+      issue(ctx, 'runAt', '无法核对时间与时区');
+    }
+    return;
+  }
+  onlyFields(value, ctx, ['runAt']);
+  for (const field of ['localTime', 'startDate']) {
+    if (!value[field]) issue(ctx, field, '周期计划必须提供该字段');
+  }
+  for (const [mode, field] of [['weekly', 'weekdays'], ['monthly', 'dayOfMonth']]) {
+    if (value.mode === mode) {
+      if (value[field] === undefined) issue(ctx, field, '当前模式必须提供该字段');
+    } else onlyFields(value, ctx, [field]);
+  }
+  ordered(value, ctx, 'startDate', 'endDate');
+});
+
+const changes = z.strictObject(opt({
+  title: text, prompt: text, timing, sourceRefs, allowedDomains: domains, constraints: text,
+})).refine(value => Object.values(value).some(item => item !== undefined), '至少提供一个修改字段');
+
+// Each operation has its own strict shape. The public schema remains a ZodObject
+// for MCP serialization, with operation-specific constraints checked at parsing.
+function op(fields, refine, query = false) {
+  const shape = { accountId: text.optional(), requestId: query ? requestId.optional() : requestId, ...fields };
+  return { shape, schema: z.strictObject(shape).superRefine(refine ?? (() => {})) };
+}
+const query = fields => op(fields, undefined, true);
+
+// JSON Schema cannot express superRefine callbacks. Describe the selected
+// operations' requirements so clients can construct a valid request.
+const operationNotes = {
+  'research.plan': 'review 默认；auto 须 authorizationId，禁止素材及来源；review 禁 authorizationId',
+  'analyze.analyze': 'inputRefs/sourceRefs 至少一项非空',
+  'podcast.generate': 'inputRefs/sourceRefs 至少一项非空',
+  'image.edit': '编辑已有成品须 expectedVersionId',
+  'image.blend': 'imageRefs 至少两项',
+  'video.edit': '编辑已有成品须 expectedVersionId',
+  'video.gif': 'generate 仅可用 imageRefs/videoRef/durationSeconds；edit 须 sourceRef，可用 timeRange/width/fps，已有成品须 expectedVersionId',
+  'schedule.create': 'kind=chat 禁 allowedDomains/constraints；tasks 可用；timing=once 须 runAt，周期须 localTime/startDate，weekly 须 weekdays，monthly 须 dayOfMonth，各模式专有字段互斥',
+  'schedule.update': 'changes 至少一项且须适用已有计划类型；timing 模式字段互斥',
+};
+
+function describeOperations(id, names, specs) {
+  const lines = names.map(name => {
+    const entries = Object.entries(specs[name].shape).filter(([key]) => key !== 'requestId');
+    const required = entries.filter(([, schema]) => !schema.isOptional()).map(([key]) => key);
+    const optional = entries.filter(([, schema]) => schema.isOptional()).map(([key]) => key);
+    const note = operationNotes[id + '.' + name];
+    return [
+      name + '：必填 ' + (required.join('/') || '无'),
+      '可选 ' + (optional.join('/') || '无'),
+      specs[name].shape.requestId.isOptional() ? 'requestId 可选' : 'requestId 必填',
+      note,
+    ].filter(Boolean).join('；');
+  });
+  return 'requestId 全局唯一，仅同请求重试复用。仅接受对应操作字段。\n' + lines.join('\n');
+}
+
+function define(id, group, description, specs) {
+  const operations = Object.keys(specs);
+  return {
+    name: 'gemini.' + id, group, description, operations,
+    schemaFor(selected) {
+      if (!Array.isArray(selected) || !selected.length || selected.some(name => !operations.includes(name))) {
+        throw new Error('必须指定至少一个已定义操作');
+      }
+      const names = operations.filter(name => selected.includes(name));
+      const shapes = names.map(name => specs[name].shape);
+      const fields = {};
+      for (const shape of shapes) {
+        for (const [field, schema] of Object.entries(shape)) {
+          const underlying = schema instanceof z.ZodOptional ? schema.unwrap() : schema;
+          fields[field] = shapes.every(candidate => candidate[field] && !candidate[field].isOptional())
+            ? underlying : underlying.optional();
+        }
+      }
+      return z.strictObject({ operation: z.enum(names).describe(describeOperations(id, names, specs)), ...fields }).superRefine((value, ctx) => {
+        const { operation, ...input } = value;
+        const result = specs[operation].schema.safeParse(input);
+        if (!result.success) {
+          for (const error of result.error.issues) ctx.addIssue(error);
+        }
+      });
+    },
+  };
+}
+
+export const definitions = [
+  define('chat', '对话调研', '新建对话或继续已有会话。', {
+    new: op({ prompt: text, ...opt({ title: text }), ...modelLanguage }),
+    continue: op({ conversationId: text, prompt: text, expectedTurnId: text, ...modelLanguage }),
+  }),
+  define('search', '对话调研', '联网查询并返回可追溯来源。', {
+    search: op({ query: text, ...modelLanguage, ...opt({
+      domains, dateFrom: date, dateTo: date, maxSources: positive, sourceRefs,
+    }) }, (value, ctx) => ordered(value, ctx, 'dateFrom', 'dateTo')),
+  }),
+  define('research', '对话调研', '制定、确认和执行深度调研计划，查询或导出报告。', {
+    plan: op({ topic: text, ...materials, ...modelLanguage, ...opt({
+      requirements: text, startMode: choice('review', 'auto'), authorizationId: text,
+    }) }, (value, ctx) => {
+      if (value.startMode === 'auto') {
+        if (!value.authorizationId) issue(ctx, 'authorizationId', '自动启动须提供事先授权');
+        onlyFields(value, ctx, ['inputRefs', 'sourceRefs']);
+      } else onlyFields(value, ctx, ['authorizationId']);
+    }),
+    revisePlan: op({ researchId: text, planId: text, ...version, instructions: text, ...opt({ sourceRefs }) }),
+    confirmPlan: op({ researchId: text, planId: text, ...version, confirmationId: text }),
+    status: query({ researchId: text }),
+    get: query({ researchId: text, ...opt({ versionId: text }) }),
+    cancel: op({ researchId: text }),
+    export: op({ researchId: text, versionId: text, format: choice('pdf', 'docx', 'markdown') }),
+  }),
+  define('analyze', '对话调研', '分析指定文件或来源，并继续材料分析会话。', {
+    analyze: op({ prompt: text, ...materials, ...modelLanguage, ...opt({ outputFormat: choice('text', 'json', 'table') }) }, requireMaterials),
+    followUp: op({ conversationId: text, expectedTurnId: text, prompt: text, ...materials,
+      ...opt({ outputFormat: choice('text', 'json', 'table'), language: text }) }),
+  }),
+  define('image', '创作', '生成、编辑或融合图片。', {
+    generate: op({ prompt: text, ...opt({ aspectRatio: ratio, size: text, count: positive, model: text }) }),
+    edit: op({ imageRef: text, prompt: text, ...opt({ maskRef: text, aspectRatio: ratio, size: text, count: positive, expectedVersionId: text }) }),
+    blend: op({ imageRefs: refs.refine(values => values.length >= 2, '至少两张图片'), prompt: text,
+      ...opt({ aspectRatio: ratio, size: text, count: positive, model: text }) }),
+  }),
+  define('video', '创作', '生成、编辑视频或原生 GIF。', {
+    generate: op({ prompt: text, ...opt({ imageRefs: refs, aspectRatio: ratio, durationSeconds: positive, resolution: text, withAudio: z.boolean(), model: text }) }),
+    edit: op({ videoRef: text, prompt: text, ...opt({ imageRefs: refs, timeRange, durationSeconds: positive, resolution: text, expectedVersionId: text }) }),
+    gif: op({ mode: choice('generate', 'edit'), prompt: text, ...opt({
+      imageRefs: refs, videoRef: text, durationSeconds: positive, sourceRef: text, timeRange, width: positive, fps: positive, expectedVersionId: text,
+    }) }, (value, ctx) => {
+      if (value.mode === 'generate') onlyFields(value, ctx, ['sourceRef', 'timeRange', 'width', 'fps', 'expectedVersionId']);
+      else {
+        if (!value.sourceRef) issue(ctx, 'sourceRef', '编辑 GIF 必须指定素材');
+        onlyFields(value, ctx, ['imageRefs', 'videoRef', 'durationSeconds']);
+      }
+    }),
+  }),
+  define('music', '创作', '生成歌曲或纯音乐。', {
+    song: op({ prompt: text, ...opt({ lyrics: text, language: text, genre: text, durationSeconds: positive, model: text }) }),
+    instrumental: op({ prompt: text, ...opt({ genre: text, durationSeconds: positive, model: text }) }),
+  }),
+  define('podcast', '创作', '根据指定资料生成音频概览。', {
+    generate: op({ ...materials, ...opt({ prompt: text, language: text, durationSeconds: positive, style: text, model: text }) }, requireMaterials),
+  }),
+  define('canvas', '创作', '创建、更新和查看 Canvas 及其版本。', {
+    create: op({ kind: choice('document', 'code', 'app'), prompt: text, ...materials, ...modelLanguage, ...opt({ title: text }) }),
+    update: op({ canvasId: text, ...version, instructions: text, ...materials }),
+    get: query({ canvasId: text, ...opt({ versionId: text }) }),
+    versions: query({ canvasId: text, ...pagination }),
+  }),
+  define('slides', '创作', '创建、修改和导出演示文稿。', {
+    create: op({ prompt: text, ...materials, ...modelLanguage, ...opt({ title: text, slideCount: positive, theme: text }) }),
+    update: op({ presentationId: text, ...version, instructions: text, ...opt({ slideIds: refs, inputRefs: refs }) }),
+    get: query({ presentationId: text, ...opt({ versionId: text }) }),
+    versions: query({ presentationId: text, ...pagination }),
+    export: op({ presentationId: text, versionId: text, format: choice('pptx', 'pdf') }),
+  }),
+  define('learning', '学习', '生成故事书、测验或学习卡片。', {
+    storybook: op({ prompt: text, ...materials, ...opt({ ageRange, pageCount: positive, language: text }) }),
+    quiz: op({ prompt: text, ...materials, ...opt({
+      questionCount: positive, questionTypes: unique(choice('singleChoice', 'multipleChoice', 'trueFalse', 'shortAnswer')),
+      difficulty: choice('easy', 'medium', 'hard'), language: text,
+    }) }),
+    flashcards: op({ prompt: text, ...materials, ...opt({ cardCount: positive, language: text }) }),
+  }),
+  define('agent', '任务', '启动多步任务、确认操作、补充输入或查询取消。', {
+    start: op({ goal: text, ...materials, ...opt({ allowedDomains: domains, constraints: text, model: text }) }),
+    confirmAction: op({ agentId: text, actionId: text, confirmationId: text, ...version }),
+    provideInput: op({ agentId: text, inputRequestId: text, value: z.json() }),
+    status: query({ agentId: text }),
+    get: query({ agentId: text }),
+    cancel: op({ agentId: text }),
+  }),
+  define('schedule', '任务', '创建、查看、修改和管理云端定时任务。', {
+    create: op({ accountId: text, kind: choice('chat', 'tasks'), prompt: text, timing,
+      ...opt({ title: text, sourceRefs, allowedDomains: domains, constraints: text }) }, (value, ctx) => {
+      if (value.kind === 'chat') onlyFields(value, ctx, ['allowedDomains', 'constraints']);
+    }),
+    list: query({ accountId: text, ...opt({ kind: choice('chat', 'tasks'), state: choice('active', 'paused', 'deleted') }), ...pagination }),
+    get: query({ scheduleId: text }),
+    history: op({ scheduleId: text, ...pagination, ...opt({ from: instant, to: instant }) }, (value, ctx) => {
+      if (value.from && value.to && Date.parse(value.from) > Date.parse(value.to)) issue(ctx, 'to', '结束时间不能早于开始时间');
+    }, true),
+    update: op({ scheduleId: text, ...version, changes }),
+    pause: op({ scheduleId: text, ...version }),
+    resume: op({ scheduleId: text, ...version }),
+    delete: op({ scheduleId: text, ...version }),
+  }),
+];
