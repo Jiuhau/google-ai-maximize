@@ -276,18 +276,48 @@ test('Gemini exposes only verified operations and rejects a stale MCP tool invoc
     operation: 'continue', conversationId: 'fixture', expectedTurnId: 'turn',
     prompt: 'Follow-up', requestId: 'schema-continue',
   }).success, false);
-  for (const state of Object.values(f.states)) state.windows[1].remainingPercent = 0;
+  const resetAt = new Date(Date.now() + 1000).toISOString();
+  for (const state of Object.values(f.states)) {
+    state.windows[1].remainingPercent = 0;
+    state.windows[1].resetAt = resetAt;
+  }
 
   // Invoke the tool previously discovered without refreshing the client's list.
   await f.mcpRejected(newChat('stale'));
   assert.equal(f.executions.length, 0);
   assert.equal(f.store.list().length, 0);
   assert.deepEqual((await f.listTools()).map(tool => tool.name), ['test.echo']);
-  for (const state of Object.values(f.states)) state.windows[1].remainingPercent = 80;
+  // The provider reports a restored quota after the previous evidence expires.
+  await delay(Math.max(0, Date.parse(resetAt) - Date.now()) + 20);
+  for (const state of Object.values(f.states)) {
+    state.windows[1].remainingPercent = 80;
+    delete state.windows[1].resetAt;
+  }
   await f.completed((await f.accepted(newChat('restored'))).id);
   assert.ok((await f.listTools()).some(tool => tool.name === chat));
 });
 
+test('Gemini rechecks the bound account before execution and never changes it after admission', async t => {
+  const f = await fixture(t);
+  const input = newChat('execution-gate');
+  // Direct submission resolves before the task scheduler's setImmediate.
+  const queued = await f.tasks.submit(chat, input);
+  assert.equal(queued.accountId, 'first');
+  assert.equal(queued.status, 'queued');
+  f.states.first.windows[0].remainingPercent = 0;
+  const deadline = Date.now() + 5000;
+  let task;
+  do {
+    task = f.tasks.getTask(queued.id);
+    if (!['queued', 'running'].includes(task.status)) break;
+    await delay(20);
+  } while (Date.now() < deadline);
+  assert.equal(task.status, 'failed', JSON.stringify(task));
+  assert.equal(task.accountId, 'first');
+  assert.equal(f.executions.length, 0);
+  assert.equal((await f.accepted(input)).id, queued.id);
+  assert.equal(f.store.list().length, 1);
+});
 test('Gemini continues the same remote conversation using its bound account and rejects account or turn conflicts', async t => {
   const f = await fixture(t);
   const first = await f.completed((await f.accepted(newChat('conversation', { accountId: 'second' }))).id);
