@@ -185,7 +185,7 @@ test('worker rechecks chat binding and reports a changed identity without remote
 test('missing interpreter and dedicated login have distinct safe diagnostics', async t => {
   const { direct, home } = await fixture(t, 'login');
   await assert.rejects(direct.probe(account), error =>
-    error.code === 'LOGIN_REQUIRED' && directDiagnostic(error) === 'Dedicated SDK session missing or invalid. Stop without existing app-specific authorization.');
+    error.code === 'LOGIN_REQUIRED' && directDiagnostic(error) === '专用会话缺失或已失效，请运行 direct-check.cmd --login 重新登录。');
   const original = process.env.GAM_DIRECT_PYTHON;
   process.env.GAM_DIRECT_PYTHON = join(home, 'missing-python.exe');
   const absent = createDirectProvider(home);

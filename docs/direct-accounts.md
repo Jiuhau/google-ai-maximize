@@ -2,14 +2,14 @@
 
 The local account pool supports the independent `gemini-webapi` transport. The account alias identifies the application's dedicated local login. Use letters, numbers, underscores or hyphens, up to 128 characters. Windows reserved device names are excluded.
 
-Run these commands from the project root, using the intended local GAM_HOME. Configure only an existing app-specific authorized session using the SDK setup instructions. The SDK has no first-time interactive authorization flow. Stop if no such session exists. Do not obtain credentials from other clients or disclose secrets to AI. Keep credentials out of command arguments, the account JSON and Git.
+Run these commands from the project root, using the intended local GAM_HOME. First, sign in through the dedicated browser using the SDK setup instructions. Keep credentials out of command arguments, the account JSON and Git.
 
     node src/accounts-cli.js direct-check alpha
     node src/accounts-cli.js direct-add alpha
     node src/accounts-cli.js check alpha
     node src/accounts-cli.js list
 
-The first command performs a read-only SDK probe even before the alias is registered. A successful probe must include authenticated, fresh identity evidence. Registration stores the opaque binding in the same pool as existing browser accounts, with the account disabled and no accepted operations. Missing quota or an unknown paid fallback switch does not prevent registration. `LOGIN_REQUIRED` means the dedicated SDK login is missing or invalid. Stop without existing app-specific authorization.
+The first command performs a read-only SDK probe even before the alias is registered. A successful probe must include authenticated, fresh identity evidence. Registration stores the opaque binding in the same pool as existing browser accounts, with the account disabled and no accepted operations. Missing quota or an unknown paid fallback switch does not prevent registration. `LOGIN_REQUIRED` means the dedicated SDK login is missing or invalid. Run `.\direct-check.cmd --login` in a local interactive terminal (for other aliases, use the account option documented in the SDK guide).
 
     node src/accounts-cli.js accept alpha gemini.chat new --record local-validation
     node src/accounts-cli.js accept alpha gemini.chat continue --record local-validation

@@ -1,10 +1,12 @@
 """One process, one SDK session. All 2.1.1-specific isolation lives here."""
 
 import asyncio
-from contextlib import asynccontextmanager, suppress
+import time
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from importlib import import_module
 from importlib.metadata import version
 from unittest.mock import patch
+from types import SimpleNamespace
 
 from vault import Failure, login_required
 
@@ -20,12 +22,14 @@ from loguru import logger
 logger.remove()
 auth = import_module("gemini_webapi.utils.get_access_token")
 sdk = import_module("gemini_webapi.client")
+rotation = import_module("gemini_webapi.utils.rotate_1psidts")
 
 
 class BoundSession(AsyncSession):
     sent = False
     before_post = None
     rejected = None
+    allow_rotation = False
 
     async def request(self, method, url, **kwargs):
         # Reject preflight/guest fallback before network I/O. No redirect may
@@ -41,6 +45,8 @@ class BoundSession(AsyncSession):
                 self.rejected = exc
                 raise
             self.sent = True
+        elif self.allow_rotation and (method, url) == ("POST", Endpoint.ROTATE_COOKIES):
+            pass
         elif (method, url) not in (("GET", Endpoint.INIT), ("POST", Endpoint.BATCH_EXEC)):
             raise AuthError()
         kwargs["allow_redirects"] = False
@@ -96,6 +102,7 @@ async def authenticated(state):
         patch.object(auth, "AsyncSession", BoundSession),
         patch.object(auth, "load_browser_cookies", lambda **kw: {}),
         patch.object(auth, "_get_cookies_cache_path", lambda *a, **kw: None),
+        patch.object(rotation, "_get_cookies_cache_path", lambda *a, **kw: None),
         patch.object(sdk, "save_cookies", lambda *a, **kw: None),
     ):
         client = DirectClient(secure_1psid=state["sid"], secure_1psidts=state["timestamp"])
@@ -110,6 +117,82 @@ async def authenticated(state):
         finally:
             with suppress(Exception):
                 await client.close()
+
+
+async def refresh_timestamp(state):
+    """One SDK rotation, with no shared browser lookup or plaintext cache."""
+    async with BoundSession(timeout=10) as session:
+        session.allow_rotation = True
+        session.cookies.set("__Secure-1PSID", state["sid"], domain=".google.com", secure=True)
+        if state["timestamp"]:
+            session.cookies.set("__Secure-1PSIDTS", state["timestamp"], domain=".google.com", secure=True)
+        with (
+            patch.object(rotation, "_get_cookies_cache_path", lambda *a, **kw: SimpleNamespace(is_file=lambda: False)),
+            patch.object(rotation, "save_cookies", lambda *a, **kw: None),
+        ):
+            try:
+                async with asyncio.timeout(12):
+                    timestamp = await rotation.rotate_1psidts(session)
+            except Exception:
+                return None
+            if session.cookies.get("__Secure-1PSID", domain=".google.com") != state["sid"]:
+                return None
+            if timestamp:
+                expiry = next((cookie.expires for cookie in session.cookies.jar
+                               if cookie.name == "__Secure-1PSIDTS" and cookie.domain == ".google.com"), None)
+                return timestamp, expiry
+
+
+@asynccontextmanager
+async def authenticated_account(vault, state):
+    """Renew only before yielding a client, never after a request was submitted."""
+    if state.get("loginRequired"):
+        raise login_required()
+    async with AsyncExitStack() as stack:
+        async def checked(candidate):
+            try:
+                return await stack.enter_async_context(authenticated(candidate))
+            except Failure as error:
+                if error.error["code"] != "LOGIN_REQUIRED":
+                    raise
+                return None
+
+        expires = state.get("timestampExpires")
+        expired = type(expires) in (int, float) and 0 < expires <= time.time()
+        client = None if expired else await checked(state)
+        candidate = state
+        if client is None:
+            if not state.get("dedicatedBrowser"):
+                raise login_required()
+            refreshed = await refresh_timestamp(state)
+            if refreshed:
+                candidate = vault.credentials(state["sid"], *refreshed)
+                client = await checked(candidate)
+
+        if client is None:
+            from dedicated_browser import collect
+            try:
+                candidate = vault.credentials(*await collect(vault))
+                client = await checked(candidate)
+                if client is None:
+                    raise login_required()
+            except Failure as error:
+                if error.error["code"] not in ("LOGIN_REQUIRED", "BINDING_CHANGED"):
+                    raise
+                state["loginRequired"] = True
+                vault.save(state)
+                raise login_required() from None
+        # Normal SDK responses can also supply a newly rotated timestamp.
+        timestamp = client.cookies.get("__Secure-1PSIDTS", domain=".google.com")
+        if state.get("dedicatedBrowser") and timestamp and timestamp != candidate["timestamp"]:
+            expiry = next((cookie.expires for cookie in client.cookies.jar
+                           if cookie.name == "__Secure-1PSIDTS" and cookie.domain == ".google.com"), None)
+            candidate = vault.credentials(candidate["sid"], timestamp, expiry)
+        if candidate != state:
+            vault.save(candidate)
+            state.clear()
+            state.update(candidate)
+        yield client
 
 
 async def send_once(client, chat, prompt, before_post):

@@ -159,8 +159,8 @@ async def run(request):
             previous = validate_chat(data, state)
             if data.get("accountId", request["accountId"]) != request["accountId"]:
                 raise Failure("BINDING_CHANGED", "Account alias mismatch.")
-        from sdk_bridge import authenticated
-        async with authenticated(state) as client:
+        from sdk_bridge import authenticated_account
+        async with authenticated_account(vault, state) as client:
             models = {m.model_name: m for m in client.list_models() if m.is_available and m.model_name}
             if request["action"] == "probe":
                 sample = await usage(client, state["sid"])

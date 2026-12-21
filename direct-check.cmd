@@ -30,8 +30,11 @@ if not exist "direct\.venv\Scripts\python.exe" (
   echo 缺少项目 Python SDK。[NOT_INSTALLED]
   exit /b 1
 )
-echo 本入口仅配置已有本应用专用授权，不提供首次交互授权。没有已有授权请停止。不要向 AI 提供秘密。
-"direct\.venv\Scripts\python.exe" -I direct\login.py --personal
+if /i "%~1"=="--configure-existing" (
+  "direct\.venv\Scripts\python.exe" -I direct\login.py --account personal --configure-existing
+) else (
+  "direct\.venv\Scripts\python.exe" -I direct\login.py --account personal
+)
 exit /b %errorlevel%
 
 :verify
@@ -49,5 +52,5 @@ node direct\verify.mjs personal
 exit /b %errorlevel%
 
 :usage
-echo direct-check.cmd [--check ^| --configure-existing ^| --verify]
+echo direct-check.cmd [--check ^| --login ^| --verify]
 exit /b 2

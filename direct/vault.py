@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import math
 import secrets
 import re
 import tempfile
@@ -17,7 +18,7 @@ class Failure(Exception):
 
 
 def login_required():
-    return Failure("LOGIN_REQUIRED", "Dedicated SDK session missing or invalid. Stop without existing app-specific authorization.")
+    return Failure("LOGIN_REQUIRED", "专用会话已失效，请运行 direct-check.cmd --login 重新登录。")
 
 
 def digest(value):
@@ -43,7 +44,9 @@ class Vault:
                 or re.fullmatch(r"con|prn|aux|nul|com[1-9]|lpt[1-9]", account, re.IGNORECASE)):
             raise Failure("INVALID_REQUEST", "Invalid local account alias.")
         root = data_root()
+        self.account = account
         self.path = root / (digest(account) + ".dpapi")
+        self.profile = root / "browser-profiles" / account
         self.entropy = ("gam-direct-v1:" + os.path.normcase(str(self.path))).encode()
 
     @contextmanager
@@ -92,17 +95,22 @@ class Vault:
             tmp.close()
             os.replace(tmp.name, self.path)
 
-    def credentials(self, sid, timestamp):
-        if not valid(sid) or any(
+    def credentials(self, sid, timestamp, timestamp_expires=None):
+        if not valid(sid) or not isinstance(timestamp, str) or any(
             not 33 <= ord(c) <= 126 or c in ';,"' for c in sid + timestamp
         ):
             raise login_required()
         if self.path.exists():
             state = self.load()
             if not secrets.compare_digest(state["sid"], sid):
-                raise Failure("BINDING_CHANGED", "Use a new alias for a different session.")
+                raise Failure("BINDING_CHANGED", "会话身份已改变，请用新账号别名重新登录。")
         else:
             state = dict(version=1, sid=sid, identity=secrets.token_hex(32),
                          chats={}, requests={}, pending=None)
         state["timestamp"] = timestamp
+        if (type(timestamp_expires) in (int, float) and math.isfinite(timestamp_expires)
+                and timestamp_expires > 0):
+            state["timestampExpires"] = timestamp_expires
+        else:
+            state.pop("timestampExpires", None)
         return state

@@ -29,7 +29,10 @@ try {
 } catch (error) {
   const descriptions = {
     NOT_INSTALLED: '缺少项目专用 Python SDK 或依赖，请先完成项目安装。',
-    LOGIN_REQUIRED: '缺少有效的本应用专用授权会话。SDK 无首次交互授权入口；没有已有专用授权，请停止。',
+    LOGIN_REQUIRED: '专用登录缺失或已失效。请在本机终端运行 direct-check.cmd --login 登录。',
+    BROWSER_UNAVAILABLE: '专用浏览器未能完成只读检查，请重新运行登录命令。',
+    INVALID_PROFILE: '专用浏览器目录无效，请检查账号配置。',
+    ACCOUNT_BUSY: '专用账号正在使用，请关闭该账号的专用浏览器窗口后重试。',
     QUOTA_UNKNOWN: '额度证据不可用或已过期。',
     WORKER_TIMEOUT: 'SDK 检查超时。',
     INVALID_RESPONSE: 'SDK 返回的检查结果无效。',

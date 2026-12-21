@@ -33,7 +33,10 @@ export const directIdentity = z.string().regex(/^[a-f0-9]{64}$/);
 
 export function directProbeReason(error) {
   switch (error?.code) {
-    case 'LOGIN_REQUIRED': return 'LOGIN_REQUIRED: Dedicated SDK session missing or invalid. No first-time interactive authorization; stop without existing app-specific authorization.';
+    case 'LOGIN_REQUIRED': return 'LOGIN_REQUIRED: 专用会话缺失或已失效，请运行 direct-check.cmd --login 重新登录。';
+    case 'ACCOUNT_BUSY': return 'ACCOUNT_BUSY: 请先关闭该账号的专用浏览器窗口。';
+    case 'BROWSER_UNAVAILABLE': return 'BROWSER_UNAVAILABLE: 专用浏览器无法完成只读检查。';
+    case 'INVALID_PROFILE': return 'INVALID_PROFILE: 专用浏览器目录无效。';
     case 'IDENTITY_MISMATCH': return 'SDK account identity mismatch';
     case 'NOT_INSTALLED':
     case 'ERR_MODULE_NOT_FOUND': return 'SDK worker or dependency unavailable';

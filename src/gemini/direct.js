@@ -12,7 +12,7 @@ const worker = join(root, 'direct', 'worker.py');
 const chat = 'gemini.chat';
 const operations = ['new', 'continue'];
 const limit = 8 * 1024 * 1024;
-const environmentKeys = /^(systemroot|windir|path|temp|tmp|userprofile|appdata|localappdata|programdata|comspec|pathext|https?_proxy|all_proxy|no_proxy|ssl_cert_file|ssl_cert_dir)$/i;
+const environmentKeys = /^(systemroot|windir|path|temp|tmp|userprofile|appdata|localappdata|programdata|programfiles|programfiles\(x86\)|comspec|pathext|https?_proxy|all_proxy|no_proxy|ssl_cert_file|ssl_cert_dir)$/i;
 const workerCodes = new Map([
   ['BINDING_CHANGED', 'IDENTITY_MISMATCH'], ['QUOTA_UNAVAILABLE', 'QUOTA_UNKNOWN'],
   ['PENDING', 'DUPLICATE_SUBMISSION'], ['DUPLICATE', 'DUPLICATE_SUBMISSION'],
@@ -20,7 +20,10 @@ const workerCodes = new Map([
   ['SDK_TIMEOUT', 'WORKER_TIMEOUT'], ['LOGIN_TIMEOUT', 'WORKER_TIMEOUT'],
 ]);
 const messages = {
-  LOGIN_REQUIRED: 'Dedicated SDK session missing or invalid. Stop without existing app-specific authorization.',
+  LOGIN_REQUIRED: '专用会话缺失或已失效，请运行 direct-check.cmd --login 重新登录。',
+  ACCOUNT_BUSY: '专用账号正在使用，请关闭专用浏览器窗口后重试。',
+  BROWSER_UNAVAILABLE: '专用浏览器无法完成只读检查。',
+  INVALID_PROFILE: '专用浏览器目录无效，请检查账号配置。',
   IDENTITY_MISMATCH: 'Direct Gemini account identity mismatch.',
   QUOTA_EXHAUSTED: 'Direct Gemini quota exhausted.',
   QUOTA_UNKNOWN: 'Direct Gemini quota unavailable.',
@@ -134,7 +137,7 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
   const observations = new Map();
 
   function run(request, callerSignal, beforeWrite) {
-    const budget = timeoutMs ?? (request.action === 'probe' ? 60000 : 360000);
+    const budget = timeoutMs ?? (request.action === 'probe' ? 180000 : 360000);
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(budget),
       ...(callerSignal ? [callerSignal] : [])]);
     let sent = false;

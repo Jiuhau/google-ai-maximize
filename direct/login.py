@@ -1,6 +1,7 @@
 """Interactive enrollment only. Never take credentials from arguments, pipes or env."""
 
 import asyncio
+import argparse
 import contextlib
 import os
 import getpass
@@ -21,36 +22,59 @@ async def verify(state):
 
 
 def login():
-    if sys.argv[1:] not in ([], ["--check"], ["--personal"]) or not (sys.stdin.isatty() and sys.stderr.isatty()):
-        raise Failure("TTY_REQUIRED", "Use a local interactive console.")
+    if not (sys.stdin.isatty() and sys.stderr.isatty()):
+        raise Failure("TTY_REQUIRED", "请在本机交互终端运行登录命令。")
+    parser = argparse.ArgumentParser(description="Gemini 专用浏览器登录")
+    parser.add_argument("--account", default="personal", help="本地账号别名")
+    parser.add_argument("--personal", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--check", action="store_true", help="只读检查专用会话")
+    parser.add_argument("--configure-existing", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.check and args.configure_existing:
+        raise Failure("INVALID_REQUEST", "请只选择一种操作。")
     warnings.simplefilter("error", getpass.GetPassWarning)
-    account = "personal" if sys.argv[1:] == ["--personal"] else getpass.getpass("本地账号别名（隐藏输入）：")
-    vault = Vault(account)
-    check = sys.argv[1:] == ["--check"]
-    if not check:
-        print("这里只能配置已有的本应用专用授权，无法首次登录 Google 获得授权。请勿使用其他客户端的凭据，也不要向 AI 提供任何秘密。", file=sys.stderr)
-        if input("已有本应用专用授权？输入 YES 继续配置，直接回车退出：") != "YES":
-            raise Failure("LOGIN_REQUIRED", "No existing app-specific authorization confirmed.")
-    with vault.locked(create=not check):
-        if check:
+    if not os.getenv("GAM_HOME"):
+        os.environ["GAM_HOME"] = str(Path(os.environ["LOCALAPPDATA"]) / "Google AI Maximize Direct")
+    vault = Vault(args.account)
+    if not args.check:
+        if input("即将为此账号配置专用登录，输入 YES 继续，直接回车退出：") != "YES":
+            raise Failure("LOGIN_REQUIRED", "未确认专用登录。")
+    with vault.locked(create=not args.check):
+        if args.check:
             state = vault.load()
-        else:
+        elif args.configure_existing:
             state = vault.credentials(
                 getpass.getpass("本应用专用会话凭据 __Secure-1PSID（隐藏输入）："),
                 getpass.getpass("本应用专用时间凭据 __Secure-1PSIDTS（隐藏输入，可留空）："),
             )
+        else:
+            from dedicated_browser import interactive_login, collect
+            interactive_login(vault)
+            state = vault.credentials(*asyncio.run(collect(vault), loop_factory=asyncio.SelectorEventLoop))
+            state["dedicatedBrowser"] = True
+        if not args.check:
+            state.pop("loginRequired", None)
+
+        async def check_session():
+            if args.check:
+                from sdk_bridge import authenticated_account
+                async with authenticated_account(vault, state):
+                    pass
+            else:
+                await verify(state)
+
         with (open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink),
               contextlib.redirect_stderr(sink)):
-            asyncio.run(verify(state), loop_factory=asyncio.SelectorEventLoop)
-        if not check:
+            asyncio.run(check_session(), loop_factory=asyncio.SelectorEventLoop)
+        if not args.check:
             vault.save(state)
-    print("Authenticated SDK session." if check else "Authenticated. Local binding saved.")
+    print("专用 SDK 会话已通过只读认证。" if args.check else "专用登录成功，本地绑定已加密保存。")
 
 
 if __name__ == "__main__":
     try:
         login()
     except Failure as exc:
-        sys.exit(exc.error["code"])
+        sys.exit(f'{exc.error["message"]} [{exc.error["code"]}]')
     except (Exception, KeyboardInterrupt):
-        sys.exit("Local SDK login unavailable.")
+        sys.exit("专用登录未完成。")

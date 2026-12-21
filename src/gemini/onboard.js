@@ -184,7 +184,7 @@ async function diagnoseOperations(account, sample, signal, probeModes) {
 }
 
 async function observeDirect(home, account, injected) {
-  const signal = AbortSignal.timeout(60000);
+  const signal = AbortSignal.timeout(180000);
   let provider;
   let sample;
   try {

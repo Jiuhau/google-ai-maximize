@@ -16,13 +16,11 @@ $py = Join-Path (Get-Location) 'direct\.venv\Scripts\python.exe'
 
 ## 账号本人操作
 
-SDK 没有独立的 Google 交互登录页。首次配置需要本人已有的本应用专用授权会话。没有这种会话时，退出并保持未配置状态；本入口不能提供首次交互授权。不要输入 Google 密码、其他客户端或浏览器的凭据，也不要把任何秘密发给 AI 或他人。
-
-1. 在本机交互式 PowerShell 中执行 `& $py -I direct/login.py`。先输入本地账号别名（与 Node 的 accountId 完全一致），仅已有专用授权时输入 YES 继续，否则直接退出。随后按隐藏提示输入专用 `__Secure-1PSID` 和可选的 `__Secure-1PSIDTS`。入口拒绝管道，不接收命令行或环境变量中的秘密。
-2. 入口只初始化 SDK 和查询账号状态、模型，不发送消息。验证成功才保存。执行 `& $py -I direct/login.py --check` 可只输入别名复核，不显示身份或密钥。刷新同一会话的时间凭据可重新执行第一步。不同会话使用新别名，须重新绑定，旧会话不能转移。
+1. 在本机交互式 PowerShell 中执行 `.\direct-check.cmd --login`。默认别名是 personal，其他别名用 `& $py -I direct/login.py --account <别名>`。输入 YES 后打开独立 Chrome 或 Edge，本人亲自登录 Gemini、关闭专用窗口，再按回车。交互阶段使用普通浏览器启动方式。
+2. 服务无界面重启专用目录并开启仅供本机使用的随机调试端口，读取 Gemini 所需会话，随即关闭浏览器。入口只初始化 SDK 和查询账号状态、模型，验证成功才保存。执行 `.\direct-check.cmd --check` 可复核认证、额度及收费状态。身份改变时使用新别名并重新绑定，保留旧会话记录。
 3. 通过服务的 `probe` 核对状态。其 `identity` 是本地随机绑定校验值，不能证明邮箱、Google 账号主体或订阅等级。服务单独管理 `transport=gemini-webapi`、启用状态和已验证操作。不要记录原始请求、返回值或进程环境。
 
-凭据、完整原生会话元数据和请求状态通过当前用户 DPAPI 加密保存在 `GAM_HOME\direct`。文件名由别名摘要生成，保护范围包含完整文件路径。更换 Windows 用户或移动数据目录会影响解密。进程使用账号级文件锁和原子替换，不持久化问答正文。SDK 的浏览器查找、共享明文缓存、匿名回退和后台刷新均关闭。
+凭据、完整原生会话元数据和请求状态通过当前用户 DPAPI 加密保存在 `GAM_HOME\direct`。专用浏览器目录为 `GAM_HOME\direct\browser-profiles\<别名>\data`，由登录入口创建、独占。快捷入口未设置 GAM_HOME 时使用 `%LOCALAPPDATA%\Google AI Maximize Direct`。文件名由别名摘要生成，保护范围包含完整文件路径。更换 Windows 用户或移动数据目录会影响解密。进程使用账号级文件锁和原子替换，不持久化问答正文。SDK 的其他浏览器查找、共享明文缓存、匿名回退和后台刷新均关闭。认证前发现会话失效，会先调用一次 SDK 时间凭据刷新，随后至多启动一次专用浏览器重新获取。仍无法认证时返回 LOGIN_REQUIRED，等待本人重新运行登录命令。
 
 ## 调用约定
 
@@ -42,3 +40,5 @@ SDK 公共入口使用 `GeminiClient.init/list_models/start_chat`、`ChatSession
 超时、异常中断或无法确认返回时，已有的未决标记阻止后续生成，仍允许只读探测。不要重发、换请求号重试或删除状态。需由本人核对远端结果后处理，本入口不自动消除未决状态。成功的请求号也不可复用。
 
 离线测试用合成数据替换 HTTP 传输，实际运行锁定的 SDK、Windows DPAPI 和跨进程续聊。额度模块未集成时仅测试使用接口夹具。离线测试不验证真实订阅、实时额度或实际生成。
+
+需要复现专用浏览器的 cookie 重启测试时，可在项目目录运行 `$env:GAM_TEST_BROWSER = '1'; & $py -m unittest discover -s direct -p 'test_*.py'`。此测试使用临时独立目录与回环 HTTP 假 cookie 页面。

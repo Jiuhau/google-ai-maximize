@@ -10,7 +10,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from curl_cffi.requests import AsyncSession
 from curl_cffi.requests.exceptions import ReadTimeout
@@ -172,6 +172,122 @@ class DirectTests(unittest.TestCase):
             self.assertEqual(sample["windows"], [])
             self.assertIsNone(sample["paidFallbackDisabled"])
             self.assertTrue(sample["authenticated"])
+
+    def test_dedicated_login_saves_verified_session_without_pasting(self):
+        with (patch.object(sys, "argv", ["login.py", "--account", "personal"]),
+              patch.object(sys.stdin, "isatty", return_value=True),
+              patch.object(sys.stderr, "isatty", return_value=True),
+              patch("builtins.input", return_value="YES"),
+              patch("dedicated_browser.interactive_login") as browser,
+              patch("dedicated_browser.collect", new=AsyncMock(return_value=("fixture-sid", "fixture-ts", None))) as collect,
+              patch.object(login.getpass, "getpass") as hidden):
+            login.login()
+        vault = Vault("personal")
+        saved = vault.load()
+        self.assertTrue(saved["dedicatedBrowser"])
+        self.assertEqual(saved["sid"], "fixture-sid")
+        self.assertEqual(saved["timestamp"], "fixture-ts")
+        self.assertNotIn(b"fixture-sid", vault.path.read_bytes())
+        self.assertFalse(self.wire.posts)
+        browser.assert_called_once()
+        collect.assert_awaited_once()
+        hidden.assert_not_called()
+
+    def test_hidden_manual_backup_remains_available(self):
+        with (patch.object(sys, "argv", ["login.py", "--configure-existing", "--account", "backup"]),
+              patch.object(sys.stdin, "isatty", return_value=True),
+              patch.object(sys.stderr, "isatty", return_value=True),
+              patch("builtins.input", return_value="YES"),
+              patch("dedicated_browser.interactive_login") as browser,
+              patch.object(login.getpass, "getpass", side_effect=["backup-sid", "backup-ts"])):
+            login.login()
+        self.assertEqual(Vault("backup").load()["sid"], "backup-sid")
+        self.assertFalse(self.wire.posts)
+        browser.assert_not_called()
+
+    def dedicated(self):
+        vault = Vault("alpha")
+        self.state["dedicatedBrowser"] = True
+        with vault.locked():
+            vault.save(self.state)
+        return vault
+
+    def test_sdk_rotation_precedes_browser_and_preserves_binding(self):
+        vault = self.dedicated()
+        self.wire.mode = "expired"
+
+        async def request(session, method, url, **kwargs):
+            if url == Endpoint.ROTATE_COOKIES:
+                self.assertEqual(method, "POST")
+                self.assertFalse(kwargs["allow_redirects"])
+                session.cookies.set("__Secure-1PSIDTS", "new-timestamp", domain=".google.com", secure=True)
+                self.wire.mode = "ok"
+                return Response("")
+            return await self.wire.request(method, url, **kwargs)
+
+        with (patch.object(AsyncSession, "request", request),
+              patch("dedicated_browser.collect", new=AsyncMock()) as collect):
+            result = self.call()["result"]
+        self.assertEqual(result["identity"], self.state["identity"])
+        self.assertEqual(vault.load()["timestamp"], "new-timestamp")
+        self.assertFalse(list(self.home.rglob(".cached*")))
+        collect.assert_not_awaited()
+        self.assertFalse(self.wire.posts)
+
+    def test_browser_renewal_once_then_readonly_authentication(self):
+        vault = self.dedicated()
+        self.wire.mode = "expired"
+
+        async def collect(_):
+            self.wire.mode = "ok"
+            return self.state["sid"], "browser-ts"
+
+        with (patch("sdk_bridge.refresh_timestamp", new=AsyncMock(return_value=None)) as rotate,
+              patch("dedicated_browser.collect", side_effect=collect) as browser):
+            result = self.call()["result"]
+        self.assertEqual(result["identity"], self.state["identity"])
+        self.assertEqual(vault.load()["timestamp"], "browser-ts")
+        rotate.assert_awaited_once()
+        browser.assert_awaited_once()
+        self.assertFalse(self.wire.posts)
+
+    def test_known_expired_timestamp_refreshes_even_if_sid_still_authenticates(self):
+        vault = self.dedicated()
+        self.state["timestampExpires"] = 1
+        with vault.locked():
+            vault.save(self.state)
+        with (patch("sdk_bridge.refresh_timestamp", new=AsyncMock(return_value=("fresh-ts", 4e9))) as rotate,
+              patch("dedicated_browser.collect", new=AsyncMock()) as browser):
+            self.assertTrue(self.call()["result"]["authenticated"])
+        rotate.assert_awaited_once()
+        browser.assert_not_awaited()
+        self.assertEqual(vault.load()["timestampExpires"], 4e9)
+        self.assertEqual(vault.load()["timestamp"], "fresh-ts")
+        self.assertFalse(self.wire.posts)
+
+    def test_invalid_browser_session_stops_until_interactive_login(self):
+        vault = self.dedicated()
+        self.wire.mode = "expired"
+        with (patch("sdk_bridge.refresh_timestamp", new=AsyncMock(return_value=None)) as rotate,
+              patch("dedicated_browser.collect", new=AsyncMock(return_value=(self.state["sid"], "stale"))) as browser):
+            for _ in range(2):
+                self.assertEqual(self.call()["error"]["code"], "LOGIN_REQUIRED")
+            rotate.assert_awaited_once()
+            browser.assert_awaited_once()
+        self.assertTrue(vault.load()["loginRequired"])
+        self.assertEqual(vault.load()["timestamp"], self.state["timestamp"])
+        self.assertFalse(self.wire.posts)
+
+    def test_browser_different_session_cannot_replace_existing_binding(self):
+        vault = self.dedicated()
+        self.wire.mode = "expired"
+        with (patch("sdk_bridge.refresh_timestamp", new=AsyncMock(return_value=None)),
+              patch("dedicated_browser.collect", new=AsyncMock(return_value=("other-sid", "other-ts")))):
+            self.assertEqual(self.call()["error"]["code"], "LOGIN_REQUIRED")
+        saved = vault.load()
+        for field in ("identity", "sid", "timestamp", "chats", "pending"):
+            self.assertEqual(saved[field], self.state[field])
+        self.assertFalse(self.wire.posts)
 
     def test_two_turns_and_isolation(self):
         first = self.call(self.new)["result"]
