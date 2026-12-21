@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BrowserError, chatId } from './session.js';
 
@@ -14,12 +14,44 @@ export function createReceipt(home, taskId) {
     writeFileSync(join(dir, key + suffix), JSON.stringify({ taskId, ...fields }), options);
   }
   function begin(externalConversationId) {
+    if (externalConversationId != null && !chatId(externalConversationId)) {
+      throw new BrowserError('Invalid remote conversation.', 400);
+    }
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     save('.json', { attemptedAt: new Date().toISOString(), externalConversationId: externalConversationId ?? null });
   }
+  function load(suffix) {
+    try {
+      const record = JSON.parse(readFileSync(join(dir, key + suffix), 'utf8'));
+      if (record.taskId !== taskId) throw new Error();
+      return record;
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw new BrowserError('Invalid local chat receipt.', 409);
+    }
+  }
+  function read() {
+    const attempt = load('.json');
+    const bound = load('.remote.json');
+    if (!attempt || !Number.isFinite(Date.parse(attempt.attemptedAt)) ||
+        (attempt.externalConversationId !== null && !chatId(attempt.externalConversationId)) ||
+        (bound && (!chatId(bound.externalConversationId) ||
+          (attempt.externalConversationId && attempt.externalConversationId !== bound.externalConversationId)))) {
+      throw new BrowserError('Missing or inconsistent local chat receipt.', 409);
+    }
+    return { ...attempt, externalConversationId: bound?.externalConversationId ?? attempt.externalConversationId };
+  }
   function bind(id) {
     if (!chatId(id)) throw new BrowserError('Invalid remote conversation.');
-    save('.remote.json', { externalConversationId: id });
+    const attempt = read();
+    if (attempt.externalConversationId && attempt.externalConversationId !== id) {
+      throw new BrowserError('Conflicting remote chat receipt.', 409);
+    }
+    try {
+      save('.remote.json', { externalConversationId: id });
+    } catch (error) {
+      if (error.code !== 'EEXIST' || read().externalConversationId !== id) throw error;
+    }
   }
-  return { begin, bind };
+  return { begin, bind, read };
 }
