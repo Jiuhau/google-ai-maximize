@@ -1,0 +1,166 @@
+import { readFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+const usage = [
+  'tools',
+  'pool <id> on|off',
+  'tool <id> on|off',
+  'run <tool> <JSON|->',
+  'get <id>',
+  'list',
+  'cancel <id>',
+  'status',
+  'help',
+].join('\n');
+
+function invalidCommand() {
+  return new Error(`Invalid command or arguments. Usage:\n${usage}`);
+}
+
+function encodeId(id) {
+  if (!id || id === '.' || id === '..') throw invalidCommand();
+  return encodeURIComponent(id);
+}
+
+async function parseInput(input) {
+  let source = input;
+  if (input === '-') {
+    const chunks = [];
+    for await (const chunk of process.stdin) {
+      chunks.push(Buffer.from(chunk));
+    }
+    source = Buffer.concat(chunks).toString('utf8');
+  }
+
+  try {
+    return JSON.parse(source);
+  } catch {
+    throw new Error('Invalid JSON input.');
+  }
+}
+
+async function readConnection() {
+  const home = process.env.GAM_HOME || path.join(
+    process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
+    'Google AI Maximize',
+  );
+  const connectionFile = path.resolve(home, 'connection.json');
+
+  let connection;
+  try {
+    connection = JSON.parse(await readFile(connectionFile, 'utf8'));
+  } catch {
+    throw new Error('Cannot read connection.json. Start Google AI Maximize first.');
+  }
+
+  const { url, token } = connection ?? {};
+  const port = typeof url === 'string' && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(url);
+  if (!port || port[0] !== url || Number(port[1]) > 65535 ||
+      typeof token !== 'string' || token.match(/^[A-Za-z0-9._~+/-]+=*$/)?.[0] !== token) {
+    throw new Error('Invalid connection.json.');
+  }
+  return { url, token, connectionFile };
+}
+
+function redact(value, token) {
+  if (typeof value === 'string') return value.replaceAll(token, '[redacted]');
+  if (Array.isArray(value)) return value.map(item => redact(item, token));
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [
+      redact(key, token), redact(item, token),
+    ]));
+  }
+  return value;
+}
+
+async function request(connection, method, endpoint, body) {
+  const { url, token } = connection;
+  let response;
+  try {
+    response = await fetch(url + endpoint, {
+      method,
+      redirect: 'error',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new Error('Cannot connect to Google AI Maximize.');
+  }
+
+  let result;
+  try {
+    result = await response.json();
+  } catch {
+    throw new Error(`Invalid JSON response (HTTP ${response.status}).`);
+  }
+
+  if (!response.ok || typeof result?.error === 'string') {
+    throw new Error(typeof result?.error === 'string'
+      ? redact(result.error, token)
+      : `Request failed (HTTP ${response.status}).`);
+  }
+  return result;
+}
+
+export async function runCli(argv) {
+  const [command, id, option] = argv;
+  if (!command || ['help', '--help', '-h'].includes(command)) {
+    if (argv.length > 1) throw invalidCommand();
+    const result = { usage };
+    console.log(JSON.stringify(result));
+    return result;
+  }
+
+  let method = 'GET';
+  let endpoint;
+  let body;
+  switch (command) {
+    case 'tools':
+    case 'status':
+    case 'list':
+      if (argv.length !== 1) throw invalidCommand();
+      endpoint = command === 'list' ? '/tasks' : '/' + command;
+      break;
+    case 'pool':
+    case 'tool':
+      if (argv.length !== 3 || !['on', 'off'].includes(option)) throw invalidCommand();
+      method = 'PUT';
+      endpoint = `/${command}s/${encodeId(id)}`;
+      body = { enabled: option === 'on' };
+      break;
+    case 'run':
+      if (argv.length !== 3 || !id) throw invalidCommand();
+      method = 'POST';
+      endpoint = '/tasks';
+      body = { tool: id, input: await parseInput(option) };
+      break;
+    case 'get':
+    case 'cancel':
+      if (argv.length !== 2) throw invalidCommand();
+      method = command === 'cancel' ? 'POST' : 'GET';
+      endpoint = `/tasks/${encodeId(id)}${command === 'cancel' ? '/cancel' : ''}`;
+      break;
+    default:
+      throw invalidCommand();
+  }
+
+  const connection = await readConnection();
+  let result = await request(connection, method, endpoint, body);
+  if (command === 'status') {
+    result = {
+      ...result,
+      mcpUrl: connection.url + '/mcp',
+      connectionFile: connection.connectionFile,
+    };
+  }
+
+  result = redact(result, connection.token);
+  console.log(JSON.stringify(result));
+  return result;
+}
+
