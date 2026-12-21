@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { BrowserStageError } from './session.js';
 
 // Runs inside an isolated tab. The raw account label never leaves the page.
@@ -20,7 +21,7 @@ async function inspect(path, expected, options, action) {
       ?.trim().toLowerCase();
   };
   if (!onTarget()) return { error: 'route' };
-  if (options.waitFor) {
+  if (options.waitFor && !options.retryReadiness) {
     for (let i = 0; i < 4 && (!account() || !all(options.waitFor).length); i++) {
       await new Promise(resolve => setTimeout(resolve, 250));
       if (!onTarget()) return { error: 'route' };
@@ -36,11 +37,22 @@ async function inspect(path, expected, options, action) {
 }
 
 export async function readPage(page, action, signal, { path = page.path, identity, beforeDispatch, ...options } = {}) {
+  if (options.phase === 'probe' && !beforeDispatch) options.retryReadiness = true;
   const args = [path, identity, options].map(x => JSON.stringify(x ?? null)).join(',');
-  const value = await page.evaluate('(' + inspect + ')(' + args + ',' + action + ')', signal, beforeDispatch, options.phase);
+  const expression = '(' + inspect + ')(' + args + ',' + action + ')';
+  const retryReadiness = !beforeDispatch && (options.retryReadiness || options.phase === 'probe');
+  const deadline = Date.now() + 10000;
+  let value;
+  do {
+    value = await page.evaluate(expression, signal, beforeDispatch, options.phase);
+    // These probe failures occur before opening the quota explanation or
+    // returning a mode. Each retry uses a fresh browser observation.
+    if (!retryReadiness || !['login', 'pending'].includes(value?.error) || Date.now() >= deadline) break;
+    await delay(500, null, { signal });
+  } while (true);
   const problems = {
     route: 'Unexpected Gemini page. Check the Google profile and sign-in.',
-    login: 'Sign in to Gemini Apps manually in the selected browser.',
+    login: 'Cannot verify a visible Gemini account control. Check sign-in in the selected browser.',
     identity: 'Gemini account identity mismatch.',
     pending: 'Gemini page is not ready.',
     stale: 'Conversation changed or missing. Check the latest turn.',
