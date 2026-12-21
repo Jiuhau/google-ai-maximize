@@ -5,6 +5,7 @@ import { request } from 'node:http';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const requestLimit = 1024 * 1024;
 const responseLimit = 4 * 1024 * 1024;
@@ -92,11 +93,12 @@ function exposedName(name) {
   return 'gam__' + createHash('sha256').update(name).digest('hex').slice(0, 59);
 }
 
-async function fetchTools(connection, version) {
+async function fetchTools(connection, version, timeout = 10000) {
   const tools = [];
   const names = new Map();
   const cursors = new Set();
-  const signal = AbortSignal.timeout(10000);
+  const signal = AbortSignal.timeout(Math.max(1, Math.floor(timeout)));
+  let probePending = false;
   let cursor;
   let size = 0;
   do {
@@ -106,6 +108,7 @@ async function fetchTools(connection, version) {
     }, version, signal);
     if (reply.error) return { error: reply.error };
     if (!Array.isArray(reply.result?.tools)) throw Error();
+    probePending ||= reply.result._meta?.['gam/probePending'] === true;
     for (const tool of reply.result.tools) {
       if (typeof tool?.name !== 'string' || !tool.name || !tool.inputSchema) throw Error();
       const alias = exposedName(tool.name);
@@ -122,7 +125,7 @@ async function fetchTools(connection, version) {
       cursors.add(cursor);
     }
   } while (cursor !== undefined);
-  return { tools, names };
+  return { tools, names, probePending };
 }
 
 async function* readLines(input) {
@@ -156,11 +159,18 @@ export async function runBridge({
   home = process.env.GAM_HOME || join(process.env.LOCALAPPDATA ||
     join(homedir(), 'AppData', 'Local'), 'Google AI Maximize'),
   pollDelay = () => 90000 + Math.random() * 60000,
+  pendingInterval = 1000,
+  pendingWindow = 15000,
+  discoveryWindow = 5000,
+  callTimeout = 45000,
 } = {}) {
   const file = resolve(home, 'connection.json');
   let version;
   let initialized = false;
   let fingerprint;
+  let listed = false;
+  let pendingUntil;
+  let pendingNextAt;
   let timer;
   let polling;
   let stopped = false;
@@ -169,14 +179,21 @@ export async function runBridge({
     if (!output.write(JSON.stringify(message) + '\n')) await once(output, 'drain');
   }
 
-  async function refresh(connection) {
-    const listing = await fetchTools(connection, version);
+  async function refresh(connection, timeout) {
+    const listing = await fetchTools(connection, version, timeout);
     if (listing.error) return listing;
+    if (listing.probePending) {
+      pendingUntil ??= performance.now() + pendingWindow;
+      pendingNextAt = performance.now() + pendingInterval;
+    } else {
+      pendingUntil = undefined;
+      pendingNextAt = undefined;
+    }
     const signature = JSON.stringify([...listing.tools].sort((a, b) =>
       a.name.localeCompare(b.name)));
     const changed = fingerprint !== undefined && fingerprint !== signature;
     fingerprint = signature;
-    if (changed && initialized) {
+    if (changed && initialized && listed) {
       await send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
     }
     return listing;
@@ -185,15 +202,41 @@ export async function runBridge({
   function schedule() {
     clearTimeout(timer);
     if (stopped || !initialized || fingerprint === undefined) return;
+    const now = performance.now();
+    const pending = pendingUntil !== undefined && pendingNextAt < pendingUntil && now < pendingUntil;
     timer = setTimeout(() => {
       polling = (async () => {
-        try { await refresh(await readConnection(file)); } catch { /* Retry on next activity. */ }
+        if (!pending) pendingUntil = undefined;
+        const timeout = pending ? pendingUntil - performance.now() : 10000;
+        if (timeout <= 0) return;
+        // Advance even on errors so a failed request never causes a tight retry loop.
+        if (pending) pendingNextAt = performance.now() + pendingInterval;
+        try { await refresh(await readConnection(file), Math.min(10000, timeout)); } catch { /* Retry on next scheduled activity. */ }
       })().finally(() => {
         polling = undefined;
         schedule();
       });
-    }, pollDelay());
+    }, pending ? Math.max(0, pendingNextAt - now) : pollDelay());
     timer.unref();
+  }
+
+  async function discover(connection, deadline, target) {
+    let listing = await refresh(connection, Math.max(1, deadline - performance.now()));
+    while (listing.probePending && !listing.names.has(target) &&
+      pendingNextAt < deadline && pendingNextAt < pendingUntil) {
+      await delay(Math.max(0, pendingNextAt - performance.now()));
+      const remaining = Math.min(deadline, pendingUntil) - performance.now();
+      if (remaining <= 0) break;
+      pendingNextAt = performance.now() + pendingInterval;
+      try {
+        const next = await refresh(connection, remaining);
+        if (next.error) break;
+        listing = next;
+      } catch {
+        break;
+      }
+    }
+    return listing;
   }
 
   try {
@@ -224,13 +267,25 @@ export async function runBridge({
         try {
           const connection = await readConnection(file);
           if (message.method === 'tools/list' || message.method === 'tools/call') {
-            const listing = await refresh(connection);
+            if (pendingUntil !== undefined && performance.now() >= pendingUntil) pendingUntil = undefined;
+            const firstList = message.method === 'tools/list' && !listed;
+            const isCall = message.method === 'tools/call';
+            const listing = firstList || isCall
+              ? await discover(connection, performance.now() + discoveryWindow, isCall ? message.params?.name : undefined)
+              : await refresh(connection);
             if (listing.error) {
               await send({ jsonrpc: '2.0', id: message.id, error: listing.error });
               continue;
             }
             if (message.method === 'tools/list') {
-              await send({ jsonrpc: '2.0', id: message.id, result: { tools: listing.tools } });
+              await send({
+                jsonrpc: '2.0', id: message.id,
+                result: {
+                  tools: listing.tools,
+                  ...(listing.probePending ? { _meta: { 'gam/probePending': true } } : {}),
+                },
+              });
+              listed = true;
               continue;
             }
             const original = listing.names.get(message.params?.name);
@@ -240,7 +295,8 @@ export async function runBridge({
             }
             message.params = { ...message.params, name: original };
           }
-          const reply = await forward(connection, message, version);
+          const reply = await forward(connection, message, version,
+            AbortSignal.timeout(message.method === 'tools/call' ? callTimeout : 10000));
           if (message.method === 'initialize' && reply?.result) {
             version = reply.result.protocolVersion;
             if (typeof version !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(version)) throw Error();

@@ -6,11 +6,12 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const token = 'a'.repeat(64);
 const tool = name => ({ name, description: name, inputSchema: { type: 'object' } });
 
-async function fixture(t, { fastPoll = false } = {}) {
+async function fixture(t, { fastPoll = false, fastPending = false } = {}) {
   // Test data and service are isolated from any installed GAM instance.
   const root = join(process.cwd(), 'test');
   const home = await mkdtemp(join(root, '.stdio-'));
@@ -44,9 +45,17 @@ async function fixture(t, { fastPoll = false } = {}) {
       case 'initialize':
         result = { protocolVersion: '2025-11-25', capabilities: { tools: {}, resources: {} }, serverInfo: { name: 'fake', version: '1' } };
         break;
-      case 'tools/list': result = { tools: state.tools }; break;
+      case 'tools/list':
+        state.probeStarted ??= Date.now();
+        if (state.probeDelay !== undefined && Date.now() - state.probeStarted >= state.probeDelay) {
+          state.tools = [tool('test.echo'), tool('gemini.chat')];
+          state.pending = false;
+        }
+        result = { tools: state.tools, ...(state.pending ? { _meta: { 'gam/probePending': true } } : {}) };
+        break;
       case 'tools/call':
         state.calls.push(msg.params);
+        if (state.callDelay) await delay(state.callDelay);
         result = { content: [{ type: 'text', text: 'ok' }] };
         break;
       case 'resources/list': result = { resources: [{ uri: 'tasks:///1', name: 'task' }] }; break;
@@ -67,7 +76,9 @@ async function fixture(t, { fastPoll = false } = {}) {
   await connect();
   const args = fastPoll
     ? ['--input-type=module', '-e', "import { runBridge } from './src/stdio.js'; await runBridge({ pollDelay: () => 30 });"]
-    : ['src/stdio.js'];
+    : fastPending
+      ? ['--input-type=module', '-e', "import { runBridge } from './src/stdio.js'; await runBridge({ pendingInterval: 30, pendingWindow: 300, discoveryWindow: 120, callTimeout: 150 });"]
+      : ['src/stdio.js'];
   const child = spawn(process.execPath, args, { env: { ...process.env, GAM_HOME: home }, stdio: ['pipe', 'pipe', 'pipe'] });
   const exited = once(child, 'exit');
   const lines = createInterface({ input: child.stdout });
@@ -81,7 +92,7 @@ async function fixture(t, { fastPoll = false } = {}) {
   let stderr = '';
   child.stderr.on('data', data => { stderr += data; });
   async function take(predicate) {
-    const deadline = Date.now() + 5000;
+    const deadline = Date.now() + 18000;
     while (Date.now() < deadline) {
       const index = replies.findIndex(predicate);
       if (index !== -1) return replies.splice(index, 1)[0];
@@ -182,4 +193,75 @@ test('resources, templates, errors, invalid connection and redirect', async t =>
   child.stdin.write('x'.repeat(1024 * 1024 + 1) + '\n');
   assert.equal((await take(reply => reply.id === null)).error.code, -32700);
   assert.ok((await rpc('ping')).result);
+});
+
+test('slow probe returns partial first list and discovers Gemini on same connection', async t => {
+  const { state, rpc, initialize, take } = await fixture(t);
+  state.pending = true;
+  state.probeDelay = 6200;
+  await initialize();
+  const start = Date.now();
+  const first = await rpc('tools/list');
+  assert.deepEqual(first.result.tools.map(t => t.name), ['test_echo']);
+  assert.equal(first.result._meta['gam/probePending'], true);
+  assert.ok(Date.now() - start < 5600, 'initial discovery must be bounded');
+  await take(reply => reply.method === 'notifications/tools/list_changed');
+  const discovered = await rpc('tools/list');
+  assert.deepEqual(discovered.result.tools.map(t => t.name), ['test_echo', 'gemini_chat']);
+  const count = state.requests.filter(r => r.method === 'tools/list').length;
+  await delay(1200);
+  assert.equal(state.requests.filter(r => r.method === 'tools/list').length, count);
+});
+
+test('probe finishes inside initial discovery and persistent pending refresh is bounded', async t => {
+  const { state, rpc, initialize, take } = await fixture(t, { fastPending: true });
+  state.pending = true;
+  state.probeDelay = 60;
+  await initialize();
+  const result = await rpc('tools/list');
+  assert.deepEqual(result.result.tools.map(t => t.name), ['test_echo', 'gemini_chat']);
+  assert.equal(result.result._meta, undefined);
+  state.probeDelay = undefined;
+  state.pending = true;
+  state.tools = [tool('test.echo')];
+  await rpc('tools/list');
+  await take(reply => reply.method === 'notifications/tools/list_changed');
+  await delay(450);
+  const count = state.requests.filter(r => r.method === 'tools/list').length;
+  assert.ok(count > 4);
+  await delay(200);
+  assert.equal(state.requests.filter(r => r.method === 'tools/list').length, count);
+});
+
+test('actual tool call permits slow response and is sent exactly once', async t => {
+  const { state, rpc, initialize } = await fixture(t);
+  state.callDelay = 10500;
+  await initialize();
+  const reply = await rpc('tools/call', { name: 'test_echo', arguments: { text: 'hello' } });
+  assert.ok(reply.result);
+  assert.equal(state.calls.length, 1);
+});
+
+test('timed out real tool call is never retried', async t => {
+  const { state, rpc, initialize } = await fixture(t, { fastPending: true });
+  state.callDelay = 250;
+  await initialize();
+  const reply = await rpc('tools/call', { name: 'test_echo', arguments: { text: 'hello' } });
+  assert.equal(reply.error.code, -32000);
+  await delay(200);
+  assert.equal(state.calls.length, 1);
+});
+
+test('pending preflight waits for requested capability but never calls a missing tool', async t => {
+  const { state, rpc, initialize } = await fixture(t, { fastPending: true });
+  state.pending = true;
+  state.probeDelay = 60;
+  await initialize();
+  assert.ok((await rpc('tools/call', { name: 'gemini_chat', arguments: { operation: 'new' } })).result);
+  assert.equal(state.calls.length, 1);
+  state.probeDelay = undefined;
+  state.pending = true;
+  state.tools = [tool('test.echo')];
+  assert.equal((await rpc('tools/call', { name: 'gemini_chat' })).error.code, -32602);
+  assert.equal(state.calls.length, 1);
 });
