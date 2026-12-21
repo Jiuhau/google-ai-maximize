@@ -16,7 +16,10 @@ async function usagePanel({ all, only, onTarget }) {
 
   const toggles = all('[role=switch],[role=checkbox],input[type=checkbox]', panel);
   const states = pattern => toggles.filter(x => pattern.test((x.ariaLabel || x.labels?.[0]?.innerText || '').trim()))
-    .map(x => x.ariaChecked ?? (x.type === 'checkbox' && !x.indeterminate ? String(x.checked) : null));
+    .map(x => {
+      if (x.matches(':disabled') || x.closest('[aria-disabled=true],[inert]')) return null;
+      return x.ariaChecked ?? (x.type === 'checkbox' && !x.indeterminate ? String(x.checked) : null);
+    });
   const text = panel.innerText;
   const extra = states(/^(额外用量|Extra usage)$/i);
   const recharge = states(/^(自动充值|Auto[- ]recharge)$/i);

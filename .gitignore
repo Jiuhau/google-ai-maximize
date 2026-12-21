@@ -2,9 +2,15 @@ node_modules/
 .worktrees/
 .env*
 *.log
+
+# Local service data, including nested or accidentally in-repository GAM_HOME.
+Google AI Maximize/
+accounts*.json*
+connection*.json*
+gemini-receipts/
+*.remote.json
 *.sqlite*
 *.db*
-connection.json
 artifacts/
 coverage/
 *.tmp

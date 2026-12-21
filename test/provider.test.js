@@ -1,12 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
-import { billing, parseWindows } from '../src/gemini/browser/usage.js';
+import { billing, parseWindows, readUsage } from '../src/gemini/browser/usage.js';
 import { route } from '../src/gemini/browser/session.js';
 import { browserProvider, eligibility } from '../src/gemini/provider.js';
+import { createGemini } from '../src/gemini/index.js';
+import { createStore } from '../src/store.js';
+import { createTasks } from '../src/tasks.js';
 
 const identity = createHash('sha256').update('test@example.invalid').digest('hex');
 const account = { id: 'a', identity, enabled: true, browser: 'test', verified: { 'gemini.chat': ['new', 'continue'] } };
@@ -50,6 +57,46 @@ test('unknown, absent or contradictory billing signals never grant access', () =
   assert.throws(() => eligibility({ ...sample(), checkedAt: Date.now() - 16000 }));
 });
 
+test('an inactive usage switch cannot authorize chat, even when it appears unchecked', async () => {
+  const visible = props => ({ checkVisibility: () => true, getClientRects: () => [{}], ...props });
+  const rows = ['当前用量\n已使用 25%', '每周限额\n已使用 1%'].map(innerText => visible({ innerText }));
+  const panel = visible({
+    innerText: '额外用量',
+    querySelectorAll(selector) {
+      if (selector === 'li') return rows;
+      if (selector === 'li button') return [visible({
+        ariaLabel: '有关用量限额的信息', closest: () => rows[0], click() {},
+      })];
+      if (selector.startsWith('[role=switch]')) return [visible({
+        ariaLabel: '额外用量', ariaChecked: 'false', matches: s => s === ':disabled', closest: () => null,
+      })];
+      return [];
+    },
+  });
+  let opened = false;
+  const document = {
+    querySelectorAll(selector) {
+      if (selector.startsWith('a[href')) return [visible({ ariaLabel: 'Google Account (test@example.invalid)' })];
+      if (selector.startsWith('declared-route-island-page')) return [panel];
+      if (opened && selector.startsWith('[role=dialog]')) return [visible({ innerText: '当前用量 5 小时内的用量' })];
+      return [];
+    },
+  };
+  const location = { origin: 'https://gemini.google.com', pathname: '/usage' };
+  const page = {
+    path: location.pathname,
+    async evaluate(expression) {
+      const result = await runInNewContext(expression, { document, location, crypto, TextEncoder });
+      opened = true;
+      return result;
+    },
+  };
+  const result = await readUsage(page, undefined, identity);
+  assert.deepEqual(result.windows, windows);
+  assert.equal(result.billingState, 'unknown');
+  assert.equal(eligibility(result).report.paidFallbackDisabled, null);
+});
+
 test('only Gemini paths and digit-only profiles', () => {
   assert.equal(route({ ...account, profile: '0' }, 'app', 'abc'), '/u/0/app/abc');
   for (const profile of [0, '', '1/../a', '-1']) assert.throws(() => route({ ...account, profile }, 'usage'));
@@ -60,7 +107,7 @@ test('only Gemini paths and digit-only profiles', () => {
 // Run the actual serialized page checks against a minimal in-memory page.
 // The fixture has no BrowserSkill transport and cannot open a real browser.
 function fixture(t, state = {}) {
-  const home = mkdtempSync(join(process.cwd(), 'provider-'));
+  const home = mkdtempSync(join(tmpdir(), 'gam-provider-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const events = [];
   const turns = [];
@@ -103,18 +150,20 @@ function fixture(t, state = {}) {
       path,
       async evaluate(expression, signal, beforeDispatch) {
         signal.throwIfAborted();
+        if (beforeDispatch) state.beforeDispatch?.();
         beforeDispatch?.();
         if (state.disconnect && expression.includes('"phase":"reply"')) throw new Error('sensitive detail');
         return runInNewContext(expression, { document, location, crypto, TextEncoder, Node: { DOCUMENT_POSITION_FOLLOWING: 4 } });
       },
     };
   }
-  const provider = browserProvider(async () => {
+  const makeProvider = () => browserProvider(async () => {
     events.push('open');
     return { page, async close() { events.push('close'); if (state.closeError) throw Error('private'); } };
   }, async () => ({ ...sample(), app: page('/app'), ...state.sample }), home);
+  const provider = makeProvider();
   t.after(() => provider.close());
-  return { provider, events, home,
+  return { provider, events, home, makeProvider,
     run: (data = input, extra = {}) => provider.execute(account, 'gemini.chat', data, { taskId: data.requestId, ...extra }),
   };
 }
@@ -176,4 +225,94 @@ test('persist observed remote ID before reply polling, redact errors, do not res
   assert.deepEqual(JSON.parse(readFileSync(join(dir, path))), { taskId: 'first', externalConversationId: 'remote' });
   await assert.rejects(f.run(), { remoteState: 'notStarted' });
   assert.equal(f.events.filter(e => e === 'click').length, 1);
+});
+
+test('gateway retains the original browser observation and revokes access before dispatch', async t => {
+  const checkedAt = Date.now() - 4000;
+  const state = { sample: { billingState: 'unknown', checkedAt } };
+  const f = fixture(t, state);
+  const configure = enabled => writeFileSync(join(f.home, 'accounts.json'),
+    JSON.stringify({ accounts: [{ ...account, enabled }] }));
+  configure(true);
+  const gateway = createGemini(f.home, f.provider);
+  try {
+    const { accounts: [status] } = await gateway.describe();
+    assert.equal(Date.parse(status.checkedAt), checkedAt);
+    assert.equal(Date.parse(status.expiresAt), checkedAt + 15000);
+    assert.deepEqual(status.windows, windows);
+    assert.deepEqual(await gateway.availableTools(), []);
+    state.sample = {};
+    const { accountId } = await gateway.prepare('gemini.chat', input);
+    const [tool] = await gateway.availableTools();
+    state.beforeDispatch = () => configure(false);
+    await assert.rejects(tool.execute(input, { taskId: 'revoked', accountId }), { remoteState: 'notStarted' });
+    assert.equal(existsSync(join(f.home, 'gemini-receipts')), false);
+    assert.ok(!f.events.includes('click'));
+    configure(true);
+    assert.deepEqual(await gateway.prepare('gemini.chat', input), { accountId });
+  } finally {
+    await gateway.close();
+  }
+});
+
+test('a lost browser reply blocks the account across restart until offline release, without resending', async t => {
+  const f = fixture(t, { disconnect: true });
+  writeFileSync(join(f.home, 'accounts.json'), JSON.stringify({ accounts: [account] }));
+  new DatabaseSync(join(f.home, 'instance-lock.sqlite')).close();
+  const maintain = (...args) => JSON.parse(execFileSync(process.execPath,
+    ['src/gemini/access/pending.js', ...args], {
+      env: { ...process.env, GAM_HOME: f.home }, windowsHide: true, timeout: 5000, stdio: 'pipe',
+    }));
+  const open = provider => {
+    const gateway = createGemini(f.home, provider);
+    const store = createStore(join(f.home, 'tasks.sqlite'), gateway.tools);
+    const tasks = createTasks(store, f.home, gateway);
+    return { gateway, tasks, async close() {
+      tasks.close();
+      await gateway.close();
+      store.close();
+    } };
+  };
+  const first = open(f.provider);
+  let task;
+  try {
+    task = await first.tasks.submit('gemini.chat', input);
+    const deadline = Date.now() + 5000;
+    while (['queued', 'running'].includes(task.status) && Date.now() < deadline) {
+      await delay(25);
+      task = first.tasks.getTask(task.id);
+    }
+    assert.equal(task.status, 'failed');
+    assert.equal(task.remoteState, 'unknown');
+    assert.equal(task.retryable, false);
+  } finally {
+    await first.close();
+  }
+  const key = createHash('sha256').update(task.id).digest('hex');
+  const receipt = suffix => readFileSync(join(f.home, 'gemini-receipts', key + suffix), 'utf8');
+  const attempt = JSON.parse(receipt('.json'));
+  assert.ok(Number.isFinite(Date.parse(attempt.attemptedAt)));
+  assert.deepEqual(attempt, { taskId: task.id, attemptedAt: attempt.attemptedAt, externalConversationId: null });
+  const remote = receipt('.remote.json');
+  assert.deepEqual(JSON.parse(remote), { taskId: task.id, externalConversationId: 'remote' });
+  assert.deepEqual(maintain('list'), [{ accountId: account.id, taskId: task.id }]);
+  const restarted = open(f.makeProvider());
+  try {
+    assert.deepEqual(await restarted.gateway.availableTools(), []);
+    await assert.rejects(restarted.tasks.submit('gemini.chat', { ...input, requestId: 'another' }));
+    assert.deepEqual(await restarted.tasks.submit('gemini.chat', input), task);
+  } finally {
+    await restarted.close();
+  }
+  assert.equal(maintain('release', account.id, task.id, '--confirm-reconciled').released, true);
+  assert.deepEqual(maintain('list'), []);
+  assert.equal(receipt('.remote.json'), remote);
+  const released = open(f.makeProvider());
+  try {
+    assert.equal((await released.gateway.availableTools()).length, 1);
+    assert.deepEqual(await released.tasks.submit('gemini.chat', input), task);
+    assert.equal(f.events.filter(e => e === 'click').length, 1);
+  } finally {
+    await released.close();
+  }
 });
