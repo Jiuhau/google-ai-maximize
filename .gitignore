@@ -12,5 +12,6 @@ gemini-receipts/
 *.sqlite*
 *.db*
 artifacts/
+assets/
 coverage/
 *.tmp
