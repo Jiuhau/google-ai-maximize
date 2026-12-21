@@ -26,9 +26,9 @@
 
 供主窗的可信本地 CLI 管理入口集成，不新增模型可调用工具或 schema 字段。创建本地映射前要求操作员显式选择账号，服务端以该账号的已鉴权隔离会话执行读取。传入候选模块导出的函数、原有 ctx 和实际页面中的不透明 ID。
 
-- inspectTaskBinding(ctx, nativeThreadId) 使用 agent.status 的检查。操作员从原生 Task 线程地址取得 ID，ctx.input.accountId 必须明确等于所选账号，实际侧栏有唯一链接并有文档所述可见状态图标才返回绑定候选。主窗在核实真实页面后持久化 accountId、externalId、objectKind 并分配本地 agentId。随后 agent.status 由网关注入可信 externalId。持续 Agent 会话中的各运行实例暂不能绑定。
+- 已有 Task 线程使用本地 CLI 绑定。先正常停止同一数据目录的服务，账号必须已启用且 agent.status 已验收。操作员从选中的原生任务线程地址取得不透明 ID，仅将 ID 本身通过 stdin 传给 CLI（PowerShell 示例 `Read-Host 'Task thread ID' | node src/agent-bind-cli.js <账号别名>`）。CLI 只读取所选账号的 app 侧栏，核对账号身份、唯一链接和可见任务状态，取得排他锁后存储本地映射。成功只返回本地 agentId 和状态。重复绑定同一对象复用本地 ID。调用 agent.status 时传入这个本地 ID，网关注入实际远端绑定。持续 Agent 会话中的各运行实例暂不能绑定。
 - inspectScheduleBinding(ctx, externalId) 使用 schedule.list 的检查。操作员从该账号列表选中真实详情链接的 externalId；每次绑定重新读取原生列表，保存 accountId、externalId、detailPath、objectKind。主窗核实详情路径与远端对象 ID 对应后再分配本地 scheduleId。计划绑定目前只用来识别记录，缺少可靠版本与计划详情时禁止后续写入。
-- 两个辅助函数不直接存储任何映射。现有通用网关没有 agent/schedule 导入入口，由主窗集成任务提供可信入口及持久化；模型输入不得直接声明绑定或确认。
+- 两个辅助函数本身不存储映射。已有 Task 绑定走本地 CLI，计划列表由现有网关保存；模型输入不得直接声明绑定或确认。
 
 ## 时区、授权与止损
 
