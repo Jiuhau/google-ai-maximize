@@ -13,12 +13,15 @@ export function createReceipt(home, taskId) {
   function save(suffix, fields) {
     writeFileSync(join(dir, key + suffix), JSON.stringify({ taskId, ...fields }), options);
   }
-  function begin(externalConversationId) {
+  function begin(externalConversationId, model) {
     if (externalConversationId != null && !chatId(externalConversationId)) {
       throw new BrowserError('Invalid remote conversation.', 400);
     }
+    if (model !== undefined && (typeof model !== 'string' || !model.trim())) {
+      throw new BrowserError('Invalid receipt model.', 400);
+    }
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    save('.json', { attemptedAt: new Date().toISOString(), externalConversationId: externalConversationId ?? null });
+    save('.json', { attemptedAt: new Date().toISOString(), externalConversationId: externalConversationId ?? null, model });
   }
   function load(suffix) {
     try {
@@ -35,6 +38,7 @@ export function createReceipt(home, taskId) {
     const bound = load('.remote.json');
     if (!attempt || !Number.isFinite(Date.parse(attempt.attemptedAt)) ||
         (attempt.externalConversationId !== null && !chatId(attempt.externalConversationId)) ||
+        (attempt.model !== undefined && (typeof attempt.model !== 'string' || !attempt.model.trim())) ||
         (bound && (!chatId(bound.externalConversationId) ||
           (attempt.externalConversationId && attempt.externalConversationId !== bound.externalConversationId)))) {
       throw new BrowserError('Missing or inconsistent local chat receipt.', 409);
