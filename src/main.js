@@ -4,13 +4,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import { runCli } from './cli.js';
-import { createStore } from './store.js';
-import { echoTool } from './tools/echo.js';
-import { createTasks } from './tasks.js';
-import { createMcpHandler } from './mcp.js';
-import { createHandler } from './http.js';
 
 function writeConnection(home, connection) {
   const file = path.join(home, 'connection.json');
@@ -24,6 +18,21 @@ function writeConnection(home, connection) {
 }
 
 async function serve() {
+  const [
+    { DatabaseSync },
+    { createStore },
+    { echoTool },
+    { createTasks },
+    { createMcpHandler },
+    { createHandler },
+  ] = await Promise.all([
+    import('node:sqlite'),
+    import('./store.js'),
+    import('./tools/echo.js'),
+    import('./tasks.js'),
+    import('./mcp.js'),
+    import('./http.js'),
+  ]);
   const home = path.resolve(process.env.GAM_HOME || path.join(
     process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
     'Google AI Maximize',
@@ -36,7 +45,14 @@ async function serve() {
   let server;
   try {
     // SQLite releases this transaction even when the process terminates unexpectedly.
-    lock.exec('BEGIN EXCLUSIVE');
+    try {
+      lock.exec('BEGIN EXCLUSIVE');
+    } catch (error) {
+      if (error.errcode === 5 || error.errcode === 6) {
+        throw new Error('Google AI Maximize 已在此数据目录运行，请使用现有服务。');
+      }
+      throw error;
+    }
     store = createStore(path.join(home, 'tasks.sqlite'), [echoTool]);
     store.interrupt();
     tasks = createTasks(store, home);
@@ -49,7 +65,12 @@ async function serve() {
     server = http.createServer(createHandler({ store, tasks, mcp, token }));
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
-    writeConnection(home, { url: `http://127.0.0.1:${server.address().port}`, token });
+    const url = `http://127.0.0.1:${server.address().port}`;
+    writeConnection(home, { url, token });
+    console.error('Google AI Maximize 已就绪。');
+    console.error(`MCP 地址 ${url}/mcp`);
+    console.error(`连接文件 ${path.join(home, 'connection.json')}`);
+    console.error('保持此终端运行。在另一个终端执行 node src/main.js status 查看连接信息，按 Ctrl+C 停止服务。');
 
     let stop;
     let fail;

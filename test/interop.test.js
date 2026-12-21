@@ -63,9 +63,10 @@ test('CLI and MCP share tasks, artifacts and tool preferences', { timeout: 60000
   assert.ok(connection.token.length > 0);
 
   async function cli(...args) {
-    const { stdout } = await exec(process.execPath, [main, ...args], {
+    const { stdout, stderr } = await exec(process.execPath, [main, ...args], {
       env, windowsHide: true, timeout: 5000, encoding: 'utf8',
     });
+    assert.equal(stderr, '');
     return JSON.parse(stdout);
   }
 
@@ -120,6 +121,12 @@ test('CLI and MCP share tasks, artifacts and tool preferences', { timeout: 60000
 
   async function assertUnavailable() {
     assert.deepEqual(await toolNames(second), []);
+    await assert.rejects(cli('run', 'test.echo', JSON.stringify({ text: 'disabled' })), error => {
+      assert.equal(error.code, 1);
+      assert.equal(error.stdout, '');
+      assert.match(error.stderr, /^Tool unavailable\s*$/);
+      return true;
+    });
     await assert.rejects(second.callTool({
       name: 'test.echo', arguments: { text: 'disabled' },
     }, undefined, requestOptions), {
