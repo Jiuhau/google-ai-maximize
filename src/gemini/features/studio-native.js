@@ -11,9 +11,9 @@ export async function studioPage({ all, only, onTarget, options: o }) {
   const label = element => (element?.ariaLabel || element?.innerText || '').trim();
   const enabled = element => element && !element.disabled && element.ariaDisabled !== 'true'
     && !element.closest('[inert],[aria-hidden=true]');
-  const blocked = () => all('[role=alert],[role=alertdialog],[data-test-id="quota-banner"],.attachment-chip,.file-preview').length
-    || all('input-area-v2,input-area,[role=status]').some(x =>
-      /extra usage|upgrade|out of credits|payment|buy credits|limit reached|额外用量|付费|购买|达到限额|升级/i
+  const blocked = () => all('[role=dialog],[role=alert],[role=alertdialog],[data-test-id="quota-banner"],.attachment-chip,.file-preview').length
+    || all('input-area-v2,input-area,[role=status],.banner,.notification').some(x =>
+      /extra usage|upgrade|out of credits|payment|buy credits|limit reached|额外用量|付费|购买|达到限额|超出限额|扣费|充值|积分|升级/i
         .test(x.innerText.replace(editor?.innerText || '', '')));
   if (!onTarget() || blocked()) return { error: 'unsafe' };
   const objects = all(o.objectSelector);
@@ -57,8 +57,10 @@ export async function studioPage({ all, only, onTarget, options: o }) {
     if (!onTarget() || object !== only(o.objectSelector)) return { error: 'stale' };
     return { externalId, versionId, kind, content, rows, downloadable };
   }
-  if (!editor || !enabled(model) || label(model) !== o.model || objects.length
-    || all('user-query,model-response').length || all('[role=dialog]').length) return { error: 'unsafe' };
+  const current = model?.innerText.trim();
+  if (!editor || !enabled(model) || !o.model || (current === '自动' ? 'Auto' : current) !== o.model || objects.length
+    || !Number.isFinite(o.deadline) || Date.now() >= o.deadline || all('user-query,model-response,button.stop-button').length
+    || all('[data-test-id="selected-tool-chip"]').length > 1) return { error: 'unsafe' };
   const selected = only('[data-test-id="selected-tool-chip"]');
   const selectedMode = label(selected);
   if (o.phase === 'probe') {
@@ -84,7 +86,8 @@ export async function studioPage({ all, only, onTarget, options: o }) {
   if (o.phase === 'submit') {
     const area = editor.closest('input-area-v2,input-area,form');
     const send = area && only('button.send-button,button[aria-label="Send"],button[aria-label="发送"]', area);
-    if (!enabled(send) || editor.innerText.trim() !== o.prompt.trim() || Date.now() >= o.deadline) return { error: 'unsafe' };
+    if (!enabled(send) || !/^(发送|发送提示|发送消息|Send|Send message|Submit|Submit prompt)$/i.test(label(send))
+      || editor.innerText.trim() !== o.prompt.trim() || Date.now() >= o.deadline) return { error: 'unsafe' };
     const rect = send.getBoundingClientRect();
     const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
     if (!hit || !send.contains(hit)) return { error: 'unsafe' };
@@ -114,13 +117,16 @@ export async function createStudio(ctx, spec) {
   const read = (phase, extra) => readPage(page, studioPage, signal, { ...common, phase, ...extra });
   if (!input.requestId || !model || (input.model && input.model !== model) || !(deadline > Date.now()) || page.path !== base)
     throw new BrowserError('Studio preflight expired or model mismatch.');
-  if (!(await read('probe')).opened || !(await read('compose')).selected || !(await read('compose')).composed)
+  if (!(await read('probe')).opened
+    || !(await read('compose', { waitFor: '[role=menuitem],[role=menuitemradio]' })).selected
+    || !(await read('compose', { waitFor: '[data-test-id="selected-tool-chip"]' })).composed)
     throw new BrowserError('Native Studio mode unavailable.');
   const submitted = await read('submit', { beforeDispatch() {
     signal.throwIfAborted();
     if (Date.now() >= deadline) throw new BrowserError('Studio preflight expired.');
     const allowed = ctx.beforeSend();
     if (allowed === false || allowed?.then) throw new BrowserError('Studio authorization changed.', 403);
+    signal.throwIfAborted();
     ctx.markAttempt();
   } });
   if (!submitted.submitted) throw new BrowserError('Studio submission could not be confirmed.');
@@ -159,7 +165,8 @@ export async function readStudio(ctx, spec) {
     ...spec, identity: account.identity, path, phase: 'read', externalId: input.externalId, versionId: input.versionId,
     waitFor: spec.objectSelector,
   });
-  if (result.waiting) throw new BrowserError('Native Studio object incomplete or unavailable.');
+  if (result.waiting || result.externalId !== input.externalId || (input.versionId && result.versionId !== input.versionId))
+    throw new BrowserError('Native Studio object incomplete or unavailable.');
   return { ...result, externalConversationId: input.externalConversationId };
 }
 

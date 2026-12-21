@@ -102,6 +102,41 @@ test('read Canvas uses stored binding and does not mark attempt', async () => {
   assert.deepEqual(ctx.events, ['read', 'artifact']);
 });
 
+test('Studio accepts the probe’s Chinese Auto label only with the right tool and no cost warning', async () => {
+  let opens = 0;
+  const editor = { innerText: '' };
+  const model = { ariaLabel: '选择模型', innerText: '自动', closest: () => null };
+  const menu = { closest: () => null, click() { opens++; } };
+  const options = { phase: 'probe', model: 'Auto', objectSelector: 'canvas-panel', deadline: Date.now() + 5000 };
+  for (const fault of ['cost', 'multiple', 'expired', 'mode', 'none']) {
+    const all = selector => {
+      if (fault === 'cost' && selector.includes('.banner')) return [{ innerText: '超出限额，请充值' }];
+      if (fault === 'multiple' && selector.includes('selected-tool-chip')) return [{}, {}];
+      return [];
+    };
+    const only = selector => selector.includes('ql-editor') ? editor : selector.includes('bard-mode') ? model
+      : selector.includes('tools-menu') ? menu : null;
+    const result = await studioPage({ all, only, onTarget: () => true,
+      options: { ...options, ...(fault === 'expired' && { deadline: 0 }), ...(fault === 'mode' && { model: 'Pro' }) } });
+    assert.deepEqual(result, fault === 'none' ? { opened: true } : { error: 'unsafe' });
+  }
+  assert.equal(opens, 1);
+});
+
+test('read rejects mismatched native objects and versions before download or artifact writes', async () => {
+  for (const [tool, execute, key] of [['canvas', canvas, 'canvasId'], ['slides', slides, 'presentationId']]) {
+    for (const badField of ['externalId', 'versionId']) {
+      const result = tool === 'canvas' ? native :
+        { ...native, kind: 'slides', rows: [{ id: 'slide', text: 'Title' }], downloadable: true };
+      const ctx = fixture('gemini.' + tool, 'get', result);
+      ctx.input = { operation: 'get', [key]: 'local', externalConversationId: 'remote-chat',
+        externalId: native.externalId, versionId: native.versionId, [badField]: 'different' };
+      await assert.rejects(execute(ctx), /unavailable/);
+      assert.deepEqual(ctx.events, ['read']);
+    }
+  }
+});
+
 test('slides require a native deck and PDF download', async () => {
   const deck = { ...native, kind: 'slides', rows: [{ id: 'slide-1', text: 'Title' }], downloadable: true };
   const ctx = fixture('gemini.slides', 'create', deck);

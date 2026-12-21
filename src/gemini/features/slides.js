@@ -25,7 +25,9 @@ export async function execute(ctx) {
     ...spec, identity: account.identity, path, phase: 'read', externalId: input.externalId,
     versionId: input.versionId, waitFor: objectSelector,
   });
-  if (value.waiting) throw new BrowserError('Native slides version unavailable.');
+  if (value.waiting || value.kind !== 'slides' || !value.externalId || !value.versionId
+    || (!create && value.externalId !== input.externalId) || (input.versionId && value.versionId !== input.versionId))
+    throw new BrowserError('Native slides version unavailable.');
   const { rows, externalId, versionId } = value;
   const externalConversationId = value.externalConversationId ?? input.externalConversationId;
   if (!rows?.length || rows.some(row => !row.id || !row.text?.trim())
