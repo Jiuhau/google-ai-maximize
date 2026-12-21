@@ -32,34 +32,36 @@ export function createMcpHandler({ listTools, submit, getTask }) {
       enableJsonResponse: true,
     });
 
-    server.setRequestHandler(ListToolsRequestSchema, async () => ({
-      tools: (await listTools()).map(({ name, description, inputSchema }) => ({
-        name,
-        description,
-        inputSchema: z.toJSONSchema(inputSchema, { io: 'input' }),
-      })),
-    }));
+    server.setRequestHandler(ListToolsRequestSchema, async () => {
+      const listed = await listTools();
+      return {
+        ...(listed.probePending === true ? { _meta: { 'gam/probePending': true } } : {}),
+        tools: listed.map(({ name, description, inputSchema }) => ({
+          name,
+          description,
+          inputSchema: z.toJSONSchema(inputSchema, { io: 'input' }),
+        })),
+      };
+    });
 
     server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
       if (params.task) {
         throw new McpError(ErrorCode.InvalidParams, 'MCP task augmentation is unavailable');
       }
-      const tool = (await listTools()).find(item => item.name === params.name);
-      if (!tool) {
-        throw new McpError(ErrorCode.InvalidParams, 'Tool unavailable: ' + params.name);
-      }
-      const input = await tool.inputSchema.safeParseAsync(params.arguments ?? {});
-      if (!input.success) {
-        throw new McpError(ErrorCode.InvalidParams, input.error.message);
-      }
-
       try {
-        const task = await submit(tool.name, input.data);
+        // Admission must resolve retries before consulting the live catalog.
+        const task = await submit(params.name, params.arguments ?? {});
         return { content: [{ type: 'text', text: JSON.stringify(task) }] };
       } catch (error) {
+        if (error?.statusCode === 404) {
+          throw new McpError(ErrorCode.InvalidParams, 'Tool unavailable: ' + params.name);
+        }
+        if (error?.statusCode === 400) {
+          throw new McpError(ErrorCode.InvalidParams, error.message);
+        }
         return {
           isError: true,
-          content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }],
+          content: [{ type: 'text', text: error?.statusCode ? error.message : 'Task submission failed' }],
         };
       }
     });

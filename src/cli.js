@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const usage = [
-  'tools',
+  'tools [--available]',
   'pool <id> on|off',
   'tool <id> on|off',
   'run <tool> <JSON|->',
@@ -140,6 +140,9 @@ export async function runCli(argv) {
   let body;
   switch (command) {
     case 'tools':
+      if (argv.length !== 1 && !(argv.length === 2 && id === '--available')) throw invalidCommand();
+      endpoint = '/tools';
+      break;
     case 'status':
     case 'list':
       if (argv.length !== 1) throw invalidCommand();
@@ -170,6 +173,9 @@ export async function runCli(argv) {
 
   const connection = await readConnection();
   let result = await request(connection, method, endpoint, body);
+  if (command === 'tools' && id === '--available') {
+    result = { tools: result.tools.filter(tool => tool.effective) };
+  }
   if (command === 'status') {
     result = {
       ...result,

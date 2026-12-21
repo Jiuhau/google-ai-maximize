@@ -25,6 +25,8 @@ async function serve() {
     { createTasks },
     { createMcpHandler },
     { createHandler },
+    { createGemini },
+    { createProvider },
   ] = await Promise.all([
     import('node:sqlite'),
     import('./store.js'),
@@ -32,6 +34,8 @@ async function serve() {
     import('./tasks.js'),
     import('./mcp.js'),
     import('./http.js'),
+    import('./gemini/index.js'),
+    import('./gemini/provider.js'),
   ]);
   const home = path.resolve(process.env.GAM_HOME || path.join(
     process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
@@ -42,6 +46,7 @@ async function serve() {
   const lock = new DatabaseSync(path.join(home, 'instance-lock.sqlite'));
   let store;
   let tasks;
+  let gemini;
   let server;
   try {
     // SQLite releases this transaction even when the process terminates unexpectedly.
@@ -53,11 +58,12 @@ async function serve() {
       }
       throw error;
     }
-    store = createStore(path.join(home, 'tasks.sqlite'), [echoTool]);
+    gemini = createGemini(home, createProvider(home));
+    store = createStore(path.join(home, 'tasks.sqlite'), [echoTool, ...gemini.tools]);
     store.interrupt();
-    tasks = createTasks(store, home);
+    tasks = createTasks(store, home, gemini);
     const mcp = createMcpHandler({
-      listTools: store.listTools,
+      listTools: tasks.listTools,
       submit: tasks.submit,
       getTask: tasks.getTask,
     });
@@ -92,7 +98,12 @@ async function serve() {
     try {
       const closed = server?.listening ? new Promise((resolve) => server.close(resolve)) : undefined;
       try {
-        await tasks?.close();
+        try {
+          tasks?.close();
+        } finally {
+          // Abort probes awaited by in-flight requests before waiting for their sockets.
+          await gemini?.close();
+        }
       } finally {
         await closed;
       }
