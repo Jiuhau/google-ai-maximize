@@ -1,3 +1,4 @@
+import { createDirectProvider, DirectError } from './direct.js';
 import { isAbsolute } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { BrowserError, openSession, permissionDiagnostic, route } from './browser/session.js';
@@ -80,6 +81,7 @@ function unknown(error) {
 // receipts and dispatch checks. Never fall through to a different transport.
 export function createProvider(home, {
   browser = browserProvider(openSession, inspectAccount, home),
+  direct = createDirectProvider(home),
   loadLocal = async () => (await import('./local.js')).createLocalProvider(home),
 } = {}) {
   let local;
@@ -88,6 +90,7 @@ export function createProvider(home, {
   async function select(account) {
     if (closing) throw new BrowserError('Gemini provider closed.');
     configured(account);
+    if (account.transport === 'gemini-webapi') return direct;
     if (account.transport === 'local') {
       try {
         return await (local ??= loadLocal());
@@ -133,12 +136,13 @@ export function createProvider(home, {
       return await adapter.execute(account, name, input, options);
     } catch (error) {
       if (!delegated || error?.remoteState === 'notStarted' || isQuery(name, input?.operation)) throw notStarted(error, account);
+      if (account.transport === 'gemini-webapi' && error instanceof DirectError) throw error;
       throw unknown(error);
     }
   }
 
   function close() {
-    return closing ??= Promise.allSettled([browser, local].map(async pending => (await pending)?.close()));
+    return closing ??= Promise.allSettled([browser, local, direct].map(async pending => (await pending)?.close()));
   }
   return { probe, execute, close };
 }
