@@ -209,7 +209,7 @@ function dispatchContext(entry, account, name, input, options, signal, receipt) 
     current();
     if (query || localExport || !authorized || attempted) throw new BrowserError('Invalid Gemini dispatch.', 409);
     authorized = false;
-    receipt.begin(conversation);
+    receipt.begin(conversation, name === 'gemini.chat' ? report.model : undefined);
     attempted = true;
   }
 
