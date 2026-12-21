@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -31,7 +31,10 @@ function ensureDirectory(directory) {
   checkDirectory(directory);
 }
 
-function saveArtifact(home, id, name, text) {
+function saveArtifact(home, id, name, data) {
+  if (typeof data !== 'string' && !(data instanceof Uint8Array)) {
+    throw new TypeError('Expected text or binary artifact data');
+  }
   // Use a single portable filename, excluding Windows device aliases and ADS.
   if (typeof name !== 'string' || !name || /[<>:"/\\|?*\u0000-\u001f]/u.test(name)
       || /[. ]$/u.test(name)
@@ -41,14 +44,68 @@ function saveArtifact(home, id, name, text) {
   const directory = path.join(home, 'artifacts', id);
   ensureDirectory(directory);
   const target = path.join(directory, name);
-  writeFileSync(target, text, { encoding: 'utf8', flag: 'wx' });
+  writeFileSync(target, data, { flag: 'wx', mode: 0o600 });
   return target;
 }
 
-export function createTasks(store, home) {
+function checkRetry(previous, name, input) {
+  const { accountId, ...params } = input;
+  const { accountId: originalAccount, ...original } = previous.input;
+  const bound = previous.accountId ?? originalAccount;
+  if (previous.tool !== name || !isDeepStrictEqual(original, params)
+      || (accountId !== undefined && bound !== undefined && accountId !== bound)) {
+    throw requestError('Conflicting request ID', 409);
+  }
+  return previous;
+}
+
+export function createTasks(store, home, gemini) {
   const artifactHome = path.resolve(home);
   const active = new Map();
+  const pending = new Map();
+  const accountQueues = new Map();
   let closed = false;
+
+  async function describe() {
+    let state;
+    try {
+      state = await gemini?.describe();
+    } catch {
+      // An unavailable probe must not hide preferences or expose its raw error.
+    }
+    const catalog = store.describe();
+    const byId = new Map(state?.tools.map(item => [item.id, item]));
+    for (const row of catalog.tools) {
+      if (!row.effective) row.reason = row.enabled ? 'Pool disabled' : 'Tool disabled';
+      if (row.pool !== 'gemini') continue;
+      const detail = byId.get(row.id);
+      row.effective = row.effective && detail?.available === true && detail.operations.length > 0;
+      row.operations = row.effective ? detail.operations : [];
+      if (!row.effective) row.reason ??= detail?.reason || 'Gemini unavailable';
+    }
+    catalog.accounts = state?.accounts ?? [];
+    catalog.registryVersion = createHash('sha256').update(JSON.stringify(catalog)).digest('hex');
+    return catalog;
+  }
+
+  async function listTools() {
+    let available = [];
+    if (store.listTools().some(tool => tool.pool === 'gemini')) {
+      try {
+        available = await gemini.availableTools();
+      } catch {
+        // Keep local tools accessible even when Gemini discovery fails.
+      }
+    }
+    const byName = new Map(available.map(tool => [tool.name, tool]));
+    const enabled = store.listTools();
+    const listed = enabled.map(tool => tool.pool === 'gemini' ? byName.get(tool.name) : tool)
+      .filter(Boolean);
+    if (available.probePending === true && enabled.some(tool => tool.pool === 'gemini')) {
+      Object.defineProperty(listed, 'probePending', { value: true });
+    }
+    return listed;
+  }
 
   function transition(task, status, fields = {}) {
     const updated = { ...task, ...fields, status, updatedAt: new Date().toISOString() };
@@ -57,8 +114,13 @@ export function createTasks(store, home) {
   }
 
   async function run(entry) {
-    const id = entry.task.id;
+    const { id, accountId } = entry.task;
     if (closed || active.get(id) !== entry) return;
+    if (!store.isToolEnabled(entry.tool)) {
+      transition(entry.task, 'failed', { error: 'Tool unavailable', remoteState: 'notStarted' });
+      active.delete(id);
+      return;
+    }
     entry.task = transition(entry.task, 'running');
 
     let status;
@@ -66,17 +128,27 @@ export function createTasks(store, home) {
     try {
       const result = await entry.tool.execute(structuredClone(entry.task.input), {
         signal: entry.controller.signal,
-        writeArtifact(name, text) {
+        accountId,
+        taskId: id,
+        assertEnabled: () => {
+          entry.controller.signal.throwIfAborted();
+          checkEnabled(entry.tool);
+        },
+        writeArtifact(name, data) {
           entry.controller.signal.throwIfAborted();
           if (closed || active.get(id) !== entry) throw new Error('Task is no longer active');
-          return saveArtifact(artifactHome, id, name, text);
+          return saveArtifact(artifactHome, id, name, data);
         },
       });
       status = 'succeeded';
       fields = { result };
     } catch (error) {
       status = 'failed';
-      fields = { error: error instanceof Error ? error.message : String(error) };
+      fields = accountId ? {
+        error: error?.statusCode ? error.message : 'Gemini execution failed',
+        remoteState: error?.remoteState ?? 'unknown',
+        retryable: false,
+      } : { error: error instanceof Error ? error.message : String(error) };
     }
     // Cancellation and close both detach entries before aborting execution.
     if (closed || active.get(id) !== entry) return;
@@ -84,27 +156,44 @@ export function createTasks(store, home) {
     active.delete(id);
   }
 
-  function submit(name, input) {
+  // Serialize execution per bound account, including an abort still settling upstream.
+  function schedule(entry) {
+    const { accountId } = entry.task;
+    if (!accountId) return run(entry);
+    const tail = accountQueues.get(accountId) ?? Promise.resolve();
+    const next = tail.then(() => run(entry)).finally(() => {
+      if (accountQueues.get(accountId) === next) accountQueues.delete(accountId);
+    });
+    accountQueues.set(accountId, next);
+  }
+
+  function checkEnabled(tool) {
     if (closed) throw requestError('Task scheduler is closed', 503);
-    const tool = store.listTools().find((candidate) => candidate.name === name);
-    if (!tool) throw requestError(`Unknown or disabled tool: ${name}`, 404);
-
-    let parsed;
-    try {
-      parsed = JSON.parse(JSON.stringify(tool.inputSchema.parse(input)));
-    } catch (error) {
-      throw requestError(error.message, 400);
+    if (!store.isToolEnabled(tool)) {
+      throw Object.assign(requestError('Tool unavailable', 404), { remoteState: 'notStarted' });
     }
+  }
 
-    const requestId = parsed.requestId;
-    if (requestId !== undefined) {
-      const previous = store.findRequest(requestId);
-      if (previous) {
-        if (previous.tool !== name || !isDeepStrictEqual(previous.input, parsed)) {
-          throw requestError('requestId already used for a different request', 409);
-        }
-        return previous;
+  async function admit(tool, input) {
+    checkEnabled(tool);
+    const { name } = tool;
+    const { requestId } = input;
+    let accountId;
+    if (tool.pool === 'gemini') {
+      const listed = await listTools();
+      const live = listed.find(candidate => candidate.name === name);
+      // A partial discovery result cannot decide admission. prepare awaits fresh evidence.
+      if (!listed.probePending && !live?.inputSchema.safeParse(input).success) {
+        throw requestError('Tool unavailable', 404);
       }
+      checkEnabled(tool);
+      const binding = await gemini.prepare(name, structuredClone(input));
+      accountId = binding?.accountId;
+      if (typeof accountId !== 'string' || !accountId.trim()
+          || (input.accountId !== undefined && input.accountId !== accountId)) {
+        throw requestError('Invalid account binding', 409);
+      }
+      checkEnabled(tool);
     }
 
     const now = new Date().toISOString();
@@ -113,15 +202,46 @@ export function createTasks(store, home) {
       tool: name,
       status: 'queued',
       ...(requestId !== undefined ? { requestId } : {}),
-      input: parsed,
+      ...(accountId !== undefined ? { accountId } : {}),
+      input,
       createdAt: now,
       updatedAt: now,
     };
     store.save(task);
     const entry = { task, tool, controller: new AbortController() };
     active.set(task.id, entry);
-    entry.immediate = setImmediate(() => run(entry));
+    entry.immediate = setImmediate(() => schedule(entry));
     return structuredClone(task);
+  }
+
+  async function submit(name, input) {
+    if (closed) throw requestError('Task scheduler is closed', 503);
+    const tool = store.getTool(name);
+    if (!tool) throw requestError('Tool unavailable', 404);
+    // The full schema is stable even when a previously accepted operation is hidden.
+    const result = tool.inputSchema.safeParse(input);
+    if (!result.success) throw requestError('Invalid tool input', 400);
+    const parsed = JSON.parse(JSON.stringify(result.data));
+    const { requestId } = parsed;
+    if (requestId === undefined) return admit(tool, parsed);
+    const previous = store.findRequest(requestId);
+    if (previous) return checkRetry(previous, name, parsed);
+
+    // One preparation per key across HTTP, CLI and MCP. Other keys proceed independently.
+    const current = pending.get(requestId);
+    if (current) {
+      // Reject known conflicts immediately. An implicit account is known only after prepare.
+      checkRetry(current, name, parsed);
+      const original = await current.submission;
+      return structuredClone(checkRetry(original, name, parsed));
+    }
+    const submission = admit(tool, parsed);
+    pending.set(requestId, { tool: name, input: parsed, submission });
+    try {
+      return await submission;
+    } finally {
+      pending.delete(requestId);
+    }
   }
 
   function getTask(id) {
@@ -131,14 +251,16 @@ export function createTasks(store, home) {
   function cancel(id) {
     const task = getTask(id);
     if (!task || !['queued', 'running'].includes(task.status) || closed) return task;
-    const cancelled = transition(task, 'cancelled');
+    const stopped = task.accountId && task.status === 'running'
+      ? transition(task, 'interrupted', { remoteState: 'unknown', retryable: false })
+      : transition(task, 'cancelled', task.accountId ? { remoteState: 'notStarted' } : {});
     const entry = active.get(id);
     if (entry) {
       active.delete(id);
       clearImmediate(entry.immediate);
       entry.controller.abort();
     }
-    return cancelled;
+    return stopped;
   }
 
   function close() {
@@ -149,7 +271,8 @@ export function createTasks(store, home) {
       entry.controller.abort();
     }
     active.clear();
+    store.interrupt();
   }
 
-  return { submit, getTask, cancel, close };
+  return { describe, listTools, submit, getTask, cancel, close };
 }
