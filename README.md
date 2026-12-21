@@ -42,12 +42,14 @@ node src/accounts-cli.js list
 
 check 的主要结果包括 5 小时及每周用量窗口（`remainingPercent` 为剩余百分比，`usedPercent` 为已用百分比）、可得的刷新时间、`quotaState`、`paidFallbackState` 和不可用原因 `reason`。费用状态必须为 `disabled`，两个适用窗口必须有可核实的正余量。费用状态 `enabled` 表示可额外收费，`unknown` 表示无法确认，此时保留已核实的用量读数，调用保持关闭。只读检查中的 `available` 是账号资格，最终可用性还需服务实时检查（`runtimeAvailability: "unknown"`）。详见[只读探测及费用判定](docs/browser.md)。
 
-仅在对应操作已逐项核实实际原生功能、账号身份、独立 Apps 扣量、适用专项额度和无额外收费后，才在本地配置的 `verified` 白名单登记该操作。离线测试、用量观测和下列开关均不能代替实测验收。账号管理 CLI 不会填写该白名单。[账号配置字段与未决提交](docs/accounts.md)
+仅在对应操作已逐项核实实际原生功能、账号身份、独立 Apps 扣量、适用专项额度和无额外收费后，才使用本地命令登记该操作。离线测试、用量观测和开关均不能代替实测验收。check 展示实现、网页入口、当前资格、登记来源与可调用候选。accept 需要真人在终端确认独立验收记录，revoke 撤销具体操作。[账号配置字段与未决提交](docs/accounts.md)
 
 ```powershell
+node src/accounts-cli.js accept demo gemini.chat new --record "<独立验收记录编号>"
 node src/accounts-cli.js enable demo
 node src/accounts-cli.js disable demo
 node src/accounts-cli.js prioritize demo
+node src/accounts-cli.js revoke demo gemini.chat new
 ```
 
 enable/disable 控制账号资格；prioritize 将该账号移至首位。未指定账号的新任务选择第一个符合资格的账号，接单后固定所属账号；更换绑定使用新别名。完成账号管理后重新启动服务，另一个相同数据目录的终端可以管理池和工具开关。

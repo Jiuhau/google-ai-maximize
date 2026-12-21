@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
@@ -27,6 +28,26 @@ export function routes(registry) {
 export const implemented = routes(definitions);
 
 const label = z.string().min(1).max(256).regex(/^[^\s@\p{Cc}]+$/u);
+export const acceptanceSchema = z.record(z.string(), z.strictObject({
+  binding: z.string().regex(/^[a-f0-9]{64}$/),
+  record: z.string().min(1).max(128).regex(/^[a-zA-Z0-9._-]+$/),
+  confirmedAt: z.iso.datetime(),
+}));
+
+export function acceptanceBinding(account, name, op) {
+  return createHash('sha256').update(JSON.stringify([
+    account.id, account.identity, account.transport ?? 'browser', account.browser, account.profile ?? null, name, op,
+  ])).digest('hex');
+}
+
+export function effectiveVerified(account) {
+  if (account.acceptance === undefined) return account.verified ?? {};
+  if (account.transport && account.transport !== 'browser') return {};
+  return Object.fromEntries(Object.entries(account.verified ?? {}).map(([name, ops]) => [
+    name, ops.filter(op => account.acceptance[name + '.' + op]?.binding === acceptanceBinding(account, name, op)),
+  ]).filter(([, ops]) => ops.length));
+}
+
 const accountSchema = z.strictObject({
   id: label,
   transport: z.enum(['browser', 'local']).default('browser'),
@@ -37,6 +58,7 @@ const accountSchema = z.strictObject({
   profile: z.string().regex(/^\d+$/).optional(),
   identity: label,
   enabled: z.boolean().default(false),
+  acceptance: acceptanceSchema.optional(),
   verified: z.record(z.string(), z.array(z.string())).default({}),
 }).refine(a => a.transport === 'local'
   ? Boolean(a.endpoint && a.tokenEnv)
@@ -64,7 +86,7 @@ export function accountReader(home, definitions) {
         }
       }
     }
-    return { accounts };
+    return { accounts: accounts.map(account => ({ ...account, verified: effectiveVerified(account) })) };
   }
 
   // A different snapshot gets new account objects, so old probes cannot populate its cache.

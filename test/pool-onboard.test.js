@@ -16,22 +16,25 @@ function fixture(t) {
   let identity = 'a'.repeat(64);
   let billingState = 'disabled';
   let inspectOverride;
+  let approved = true;
+  let visible = { 'gemini.search': ['search'], 'gemini.agent': ['start', 'status'] };
   const open = async () => {
     opened++;
     return { close: async () => { closed++; } };
   };
   const inspect = async () => inspectOverride ? inspectOverride() : ({
-    identity, billingState, model: 'Auto', checkedAt: Date.now(),
+    identity, billingState, app: {}, model: 'Auto', checkedAt: Date.now(),
     windows: ['5h', 'week'].map(kind => ({ kind, remainingPercent: 50 })),
   });
   async function run(...args) {
     let output, error;
-    const code = await runAccountsCli(args, { home, open, inspect,
+    const code = await runAccountsCli(args, { home, open, inspect, probeModes: async () => visible, confirm: async () => approved,
       stdout: value => { output = value; }, stderr: value => { error = value; } });
     return { code, output: output && JSON.parse(output), error, raw: output ?? error };
   }
   return { home, filename, run, get counts() { return [opened, closed]; },
     set identity(value) { identity = value; }, set billing(value) { billingState = value; },
+    set approved(value) { approved = value; }, set visible(value) { visible = value; },
     set override(value) { inspectOverride = value; },
     read: () => JSON.parse(fs.readFileSync(filename, 'utf8')),
     write: data => fs.writeFileSync(filename, JSON.stringify(data)),
@@ -50,7 +53,7 @@ test('add binds digest, defaults disabled and unverified; controls and list stay
   assert.ok(first.output.windows.every(w => w.usedPercent === 50 && w.remainingPercent === 50));
   assert.doesNotMatch(first.raw, /private-label|a{64}/);
   assert.deepEqual(f.read().accounts[0], {
-    id: 'alpha', browser: 'private-label', profile: '0', identity: 'a'.repeat(64), enabled: false, verified: {},
+    id: 'alpha', browser: 'private-label', profile: '0', identity: 'a'.repeat(64), enabled: false, verified: {}, acceptance: {},
   });
   assert.equal(accountReader(f.home, [])().accounts.length, 1);
   f.identity = 'b'.repeat(64);
@@ -73,8 +76,8 @@ test('check reports quota and blocks mismatched identity or billing, preserving 
   await f.run('enable', 'alpha');
   assert.deepEqual(f.read(), { ...data, accounts: [{ ...data.accounts[0], enabled: true }] });
   const eligible = (await f.run('check', 'alpha')).output;
-  assert.equal(eligible.available, true);
-  assert.equal(eligible.runtimeAvailability, 'unknown');
+  assert.equal(eligible.available, false);
+  assert.equal(eligible.runtimeAvailability, 'unavailable');
   f.billing = 'unknown';
   const unknown = (await f.run('check', 'alpha')).output;
   assert.match(unknown.reason, /Paid fallback/);
@@ -140,4 +143,36 @@ test('rejects invalid config and hides unexpected errors', async t => {
   assert.equal(result.code, 1);
   assert.doesNotMatch(result.raw, /private/);
   assert.deepEqual(f.read().accounts, []);
+});
+
+test('local acceptance requires explicit confirmation, implemented and eligible operation; revoke takes effect', async t => {
+  const f = fixture(t);
+  await f.run('add', 'alpha', '--browser', 'first');
+  const args = ['accept', 'alpha', 'gemini.search', 'search', '--record', 'review-1'];
+  f.approved = false;
+  assert.match((await f.run(...args)).error, /cancelled/);
+  f.approved = true;
+  assert.equal((await f.run('accept', 'alpha', 'gemini.agent', 'start', '--record', 'review-2')).code, 1);
+  f.billing = 'unknown';
+  assert.equal((await f.run(...args)).code, 1);
+  f.billing = 'disabled';
+  f.visible = {};
+  assert.equal((await f.run(...args)).code, 1);
+  f.visible = { 'gemini.search': ['search'] };
+  assert.equal((await f.run(...args)).code, 0);
+  const definitions = (await import('../src/gemini/contracts.js')).definitions;
+  const read = accountReader(f.home, definitions);
+  assert.deepEqual(read().accounts[0].verified, { 'gemini.search': ['search'] });
+  await f.run('enable', 'alpha');
+  const checked = (await f.run('check', 'alpha')).output;
+  assert.equal(checked.available, true);
+  assert.equal(checked.operations.find(o => o.name === 'gemini.search').acceptance, 'user-registered');
+  const data = f.read();
+  data.accounts[0].verified['gemini.chat'] = ['new'];
+  f.write(data);
+  assert.equal(read().accounts[0].verified['gemini.chat'], undefined);
+  f.identity = 'b'.repeat(64);
+  assert.equal((await f.run(...args)).code, 1);
+  assert.equal((await f.run('revoke', 'alpha', 'gemini.search', 'search')).code, 0);
+  assert.deepEqual(read().accounts[0].verified, {});
 });

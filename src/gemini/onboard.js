@@ -3,7 +3,9 @@ import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { assess } from './access/accounts.js';
+import { assess, acceptanceSchema, acceptanceBinding, effectiveVerified } from './access/accounts.js';
+import { definitions } from './contracts.js';
+import { loadFeatures, probeNativeModes, supportsTransfer } from './features/index.js';
 import { inspectAccount, eligibility } from './provider.js';
 import { openSession, checkTarget, permissionDiagnostic, BrowserError } from './browser/session.js';
 
@@ -15,7 +17,7 @@ const schema = z.looseObject({
   accounts: z.array(z.looseObject({
     id: alias, browser: z.string().min(1).max(256).refine(v => v.trim() === v && !/\p{Cc}/u.test(v)),
     profile: z.string().regex(/^\d+$/).optional(), identity: alias,
-    enabled: z.boolean().optional(), verified: z.record(z.string(), z.array(z.string())).optional(),
+    acceptance: acceptanceSchema.optional(), enabled: z.boolean().optional(), verified: z.record(z.string(), z.array(z.string())).optional(),
   })),
 });
 
@@ -98,7 +100,7 @@ function historyReason(home, account) {
 
 function localStatus(account) {
   const enabled = account.enabled === true;
-  const verified = Object.values(account.verified ?? {}).some(ops => ops.length);
+  const verified = Object.values(effectiveVerified(account)).some(ops => ops.length);
   return { id: account.id, enabled, reason: !enabled ? 'Disabled'
     : !verified ? 'No verified operation available' : 'Run check for current quota and eligibility' };
 }
@@ -123,7 +125,7 @@ const probeDiagnostics = new Set([
   'Missing background tab.',
 ]);
 
-async function observe(account, open, inspect) {
+async function observe(account, open, inspect, diagnose) {
   const signal = AbortSignal.timeout(20000);
   let session;
   let sample;
@@ -131,6 +133,9 @@ async function observe(account, open, inspect) {
     session = await open(account, signal);
     sample = await inspect(account, session, signal);
     signal.throwIfAborted();
+    if (diagnose && digest.safeParse(sample.identity).success && sample.identity === account.identity) {
+      sample.diagnostic = await diagnose(account, sample, signal);
+    }
   } catch (error) {
     // Only known, fixed diagnostics may reach the terminal.
     const reason = permissionDiagnostic(error) ?? (signal.aborted ? 'Account probe timed out.'
@@ -148,35 +153,75 @@ async function observe(account, open, inspect) {
   return sample;
 }
 
+async function diagnoseOperations(account, sample, signal, probeModes) {
+  // Candidate account is used exclusively by read-only feature discovery.
+  const candidate = { ...account, enabled: true,
+    verified: Object.fromEntries(definitions.map(d => [d.name, d.operations])) };
+  const features = await loadFeatures(candidate);
+  const implemented = { 'gemini.chat': ['new', 'continue'],
+    ...Object.fromEntries([...features].map(([name, feature]) => [name, feature.operations])) };
+  let visible = {};
+  let capabilities = {};
+  let ready = false;
+  try { ready = eligibility(sample).ready; } catch { /* No fresh quota evidence. */ }
+  if (sample.model?.trim() && ready) {
+    visible = { 'gemini.chat': implemented['gemini.chat'] };
+    if (sample.app) {
+      try {
+        Object.assign(visible, await probeModes(sample.app, candidate, signal, sample.model));
+      } catch {
+        // A failed native menu observation may leave the page unsafe.
+        visible = {};
+      }
+    } else visible = {};
+    capabilities = Object.fromEntries(Object.entries(implemented).map(([name, ops]) => [
+      name, ops.filter(op => visible[name]?.includes(op) && supportsTransfer(sample.app, name, op)),
+    ]));
+  }
+  return { implemented, visible, capabilities };
+}
+
 function status(account, sample, blocked) {
   const paidFallbackState = ['disabled', 'zero-no-recharge'].includes(sample.billingState) ? 'disabled'
     : sample.billingState === 'enabled' ? 'enabled' : 'unknown';
+  const diagnostic = sample.diagnostic ?? {};
+  const verified = effectiveVerified(account);
   let assessed;
+  let eligible = {};
   try {
-    // Diagnose the configured account's quota even while disabled. Verified
-    // operations are candidates only; the service probes actual capabilities
-    // again before admitting or executing an operation.
-    const verified = account.verified ?? {};
-    assessed = assess({ ...account, enabled: true, verified }, eligibility(sample, sample.model?.trim() ? verified : {}).report);
+    const report = eligibility(sample, diagnostic.capabilities ?? {}).report;
+    assessed = assess({ ...account, enabled: true, verified }, report);
+    eligible = assess({ ...account, enabled: true, verified: diagnostic.implemented ?? {} }, report).supportedOperations;
   } catch {
-    return { ...localStatus(account), reason: 'Invalid or expired quota evidence', quotaState: 'unknown',
-      paidFallbackState, available: false, runtimeAvailability: 'unavailable' };
+    assessed = { quotaState: 'unknown', reason: 'Invalid or expired quota evidence' };
   }
-  const available = !blocked && account.enabled === true && Object.keys(assessed.supportedOperations).length > 0;
+  const operations = definitions.flatMap(({ name, operations }) => operations.map(operation => {
+    const key = name + '.' + operation;
+    const registered = verified[name]?.includes(operation) === true;
+    const implemented = diagnostic.implemented?.[name]?.includes(operation) === true;
+    const entryVisible = diagnostic.visible?.[name]?.includes(operation) === true;
+    const qualifies = !blocked && eligible[name]?.includes(operation) === true;
+    return { name, operation, implemented, entryVisible, eligible: qualifies,
+      acceptance: registered ? (account.acceptance?.[key] ? 'user-registered' : 'legacy-config') : 'none',
+      ...(registered && account.acceptance?.[key] && { record: account.acceptance[key].record }),
+      callable: qualifies && registered && account.enabled === true };
+  }));
+  const available = operations.some(op => op.callable);
   return {
     id: account.id, enabled: account.enabled === true, quotaState: assessed.quotaState,
-    paidFallbackState,
+    paidFallbackState, operations,
     ...(assessed.windows && { windows: assessed.windows.map(window => ({ ...window, usedPercent: 100 - window.remainingPercent })) }),
     ...(assessed.checkedAt && { checkedAt: assessed.checkedAt }),
     available, runtimeAvailability: available ? 'unknown' : 'unavailable',
     reason: blocked ?? (paidFallbackState !== 'disabled' ? 'Paid fallback is enabled or unverified'
+      : assessed.quotaState !== 'available' ? assessed.reason
       : account.enabled !== true ? 'Disabled' : assessed.reason ?? 'Account quota eligible; service checks actual capabilities and switches'),
   };
 }
 
 // The service holds this same SQLite lock for its lifetime. Management commands
 // refuse concurrent writers and avoid overlapping a service-owned browser session.
-export async function manageAccounts(home, command, { open = openSession, inspect = inspectAccount } = {}) {
+export async function manageAccounts(home, command, { open = openSession, inspect = inspectAccount, probeModes = probeNativeModes, confirm } = {}) {
   const filename = path.join(home, 'accounts.json');
   if (command.action === 'list') return load(snapshot(filename)).accounts.map(localStatus);
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -194,7 +239,7 @@ export async function manageAccounts(home, command, { open = openSession, inspec
     let account = data.accounts[index];
     if (action === 'add') {
       if (account) fail('Account alias already exists.');
-      account = { id, browser, ...(profile !== undefined && { profile }), enabled: false, verified: {} };
+      account = { id, browser, ...(profile !== undefined && { profile }), enabled: false, verified: {}, acceptance: {} };
       try { checkTarget(account); }
       catch { fail('Specify a unique browser and optional numeric profile.'); }
       if (browser.trim() !== browser || /\p{Cc}/u.test(browser)) fail('Invalid browser selection.');
@@ -209,10 +254,37 @@ export async function manageAccounts(home, command, { open = openSession, inspec
       return status(account, sample);
     }
     if (!account) fail('Account alias not found.');
+    if (['check', 'accept'].includes(action) && account.transport && account.transport !== 'browser') fail('Browser account required.');
     if (action === 'check') {
-      const sample = await observe(account, open, inspect);
+      const sample = await observe(account, open, inspect, (a, s, signal) => diagnoseOperations(a, s, signal, probeModes));
       if (snapshot(filename) !== source) fail('Account configuration changed concurrently. Retry after checking it.');
       return status(account, sample, historyReason(home, account));
+    }
+    if (['accept', 'revoke'].includes(action)) {
+      const { name, operation, record } = command;
+      if (!definitions.some(d => d.name === name && d.operations.includes(operation))) fail('Unknown tool operation.');
+      const key = name + '.' + operation;
+      if (action === 'accept') {
+        if (!record || !/^[a-zA-Z0-9._-]{1,128}$/.test(record)) fail('Supply a non-secret independent acceptance record reference.');
+        const blocked = historyReason(home, account);
+        const sample = await observe(account, open, inspect, (a, s, signal) => diagnoseOperations(a, s, signal, probeModes));
+        const row = status(account, sample, blocked).operations?.find(op => op.name === name && op.operation === operation);
+        if (!row?.eligible) fail('Operation lacks current eligibility or implementation; diagnosis only.');
+        if (!await confirm?.({ id, name, operation, record })) fail('Local acceptance registration cancelled.');
+        // Recheck after the human has reviewed the independent record.
+        const latest = await observe(account, open, inspect, (a, s, signal) => diagnoseOperations(a, s, signal, probeModes));
+        if (!status(account, latest, historyReason(home, account)).operations?.find(op =>
+          op.name === name && op.operation === operation)?.eligible) fail('Eligibility changed; registration cancelled.');
+        account.acceptance ??= {};
+        account.verified ??= {};
+        account.verified[name] = [...new Set([...(account.verified[name] ?? []), operation])];
+        account.acceptance[key] = { binding: acceptanceBinding(account, name, operation), record, confirmedAt: new Date().toISOString() };
+      } else {
+        if (account.verified?.[name]) account.verified[name] = account.verified[name].filter(op => op !== operation);
+        if (account.acceptance) delete account.acceptance[key];
+      }
+      save(filename, source, data);
+      return { id, name, operation, acceptance: action === 'accept' ? 'user-registered' : 'revoked' };
     }
     if (action === 'enable') {
       if (!digest.safeParse(account.identity).success) fail('Invalid identity binding.');
