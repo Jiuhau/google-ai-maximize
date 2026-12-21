@@ -42,6 +42,8 @@ node src/accounts-cli.js list
 
 check 的主要结果包括 5 小时及每周用量窗口（`remainingPercent` 为剩余百分比，`usedPercent` 为已用百分比）、可得的刷新时间、`quotaState`、`paidFallbackState` 和不可用原因 `reason`。费用状态必须为 `disabled`，两个适用窗口必须有可核实的正余量。费用状态 `enabled` 表示可额外收费，`unknown` 表示无法确认，此时保留已核实的用量读数，调用保持关闭。只读检查中的 `available` 是账号资格，最终可用性还需服务实时检查（`runtimeAvailability: "unknown"`）。详见[只读探测及费用判定](docs/browser.md)。
 
+独立只读 probe 在已合法核准双窗口数据、随后模式读取被拒绝时，仅在非绑定模式保留脱敏的历史额度观测，模型为空并返回非零状态。该诊断不能用于绑定或调用，权限拒绝后停止检查；账号管理和服务继续拒绝不完整探测。详见[独立检查边界](docs/browser.md)。
+
 仅在对应操作已逐项核实实际原生功能、账号身份、独立 Apps 扣量、适用专项额度和无额外收费后，才使用本地命令登记该操作。离线测试、用量观测和开关均不能代替实测验收。check 展示实现、网页入口、当前资格、登记来源与可调用候选。accept 需要真人在终端确认独立验收记录，revoke 撤销具体操作。[账号配置字段与未决提交](docs/accounts.md)
 
 ```powershell

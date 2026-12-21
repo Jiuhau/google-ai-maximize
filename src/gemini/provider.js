@@ -11,11 +11,16 @@ function safe(error) {
 }
 
 // A diagnostic read is also used before an account has a local identity binding.
-export async function inspectAccount(account, session, signal) {
+export async function inspectUsage(account, session, signal) {
   const usage = await session.page(route(account, 'usage'), signal);
   const app = await session.page(route(account, 'app'), signal);
   await delay(2700, null, { signal });
   const sample = await readUsage(usage, signal, account.identity);
+  return { sample, app };
+}
+
+export async function inspectAccount(account, session, signal) {
+  const { sample, app } = await inspectUsage(account, session, signal);
   const { model } = await readMode(app, signal, sample.identity);
   return { ...sample, app, model };
 }
