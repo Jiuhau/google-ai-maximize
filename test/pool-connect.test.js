@@ -251,21 +251,26 @@ function menuPage(state) {
     checkVisibility: () => true, getClientRects: () => [{}], closest: () => null, innerText: '', ...props,
   });
   const control = element({
-    ariaLabel: 'Tools', getAttribute: key => ({
-      'aria-expanded': String(state.open ?? false), 'aria-controls': 'tools', 'aria-haspopup': 'menu',
+    ariaLabel: state.trigger ?? 'Tools', getAttribute: key => ({
+      'aria-expanded': String(state.open ?? false), 'aria-controls': state.noOwner ? null : 'tools', 'aria-haspopup': 'menu',
     })[key],
     click() { state.open = !state.open; state.clicks.push(state.open); },
   });
   const menu = element({
     id: state.wrongMenu ? 'other' : 'tools',
-    querySelectorAll() {
-      return state.labels.map(innerText => element({ innerText, disabled: innerText === state.disabled,
-        click() { throw Error('mode activation forbidden'); } }));
+    innerText: state.menuText ?? '',
+    querySelectorAll(selector) {
+      const items = state.labels.map(label => typeof label === 'string' ? { innerText: label, role: 'menuitem' } : label);
+      return items.filter(item => selector === '[role=menuitemcheckbox][aria-checked=true]'
+        ? item.role === 'menuitemcheckbox' && item.checked
+        : selector.includes('[role=' + item.role + ']'))
+        .map(item => element({ ...item, disabled: item.innerText === state.disabled,
+          click() { throw Error('mode activation forbidden'); } }));
     },
   });
-  const area = element({ querySelectorAll: () => [control] });
+  const area = element({ querySelectorAll: () => state.ambiguous ? [control, control] : [control] });
   const editor = element({ closest: () => area, innerText: state.draft ?? '' });
-  const mode = element({ innerText: 'Auto' });
+  const mode = element({ innerText: state.mode ?? 'Auto' });
   const document = {
     querySelectorAll(selector) {
       if (selector.startsWith('a[href')) return [element({ ariaLabel: 'Google Account (fixture@example.invalid)' })];
@@ -311,6 +316,66 @@ test('inspect and restore the actual collapsed menu without activating tools or 
   const other = { ...a, identity: 'c'.repeat(64) };
   await assert.rejects(probeNativeModes(menuPage(state), other, undefined, 'Auto'), /identity mismatch/);
   assert.deepEqual(state.clicks, [true, false]);
+});
+
+test('combined upload and tools popup discovers exact visible Chinese commands once', async () => {
+  const labels = ['在 Google 上搜索', '制作图片', '制作视频', '制作音乐', 'Canvas', 'Deep Research', '学习辅导']
+    .map(innerText => ({ innerText, role: 'menuitemcheckbox', checked: false }));
+  labels.push(...['上传文件. 文档、数据、代码文件', '从云端硬盘添加. 表格、文档、幻灯片', '更多上传选项']
+    .map(innerText => ({ innerText, role: 'menuitem' })));
+  const state = { clicks: [], trigger: '上传和工具', mode: '自动', noOwner: true, labels };
+  const verified = {
+    [search]: ['search'], [research]: ['plan'], 'gemini.analyze': ['analyze'], 'gemini.image': ['generate'],
+    'gemini.video': ['generate'], 'gemini.music': ['song'], 'gemini.canvas': ['get'],
+    'gemini.learning': ['quiz', 'flashcards'], 'gemini.podcast': ['generate'],
+  };
+  const actual = await probeNativeModes(menuPage(state), account(verified), undefined, 'Auto');
+  const { 'gemini.learning': learning, 'gemini.podcast': podcast, ...expected } = verified;
+  assert.deepEqual(actual, expected);
+  assert.deepEqual(state.clicks, [true, false]);
+  assert.equal(state.open, false);
+
+  const english = {
+    trigger: 'Upload and tools', clicks: [], labels: [
+      { role: 'menuitemcheckbox', innerText: 'Search on Google' },
+      { role: 'menuitemcheckbox', innerText: 'Create images' },
+      { role: 'menuitem', innerText: 'Upload files. Documents, data, code files' },
+    ],
+  };
+  assert.deepEqual(await probeNativeModes(menuPage(english), account(verified), undefined, 'Auto'), {
+    [search]: ['search'], 'gemini.image': ['generate'], 'gemini.analyze': ['analyze'],
+  });
+  assert.deepEqual(english.clicks, [true, false]);
+});
+
+test('combined menu ignores unrelated, disabled and near-match controls; restores unsafe popup', async () => {
+  const state = { trigger: '上传和工具', mode: '自动', clicks: [], disabled: '制作图片',
+    labels: [
+      { role: 'menuitemcheckbox', innerText: '制作图片' },
+      { role: 'menuitemcheckbox', innerText: '学习辅导' },
+      { role: 'menuitemcheckbox', innerText: '制作视频教程' },
+      { role: 'menuitem', innerText: '从云端硬盘添加. 表格、文档、幻灯片' },
+      { role: 'menuitem', innerText: '更多上传选项' },
+      { role: 'heading', innerText: '制作音乐' },
+    ] };
+  const a = account({
+    'gemini.image': ['generate'], 'gemini.video': ['generate'], 'gemini.music': ['song'],
+    'gemini.analyze': ['analyze'], 'gemini.learning': ['quiz', 'flashcards', 'storybook'],
+  });
+  assert.deepEqual(await probeNativeModes(menuPage(state), a, undefined, 'Auto'), {});
+  assert.deepEqual(state.clicks, [true, false]);
+  for (const changes of [
+    { menuText: '升级' },
+    { labels: [{ role: 'menuitemcheckbox', innerText: '制作图片', checked: true }] },
+  ]) {
+    const unsafe = { ...state, ...changes, clicks: [] };
+    await assert.rejects(probeNativeModes(menuPage(unsafe), a, undefined, 'Auto'));
+    assert.deepEqual(unsafe.clicks, [true, false]);
+    assert.equal(unsafe.open, false);
+  }
+  const ambiguous = { ...state, ambiguous: true, clicks: [] };
+  await assert.rejects(probeNativeModes(menuPage(ambiguous), a, undefined, 'Auto'));
+  assert.deepEqual(ambiguous.clicks, []);
 });
 
 test('base mode enables discovery, but the target page must independently prove the native operation', async t => {

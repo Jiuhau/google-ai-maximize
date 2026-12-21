@@ -50,7 +50,7 @@ export async function loadFeatures(account, modules = loaders) {
 }
 
 // Serialized by readPage. No arbitrary text, URLs or tool activations. Only
-// toggle an exact Tools / attachment popup in the verified empty composer.
+// toggle an exact Tools / upload popup in the verified empty composer.
 function visibleCommands({ all, only, onTarget, options: o }) {
   const editor = only('rich-textarea .ql-editor[contenteditable=true]');
   const area = editor?.closest('input-area-v2, input-area, form');
@@ -62,12 +62,12 @@ function visibleCommands({ all, only, onTarget, options: o }) {
         + '[role=alertdialog],.selected-tool,.attachment-chip,.file-preview,[data-test-id="selected-tool-chip"],'
         + '[data-test-id="quota-banner"],button.stop-button').length) return { error: 'unsafe' };
 
-  const name = item => (item.ariaLabel || item.innerText).trim().toLowerCase();
+  const name = item => (item.ariaLabel || item.innerText).trim().replace(/\s+/g, ' ').toLowerCase();
   const enabled = item => !item.disabled && item.ariaDisabled !== 'true'
     && !item.closest('[aria-hidden=true],[inert],[aria-disabled=true],:disabled,[aria-busy=true]');
   const safe = root => !/额外用量|达到限额|付费|购买|扣费|升级|积分|充值|超出限额|extra usage|upgrade|credits|payment|limit reached/i
     .test(root.innerText);
-  const commands = root => all('button,[role=menuitem],[role=option]', root).filter(enabled).map(name);
+  const commands = root => all('button,[role=menuitem],[role=menuitemcheckbox],[role=option]', root).filter(enabled).map(name);
   if (o.step === 'navigation') {
     // Only return availability bits. Never serialize sidebar titles, thread
     // IDs or URLs into a capability report.
@@ -96,7 +96,7 @@ function visibleCommands({ all, only, onTarget, options: o }) {
   if (!safe(area) || !onTarget()) return { error: 'unsafe' };
 
   if (o.step === 'open') {
-    if (menus.length || expanded) return { error: 'unsafe' };
+    if (menus.length || expanded || controls.length > 1) return { error: 'unsafe' };
     const visible = commands(area);
     if (!control) return { visible };
     const opened = name(control);
@@ -111,10 +111,11 @@ function visibleCommands({ all, only, onTarget, options: o }) {
   if (!expanded || menus.length !== 1) return { error: 'unsafe' };
   const owner = control.getAttribute('aria-controls');
   if (owner && menus[0].id !== owner) return { error: 'unsafe' };
-  const visible = safe(menus[0]) ? commands(menus[0]) : [];
+  const unsafe = !safe(menus[0]) || all('[role=menuitemcheckbox][aria-checked=true]', menus[0]).length > 0;
+  const visible = unsafe ? [] : commands(menus[0]);
   if (!onTarget()) return { error: 'identity' };
   control.click();
-  return { visible };
+  return { visible, unsafe };
 }
 
 // Check browser transport prerequisites as well as visibility. Optional
@@ -130,12 +131,13 @@ export function supportsTransfer(page, name, op) {
 // Visibility of a base mode is only an admission candidate for operations on
 // existing objects. The handler must verify the target page and action there.
 const modes = {
-  'gemini.search': ['google search', 'search the web', 'google 搜索', '搜索网页'],
+  'gemini.search': ['google search', 'search the web', 'google 搜索', '搜索网页', '在 google 上搜索', 'search on google'],
   'gemini.research': ['deep research', '深度研究', '深度调研'],
-  'gemini.analyze': ['upload files', '上传文件'],
-  'gemini.image': ['create images', 'create image', '生成图片', '创建图片'],
-  'gemini.video': ['create videos', 'create video', '生成视频', '创建视频'],
-  'gemini.music': ['create music', '创作音乐', '生成音乐'],
+  'gemini.analyze': ['upload files', '上传文件', '上传文件. 文档、数据、代码文件',
+    'upload files. documents, data, code files'],
+  'gemini.image': ['create images', 'create image', '生成图片', '创建图片', '制作图片'],
+  'gemini.video': ['create videos', 'create video', '生成视频', '创建视频', '制作视频'],
+  'gemini.music': ['create music', '创作音乐', '生成音乐', '制作音乐'],
   'gemini.podcast': ['audio overview', '音频概览'],
   'gemini.canvas': ['canvas'],
   'gemini.slides': ['create slides', 'create presentation', '生成演示文稿'],
@@ -158,19 +160,21 @@ export async function probeNativeModes(page, account, signal, model) {
     ? await read([], 'navigation') : {};
   const needsMenu = Object.keys(loaders).some(name => verifiedOperations(account, name).some(op =>
     !(name === 'gemini.schedule' && op === 'list') && !(name === 'gemini.agent' && op === 'status')));
-  const triggers = needsMenu ? [['tools', 'open tools menu', '工具', '打开工具菜单']] : [];
+  const trigger = ['upload and tools', '上传和工具', 'tools', 'open tools menu', '工具', '打开工具菜单'];
   if (verifiedOperations(account, 'gemini.analyze').length) {
-    triggers.push(['add files', 'add files and more', '添加文件', '添加文件及更多内容']);
+    trigger.push('add files', 'add files and more', '添加文件', '添加文件及更多内容');
   }
   const visible = new Set();
-  for (const trigger of triggers) {
+  if (needsMenu) {
     const first = await read(trigger, 'open');
     for (const label of first.visible) visible.add(label);
-    if (!first.opened) continue;
-    const menu = await read([first.opened], 'inspect');
-    const closed = await read([first.opened], 'verify');
-    if (!closed.restored) throw new BrowserError('Cannot verify Gemini menu closed.');
-    for (const label of menu.visible) visible.add(label);
+    if (first.opened) {
+      const menu = await read([first.opened], 'inspect');
+      const closed = await read([first.opened], 'verify');
+      if (!closed.restored) throw new BrowserError('Cannot verify Gemini menu closed.');
+      if (menu.unsafe) throw new BrowserError('Unexpected Gemini menu state.');
+      for (const label of menu.visible) visible.add(label);
+    }
   }
 
   const capabilities = {};
