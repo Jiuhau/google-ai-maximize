@@ -41,6 +41,12 @@ export async function chatPage({ all, only, onTarget, options: o }) {
   const text = body?.innerText.trim();
   const count = responses.length;
   const draft = editor.innerText.replace(/\r\n/g, '\n').trim();
+  async function fingerprint(response, position, responseText) {
+    const native = response.getAttribute('data-response-id');
+    const key = JSON.stringify([location.pathname, position, native || null, responseText]);
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
+    return 'sha256:' + Array.from(new Uint8Array(digest), v => v.toString(16).padStart(2, '0')).join('');
+  }
   if (o.phase === 'reply') {
     if (blocked() || draft || queries.length === o.before || !text || count === o.before) return { waiting: true };
     const question = queries.at(-1);
@@ -58,8 +64,15 @@ export async function chatPage({ all, only, onTarget, options: o }) {
     if (!finished || all('[aria-busy=true],.response-streaming,.loading,.error-message', last).length) {
       return { waiting: true };
     }
+    if (o.expectedTurnId) {
+      const parent = responses.at(-2);
+      const parentText = parent && only('message-content .markdown', parent)?.innerText.trim();
+      if (!parentText || await fingerprint(parent, count - 1, parentText) !== o.expectedTurnId) {
+        return { error: 'stale' };
+      }
+    }
   } else {
-    if (blocked() || (o.phase === 'submit' ? draft !== o.prompt.trim() : draft)) return { error: 'unsafe' };
+    if (blocked() || (['submit', 'check-submit'].includes(o.phase) ? draft !== o.prompt.trim() : draft)) return { error: 'unsafe' };
     if (count !== queries.length || (o.expectedTurnId ? !text : count > 0)) return { error: 'stale' };
     if (o.phase === 'probe') return { model };
   }
@@ -68,10 +81,7 @@ export async function chatPage({ all, only, onTarget, options: o }) {
   // to the conversation, ordered turn and actual rendered answer.
   let turnId;
   if (text) {
-    const native = last.getAttribute('data-response-id');
-    const key = JSON.stringify([location.pathname, count, native || null, text]);
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
-    turnId = 'sha256:' + Array.from(new Uint8Array(digest), v => v.toString(16).padStart(2, '0')).join('');
+    turnId = await fingerprint(last, count, text);
     if (body.innerText.trim() !== text || last !== all('model-response').at(-1)) return { error: 'stale' };
   }
   if (!onTarget() || mode !== only(selector) || mode.innerText.trim() !== label || blocked()
@@ -84,7 +94,7 @@ export async function chatPage({ all, only, onTarget, options: o }) {
     if (!document.execCommand('insertText', false, o.prompt)) return { error: 'unsafe' };
     return { count };
   }
-  if (o.phase === 'submit') {
+  if (['submit', 'check-submit'].includes(o.phase)) {
     const area = editor.closest('input-area-v2, input-area, form');
     const buttons = [...(area?.querySelectorAll('button.send-button,button[aria-label="发送"],button[aria-label="Send"]') ?? [])].filter(x =>
       x.checkVisibility({ visibilityProperty: true }) && !x.closest('[aria-hidden=true],[inert]'));
@@ -98,6 +108,7 @@ export async function chatPage({ all, only, onTarget, options: o }) {
     if (count !== o.before || send.disabled || send.ariaDisabled === 'true'
         || !/^(发送|发送提示|发送消息|Send|Send message|Submit|Submit prompt)$/i.test(send.ariaLabel)
         || !send.closest('input-area-v2, input-area, form')?.contains(editor)) return { error: 'unsafe' };
+    if (o.phase === 'check-submit') return { ready: true };
     send.click();
     return { submitted: true };
   }
@@ -111,16 +122,18 @@ export function readMode(page, signal, identity) {
 export async function sendChat(session, homePage, account, input, model, deadline, signal, markAttempt, beforeSend, onConversation) {
   if (input.model !== undefined && input.model !== model) throw new BrowserError('Select the requested mode first.', 409);
   const base = route(account, 'app');
-  const page = input.operation === 'continue'
-    ? await session.page(route(account, 'app', input.externalConversationId), signal) : homePage;
+  const path = input.operation === 'continue' ? route(account, 'app', input.externalConversationId) : base;
+  const page = input.operation === 'continue' ? await session.page(path, signal) : homePage;
   if (input.operation === 'continue') await delay(2700, null, { signal });
   const common = { identity: account.identity, model, prompt: input.prompt.replace(/\r\n/g, '\n') };
-  const check = { ...common, expectedTurnId: input.expectedTurnId, deadline };
+  const check = { ...common, path, expectedTurnId: input.expectedTurnId, deadline };
   const { count: before } = await readPage(page, chatPage, signal, {
     ...check, phase: 'compose', waitFor: input.operation === 'continue' ? 'model-response message-content' : undefined,
   });
   if (!Number.isSafeInteger(before) || before < 0 || Date.now() >= deadline) throw new BrowserError('Chat preflight expired.');
   await delay(500, null, { signal });
+  const { ready } = await readPage(page, chatPage, signal, { ...check, phase: 'check-submit', before });
+  if (!ready) throw new BrowserError('Chat submit preflight failed.');
   const { submitted } = await readPage(page, chatPage, signal, {
     ...check, phase: 'submit', before,
     beforeDispatch() {
@@ -133,25 +146,60 @@ export async function sendChat(session, homePage, account, input, model, deadlin
   });
   if (!submitted) throw new BrowserError('Chat submission could not be confirmed.');
   let externalConversationId = input.externalConversationId;
-  let previous;
   while (!signal.aborted) {
     await delay(externalConversationId ? 800 : 350, null, { signal });
     if (!externalConversationId) {
-      const path = await page.evaluate('location.origin === "https://gemini.google.com" ? location.pathname : null',
-        signal, undefined, 'conversation-path');
+      const { path } = await readPage(page, ({ onTarget }) =>
+        onTarget() ? { path: location.pathname } : { error: 'identity' }, signal,
+      { path: base, identity: account.identity, allowConversationPath: true, phase: 'conversation-path' });
       if (path === base) continue;
       if (!path?.startsWith(base + '/') || !chatId(path.slice(base.length + 1))) throw new BrowserError('Unknown conversation.');
       externalConversationId = path.slice(base.length + 1);
       onConversation?.(externalConversationId);
     }
-    const result = await readPage(page, chatPage, signal, {
-      ...common, path: route(account, 'app', externalConversationId), phase: 'reply', before,
-    });
-    if (result.waiting) { previous = undefined; continue; }
-    if (result.turnId && previous === result.turnId && result.text && result.model === model) {
-      return { externalConversationId, turnId: result.turnId, text: result.text, model };
-    }
-    previous = result.turnId;
+    return await awaitChatReply(page, account, input, model, externalConversationId, before, signal);
   }
   throw new BrowserError('Chat interrupted.');
+}
+
+async function awaitChatReply(page, account, input, model, externalConversationId, before, signal) {
+  let previous;
+  while (!signal.aborted) {
+    const result = await readPage(page, chatPage, signal, {
+      identity: account.identity, model, prompt: input.prompt.replace(/\r\n/g, '\n'),
+      expectedTurnId: input.expectedTurnId, path: route(account, 'app', externalConversationId),
+      phase: 'reply', before,
+    });
+    if (result.waiting) previous = undefined;
+    else {
+      if (result.turnId && previous === result.turnId && result.text && result.model === model) {
+        return { externalConversationId, turnId: result.turnId, text: result.text, model };
+      }
+      previous = result.turnId;
+    }
+    await delay(800, null, { signal });
+  }
+  throw new BrowserError('Chat reply interrupted.');
+}
+
+// Explicit reconciliation only. The caller supplies the original task and its
+// locally persisted remote binding, and must already hold the account lock.
+export async function recoverChatReply(session, account, input, model, receipt, signal) {
+  validateChat(account, 'gemini.chat', input);
+  if (input.model !== undefined && input.model !== model) throw new BrowserError('Requested mode mismatch.', 409);
+  const id = receipt?.externalConversationId;
+  if (!Number.isFinite(Date.parse(receipt?.attemptedAt)) || !chatId(id) ||
+      (input.operation === 'continue' && id !== input.externalConversationId)) {
+    throw new BrowserError('Missing or mismatched remote receipt.', 409);
+  }
+  const path = route(account, 'app', id);
+  const page = await session.page(path, signal);
+  const { before } = await readPage(page, ({ all, onTarget }) => {
+    const count = all('model-response').length;
+    return onTarget() && count > 0 ? { before: count - 1 } : { error: 'pending' };
+  }, signal, { identity: account.identity, path, phase: 'recover-reply', waitFor: 'model-response message-content' });
+  if (!Number.isSafeInteger(before) || before < 0 || (input.operation === 'new' ? before !== 0 : before < 1)) {
+    throw new BrowserError('Receipt conversation does not match the task.', 409);
+  }
+  return await awaitChatReply(page, account, input, model, id, before, signal);
 }
