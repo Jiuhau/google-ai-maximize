@@ -1,0 +1,101 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { runAccountsCli } from '../src/accounts-cli.js';
+import { accountReader, assess } from '../src/gemini/access/accounts.js';
+import { createAccess } from '../src/gemini/access/gateway.js';
+import { definitions } from '../src/gemini/contracts.js';
+
+const identity = 'a'.repeat(64);
+const quota = ['5h', 'week'].map(kind => ({ kind, remainingPercent: 50 }));
+
+function fixture(t) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gam-direct-account-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  let overrides = {};
+  let fault;
+  let submissions = 0;
+  const directProvider = {
+    async probe() {
+      if (fault) throw fault;
+      return { authenticated: true, identity, model: 'Auto',
+        capabilities: { 'gemini.chat': ['new', 'continue'], 'gemini.search': ['search'] },
+        windows: [], paidFallbackDisabled: null, checkedAt: Date.now(), expiresAt: Date.now() + 10000, ...overrides };
+    },
+    async execute(account, name, input, options) {
+      options.beforePrepare();
+      options.beforeSend();
+      submissions++;
+      return { text: 'fixture', model: 'Auto', externalConversationId: 'remote', turnId: 'turn-' + submissions };
+    },
+  };
+  const browser = () => { throw new Error('Unexpected browser invocation'); };
+  async function run(...args) {
+    let output, error;
+    const code = await runAccountsCli(args, { home, directProvider, open: browser, confirm: async () => true,
+      stdout: value => { output = value; }, stderr: value => { error = value; } });
+    return { code, data: output && JSON.parse(output), raw: output ?? error };
+  }
+  return { home, run, directProvider, set overrides(value) { overrides = value; },
+    set fault(value) { fault = value; }, get submissions() { return submissions; } };
+}
+
+test('SDK discovery and registration require login, expose missing quota independently and hide identity', async t => {
+  const f = fixture(t);
+  f.fault = Object.assign(new Error('private detail'), { code: 'LOGIN_REQUIRED' });
+  assert.match((await f.run('direct-check', 'alpha')).raw, /LOGIN_REQUIRED/);
+  assert.equal((await f.run('direct-add', 'alpha')).code, 1);
+  assert.equal(fs.existsSync(path.join(f.home, 'accounts.json')), false);
+  f.fault = undefined;
+  const discovery = await f.run('direct-check', 'alpha');
+  assert.equal(discovery.data.registered, false);
+  assert.equal(discovery.data.authenticated, true);
+  assert.equal(discovery.data.quotaState, 'unknown');
+  assert.equal(discovery.data.paidFallbackState, 'unknown');
+  assert.match(discovery.data.reason, /quota evidence/);
+  assert.doesNotMatch(discovery.raw, new RegExp(identity));
+  assert.equal((await f.run('direct-add', 'alpha')).code, 0);
+  assert.equal((await f.run('direct-add', 'beta')).code, 1);
+  assert.equal((await f.run('enable', 'alpha')).code, 0);
+  assert.equal((await f.run('check', 'alpha')).data.quotaState, 'unknown');
+  assert.equal((await f.run('accept', 'alpha', 'gemini.chat', 'new', '--record', 'fixture')).code, 1);
+  assert.equal((await f.run('list')).data[0].transport, 'gemini-webapi');
+  f.overrides = { identity: 'b'.repeat(64) };
+  assert.match((await f.run('check', 'alpha')).raw, /identity mismatch/);
+});
+
+test('direct acceptance and gateway share pool, require fresh positive quota and restrict to chat', async t => {
+  const f = fixture(t);
+  f.overrides = { windows: quota, paidFallbackDisabled: true };
+  assert.equal((await f.run('direct-add', 'alpha')).code, 0);
+  for (const operation of ['new', 'continue']) {
+    assert.equal((await f.run('accept', 'alpha', 'gemini.chat', operation, '--record', 'fixture')).code, 0);
+  }
+  assert.equal((await f.run('accept', 'alpha', 'gemini.search', 'search', '--record', 'fixture')).code, 1);
+  assert.equal((await f.run('enable', 'alpha')).code, 0);
+  const account = accountReader(f.home, definitions)().accounts[0];
+  assert.equal(account.transport, 'gemini-webapi');
+  assert.equal(account.browser, undefined);
+  const evidence = await f.directProvider.probe();
+  assert.deepEqual(assess(account, evidence).supportedOperations, { 'gemini.chat': ['new', 'continue'] });
+  assert.equal(assess(account, { ...evidence, authenticated: false }).quotaState, 'unknown');
+  assert.equal(assess(account, { ...evidence, windows: [] }).quotaState, 'unknown');
+  assert.equal(assess(account, { ...evidence, paidFallbackDisabled: null }).quotaState, 'available');
+  assert.deepEqual(assess(account, { ...evidence, paidFallbackDisabled: null }).supportedOperations, {});
+  const access = createAccess(f.home, { probe() { throw new Error('browser'); } }, definitions, {
+    loadDirect: async () => f.directProvider,
+  });
+  try {
+    const input = { operation: 'new', prompt: 'fixture', requestId: 'request-1' };
+    assert.deepEqual(await access.prepare('gemini.chat', input), { accountId: 'alpha' });
+    const first = await access.tools.find(tool => tool.name === 'gemini.chat').execute(input, { accountId: 'alpha', taskId: 'task-1' });
+    assert.equal(first.text, 'fixture');
+    f.overrides = { windows: [], paidFallbackDisabled: null };
+    await assert.rejects(access.prepare('gemini.chat', { ...input, requestId: 'request-2' }), /quota evidence/);
+    assert.equal(f.submissions, 1);
+  } finally { await access.close(); }
+  assert.equal((await f.run('revoke', 'alpha', 'gemini.chat', 'new')).code, 0);
+  assert.equal((await f.run('disable', 'alpha')).code, 0);
+});

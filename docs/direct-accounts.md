@@ -1,0 +1,24 @@
+# Dedicated Gemini SDK accounts
+
+The local account pool supports the independent `gemini-webapi` transport. The account alias identifies the application's dedicated local login. Use letters, numbers, underscores or hyphens, up to 128 characters. Windows reserved device names are excluded.
+
+Run these commands from the project root, using the intended local GAM_HOME. Configure the application-specific SDK credentials using the SDK setup instructions. Keep credentials out of command arguments, the account JSON and Git.
+
+    node src/accounts-cli.js direct-check alpha
+    node src/accounts-cli.js direct-add alpha
+    node src/accounts-cli.js check alpha
+    node src/accounts-cli.js list
+
+The first command performs a read-only SDK probe even before the alias is registered. A successful probe must include authenticated, fresh identity evidence. Registration stores the opaque binding in the same pool as existing browser accounts, with the account disabled and no accepted operations. Missing quota or an unknown paid fallback switch does not prevent registration. `LOGIN_REQUIRED` means the dedicated SDK login is missing or invalid.
+
+    node src/accounts-cli.js accept alpha gemini.chat new --record local-validation
+    node src/accounts-cli.js accept alpha gemini.chat continue --record local-validation
+    node src/accounts-cli.js enable alpha
+    node src/accounts-cli.js disable alpha
+    node src/accounts-cli.js revoke alpha gemini.chat new
+
+Acceptance requires a real independent validation record, explicit confirmation, and fresh eligibility before and after confirmation. These commands do not generate messages. Stop the service before account management commands that require the shared exclusive home lock.
+
+Only chat new/continue are implemented for this transport. Automated generation requires a matching bound identity, explicit operation acceptance, an enabled account, fresh positive five-hour and weekly quota evidence, a supported model and explicit evidence that paid fallback is disabled. Missing quota is unknown; a paid fallback switch is reported separately from the balance. If SDK quota is unavailable, the account remains registered and can be probed without consumption. There is no automatic generation in that state.
+
+The direct adapter is loaded on demand. Existing browser accounts retain their original routing. If the independent SDK adapter or worker is missing, diagnostics report unavailability. Replacing the dedicated login with a different identity invalidates its binding.
