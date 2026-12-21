@@ -11,6 +11,12 @@ const chat = 'gemini.chat';
 const operations = ['new', 'continue'];
 const limit = 8 * 1024 * 1024;
 const environmentKeys = /^(systemroot|windir|path|temp|tmp|userprofile|appdata|localappdata|programdata|comspec|pathext|https?_proxy|all_proxy|no_proxy|ssl_cert_file|ssl_cert_dir)$/i;
+const workerCodes = new Map([
+  ['BINDING_CHANGED', 'IDENTITY_MISMATCH'], ['QUOTA_UNAVAILABLE', 'QUOTA_UNKNOWN'],
+  ['PENDING', 'DUPLICATE_SUBMISSION'], ['DUPLICATE', 'DUPLICATE_SUBMISSION'],
+  ['SDK_VERSION', 'NOT_INSTALLED'], ['UNCERTAIN', 'WORKER_ERROR'],
+  ['SDK_TIMEOUT', 'WORKER_TIMEOUT'], ['LOGIN_TIMEOUT', 'WORKER_TIMEOUT'],
+]);
 const messages = {
   LOGIN_REQUIRED: 'Direct Gemini login required.',
   IDENTITY_MISMATCH: 'Direct Gemini account identity mismatch.',
@@ -32,6 +38,7 @@ const messages = {
 
 export class DirectError extends BrowserError {
   constructor(code, remoteState = 'notStarted') {
+    code = workerCodes.get(code) ?? code;
     super(Object.hasOwn(messages, code) ? messages[code] : messages.WORKER_ERROR, remoteState === 'unknown' ? 409 : 503);
     this.code = Object.hasOwn(messages, code) ? code : 'WORKER_ERROR';
     this.remoteState = remoteState;
@@ -118,14 +125,16 @@ function answer(value, input) {
 }
 
 // spawnProcess is a trusted in-process test seam, never an account option.
-export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs = 120000, startupTimeoutMs = 10000 } = {}) {
+export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, startupTimeoutMs = 10000 } = {}) {
   const lifetime = new AbortController();
   const active = new Set();
   const runningAccounts = new Set();
   const uncertainAccounts = new Set();
+  const observations = new Map();
 
   function run(request, callerSignal, beforeWrite) {
-    const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(timeoutMs),
+    const budget = timeoutMs ?? (request.action === 'probe' ? 150000 : 360000);
+    const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(budget),
       ...(callerSignal ? [callerSignal] : [])]);
     let sent = false;
     const task = new Promise((resolveResult, reject) => {
@@ -199,14 +208,23 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs = 1
 
   async function probe(account, { signal } = {}) {
     const id = accountId(account);
-    return snapshot(await run({ action: 'probe', accountId: id }, signal), account);
+    if (lifetime.signal.aborted || signal?.aborted) throw new DirectError('WORKER_TIMEOUT');
+    const cached = observations.get(id);
+    if (account.identity && cached?.identity === account.identity && cached.expiresAt > Date.now()) {
+      return structuredClone(cached);
+    }
+    observations.delete(id);
+    const report = snapshot(await run({ action: 'probe', accountId: id }, signal), account);
+    if (account.identity && !runningAccounts.has(id)) observations.set(id, report);
+    return structuredClone(report);
   }
 
   async function execute(account, name, input, { signal, taskId, beforeSend } = {}) {
     const id = accountId(account);
+    const expectedIdentity = account.identity;
     const op = input?.operation;
     const model = input?.model ?? 'Auto';
-    if (!account.identity || account.enabled !== true || name !== chat
+    if (!token(expectedIdentity) || account.enabled !== true || name !== chat
         || !operations.includes(op) || !Array.isArray(account.verified?.[chat]) || !account.verified[chat].includes(op)
         || (input.accountId !== undefined && input.accountId !== id)
         || Object.hasOwn(input, 'confirmed') || input.title !== undefined || input.language !== undefined || typeof input.prompt !== 'string' || !input.prompt.trim()
@@ -219,11 +237,14 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs = 1
     runningAccounts.add(id);
     try {
       const report = await probe(account, { signal });
+      observations.delete(id);
+      if (report.identity !== expectedIdentity) throw new DirectError('IDENTITY_MISMATCH');
       authorize(report, model, op);
       const receipt = createReceipt(home, taskId);
       const fields = { operation: op, prompt: input.prompt, requestId: input.requestId, model,
         ...(op === 'continue' && { externalConversationId: input.externalConversationId, expectedTurnId: input.expectedTurnId }) };
-      const value = await run({ action: 'chat', accountId: id, taskId, input: fields }, signal, () => {
+      const value = await run({ action: 'chat', accountId: id, expectedIdentity, taskId, input: fields }, signal, () => {
+        if (account.identity !== expectedIdentity) throw new DirectError('IDENTITY_MISMATCH');
         authorize(report, model, op);
         if (typeof beforeSend !== 'function') throw new DirectError('NOT_AUTHORIZED');
         const allowed = beforeSend();
@@ -240,12 +261,14 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs = 1
       if (error?.remoteState === 'unknown') uncertainAccounts.add(id);
       throw error;
     } finally {
+      observations.delete(id);
       runningAccounts.delete(id);
     }
   }
 
   async function close() {
     lifetime.abort();
+    observations.clear();
     await Promise.allSettled([...active]);
   }
   return { probe, execute, close };

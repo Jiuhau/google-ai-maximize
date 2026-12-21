@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import { join, isAbsolute } from 'node:path';
-import { createDirectProvider } from '../src/gemini/direct.js';
+import { createDirectProvider, directDiagnostic } from '../src/gemini/direct.js';
 import { createProvider } from '../src/gemini/provider.js';
 import { createReceipt } from '../src/gemini/browser/receipt.js';
 
@@ -42,10 +43,12 @@ async function fixture(t, mode = 'ok', timeoutMs = 5000) {
             return emit({ok:true,result:{identity:mode === 'mismatch' ? 'other-binding' : 'opaque-binding',
               authenticated:true, model:'Auto', capabilities:{'gemini.chat':['new','continue']},
               windows: mode === 'no-quota' ? [] : [{kind:'5h',remainingPercent:50},{kind:'week',remainingPercent:80}],
-              paidFallbackDisabled:mode === 'billing' ? null : true, checkedAt:now, expiresAt:now+10000}});
+              paidFallbackDisabled:mode === 'billing' ? null : true, checkedAt:now, expiresAt:now+(mode === 'short-lived' ? 500 : 10000)}});
           }
           if (Object.keys(request.input).some(k => !['operation','prompt','requestId','model','externalConversationId','expectedTurnId'].includes(k))
-            || request.accountId !== 'test-account' || request.taskId !== 'task-1' || request.input.prompt !== '你好') process.exit(3);
+            || request.accountId !== 'test-account' || request.expectedIdentity !== 'opaque-binding' || request.taskId !== 'task-1' || request.input.prompt !== '你好') process.exit(3);
+          if (mode === 'binding-change') return emit({ok:false,error:{code:'BINDING_CHANGED', message:'private-sensitive-marker',
+            remoteState:'notStarted',retryable:false}});
           if (mode === 'unknown') return emit({ok:false,error:{code:'RATE_LIMITED', message:'private-sensitive-marker',
             remoteState:'unknown',retryable:false}});
           emit({ok:true,result:{text:'回复',externalConversationId:'conversation-1',turnId:'turn-2',
@@ -62,13 +65,16 @@ test('routes direct probe and dispatch through real JSON subprocesses, saves rec
   const { direct, home, launches } = await fixture(t);
   const provider = createProvider(home, { direct, browser: { probe() { assert.fail('browser'); } } });
   t.after(() => provider.close());
-  assert.equal((await provider.probe(account)).model, 'Auto');
+  const initial = await provider.probe(account);
+  assert.equal(initial.model, 'Auto');
+  assert.equal((await provider.probe(account)).checkedAt, initial.checkedAt);
+  assert.equal(launches(), 1);
   let sends = 0;
   const result = await provider.execute(account, 'gemini.chat', { ...input, unrelated: 'private-sensitive-marker' },
     { taskId: 'task-1', beforeSend() { sends++; } });
   assert.deepEqual(result, { text: '回复', externalConversationId: 'conversation-1', turnId: 'turn-2', model: 'Auto' });
   assert.equal(sends, 1);
-  assert.equal(launches(), 3);
+  assert.equal(launches(), 2);
   assert.equal(createReceipt(home, 'task-1').read().externalConversationId, 'conversation-1');
   await assert.rejects(provider.execute(account, 'gemini.chat', input, { taskId: 'task-1', beforeSend() {} }),
     { code: 'DUPLICATE_SUBMISSION', remoteState: 'unknown' });
@@ -124,4 +130,46 @@ test('continuation passes only conversation identifiers and validates the next t
   }, { taskId: 'task-1', beforeSend() {} });
   assert.equal(result.turnId, 'turn-2');
   assert.equal(result.externalConversationId, 'conversation-1');
+});
+
+test('cached evidence is cloned, scoped to the binding, and expires without extending TTL', async t => {
+  const { direct, launches } = await fixture(t, 'short-lived');
+  const first = await direct.probe(account);
+  first.windows[0].remainingPercent = 0;
+  const repeated = await direct.probe(account);
+  assert.equal(repeated.windows[0].remainingPercent, 50);
+  assert.equal(launches(), 1);
+  await delay(550);
+  const refreshed = await direct.probe(account);
+  assert.ok(refreshed.checkedAt > first.checkedAt);
+  assert.equal(launches(), 2);
+  await assert.rejects(direct.probe({ ...account, identity: 'other-binding' }), { code: 'IDENTITY_MISMATCH' });
+  assert.equal(launches(), 3);
+});
+
+test('worker rechecks chat binding and reports a changed identity without remote submission', async t => {
+  const { direct, launches } = await fixture(t, 'binding-change');
+  await direct.probe(account);
+  await assert.rejects(direct.execute(account, 'gemini.chat', input, { taskId: 'task-1', beforeSend() {} }),
+    { code:'IDENTITY_MISMATCH', remoteState:'notStarted' });
+  assert.equal(launches(), 2);
+  await direct.probe(account);
+  assert.equal(launches(), 3);
+});
+
+test('missing interpreter and dedicated login have distinct safe diagnostics', async t => {
+  const { direct, home } = await fixture(t, 'login');
+  await assert.rejects(direct.probe(account), error =>
+    error.code === 'LOGIN_REQUIRED' && directDiagnostic(error) === 'Direct Gemini login required.');
+  const original = process.env.GAM_DIRECT_PYTHON;
+  process.env.GAM_DIRECT_PYTHON = join(home, 'missing-python.exe');
+  const absent = createDirectProvider(home);
+  try {
+    await assert.rejects(absent.probe(account), error =>
+      error.code === 'NOT_INSTALLED' && directDiagnostic(error) === 'Direct Gemini worker or Python dependency not installed.');
+  } finally {
+    await absent.close();
+    if (original === undefined) delete process.env.GAM_DIRECT_PYTHON;
+    else process.env.GAM_DIRECT_PYTHON = original;
+  }
 });
