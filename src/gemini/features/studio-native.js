@@ -168,5 +168,3 @@ export function artifact(ctx, filename, mimeType, bytes) {
     throw new BrowserError('Native Studio artifact empty or exceeds supported size.');
   return { path: ctx.writeArtifact(filename, bytes), filename, mimeType, sizeBytes: bytes.length };
 }
-
-

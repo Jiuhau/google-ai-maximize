@@ -6,6 +6,23 @@ import { execute as learning } from '../src/gemini/features/learning.js';
 import { studioPage } from '../src/gemini/features/studio-native.js';
 
 const identity = 'a'.repeat(64);
+function pdfFixture() {
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>',
+  ];
+  let pdf = '%PDF-1.7\n';
+  const offsets = objects.map((object, i) => {
+    const offset = pdf.length;
+    pdf += (i + 1) + ' 0 obj\n' + object + '\nendobj\n';
+    return offset;
+  });
+  const xref = pdf.length;
+  pdf += 'xref\n0 4\n0000000000 65535 f \n';
+  for (const offset of offsets) pdf += String(offset).padStart(10, '0') + ' 00000 n \n';
+  return Buffer.from(pdf + 'trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n');
+}
 function fixture(name, operation, result, options = {}) {
   const events = [];
   let composes = 0;
@@ -29,7 +46,7 @@ function fixture(name, operation, result, options = {}) {
     async download(selector) {
       events.push('download');
       assert.match(selector, /slides-panel.*data-native-export/);
-      return options.bytes ?? Buffer.from('%PDF-1.7\n%%EOF\n');
+      return options.bytes ?? pdfFixture();
     },
   };
   return {
@@ -107,4 +124,3 @@ test('native quiz and flashcards require exposed answers', async () => {
   await assert.rejects(learning(fixture('gemini.learning', 'storybook', { ...native, kind: 'storybook',
     rows: [{ id: 'p1', text: 'Story', image: 'https://example.invalid/image.png' }] })), /illustration/);
 });
-

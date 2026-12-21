@@ -43,6 +43,13 @@ export async function execute(ctx) {
     || !bytes.subarray(0, 8).toString().match(/^%PDF-\d\.\d$/)
     || !/%%EOF\s*$/.test(bytes.subarray(-1024).toString('latin1')))
     throw new BrowserError('Native slides download is not a complete PDF.');
+  const pdf = bytes.toString('latin1');
+  const xref = /startxref\s+(\d+)\s+%%EOF\s*$/.exec(pdf);
+  // The supported subset is a conventional PDF with visible page objects and
+  // a classic cross-reference table. Compressed page trees require a parser.
+  if (!xref || pdf.slice(Number(xref[1]), Number(xref[1]) + 4) !== 'xref'
+    || [...pdf.matchAll(/\/Type\s*\/Page\b/g)].length !== rows.length)
+    throw new BrowserError('Native PDF page count or cross-reference could not be verified.');
   return {
     externalId, externalConversationId, versionId,
     ...(input.operation === 'export' && { format: 'pdf' }),
@@ -50,5 +57,3 @@ export async function execute(ctx) {
     artifacts: [artifact(ctx, 'slides.pdf', 'application/pdf', bytes)],
   };
 }
-
-
