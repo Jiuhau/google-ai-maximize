@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { manageAccounts, OnboardError } from './gemini/onboard.js';
 
-const usage = 'Usage: accounts-cli.js list | add <alias> --browser <unique-label> [--profile 0] | check <alias> | enable <alias> | disable <alias> | prioritize <alias> | accept <alias> <tool> <operation> --record <reference> | revoke <alias> <tool> <operation>';
+const usage = 'Usage: accounts-cli.js list | add <alias> --browser <unique-label> [--profile 0] | direct-check <alias> | direct-add <alias> | check <alias> | enable <alias> | disable <alias> | prioritize <alias> | accept <alias> <tool> <operation> --record <reference> | revoke <alias> <tool> <operation>';
 
 async function confirmAcceptance(scope) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) return false;
@@ -25,7 +25,7 @@ async function confirmAcceptance(scope) {
 export async function runAccountsCli(args, {
   home = path.resolve(process.env.GAM_HOME || path.join(
     process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Google AI Maximize')),
-  stdout = console.log, stderr = console.error, open, inspect, probeModes, confirm = confirmAcceptance,
+  stdout = console.log, stderr = console.error, open, inspect, probeModes, directProvider, confirm = confirmAcceptance,
 } = {}) {
   try {
     let command;
@@ -39,7 +39,7 @@ export async function runAccountsCli(args, {
       const add = action === 'add' && positionals.length === 2 && values.browser
         && !values.record && new Set(options.map(token => token.name)).size === options.length;
       const list = action === 'list' && positionals.length === 1 && !options.length;
-      const manage = ['check', 'enable', 'disable', 'prioritize'].includes(action)
+      const manage = ['direct-check', 'direct-add', 'check', 'enable', 'disable', 'prioritize'].includes(action)
         && positionals.length === 2 && !options.length;
       const accept = action === 'accept' && positionals.length === 4 && options.length === 1 && values.record;
       const revoke = action === 'revoke' && positionals.length === 4 && !options.length;
@@ -48,7 +48,7 @@ export async function runAccountsCli(args, {
     } catch {
       throw new OnboardError(usage);
     }
-    stdout(JSON.stringify(await manageAccounts(home, command, { open, inspect, probeModes, confirm }), null, 2));
+    stdout(JSON.stringify(await manageAccounts(home, command, { open, inspect, probeModes, directProvider, confirm }), null, 2));
     return 0;
   } catch (error) {
     stderr(error instanceof OnboardError ? error.message : 'Local account management failed.');

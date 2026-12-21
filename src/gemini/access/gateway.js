@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { accountReader, activatesSchedule, assess, routes, unavailable } from './accounts.js';
+import { accountReader, activatesSchedule, assess, routes, unavailable, directProbeReason } from './accounts.js';
 import { conversations, failure } from './conversations.js';
 import { permissionDiagnostic } from '../browser/session.js';
 import { requiresConsent, consumeConsent } from '../consent.js';
@@ -52,10 +52,17 @@ function checkSwitch(assertEnabled) {
 
 // Reasons are constructed here or by assess(), which emits only fixed strings.
 function probePermissionReason(status) {
-  return status?.reason?.startsWith('BrowserSkill permission_denied') ? status.reason : undefined;
+  return status?.transport === 'gemini-webapi' ? status.reason
+    : status?.reason?.startsWith('BrowserSkill permission_denied') ? status.reason : undefined;
 }
 
-export function createAccess(home, provider, definitions) {
+export function createAccess(home, provider, definitions, {
+  loadDirect = async () => (await import('../direct.js')).createDirectProvider(home),
+} = {}) {
+  let direct;
+  function adapter(account) {
+    return account.transport === 'gemini-webapi' ? (direct ??= Promise.resolve().then(loadDirect)) : provider;
+  }
   const implemented = routes(definitions);
   const read = accountReader(home, definitions);
   const history = conversations(home);
@@ -103,10 +110,12 @@ export function createAccess(home, provider, definitions) {
     const reason = disabled(account) ?? history.blocked(account);
     if (reason) return unavailable(account, reason);
     try {
-      const result = await provider.probe(structuredClone(account), { signal });
+      const result = await (await adapter(account)).probe(structuredClone(account), { signal });
       return assess(account, result, implemented);
     } catch (error) {
-      return unavailable(account, permissionDiagnostic(error) ?? 'Account probe failed');
+      return unavailable(account, account.transport === 'gemini-webapi'
+        ? directProbeReason(error)
+        : permissionDiagnostic(error) ?? 'Account probe failed');
     }
   }
 
@@ -300,10 +309,10 @@ export function createAccess(home, provider, definitions) {
       }
       let response;
       try {
-        response = await provider.execute(structuredClone(account), name, providerInput(input, previous, origin),
+        response = await (await adapter(account)).execute(structuredClone(account), name, providerInput(input, previous, origin),
           { signal: combined, writeArtifact: files.write, readAsset, taskId, beforePrepare, beforeSend, confirmed });
       } catch (error) {
-        const diagnostic = permissionDiagnostic(error);
+        const diagnostic = account.transport === 'gemini-webapi' ? directProbeReason(error) : permissionDiagnostic(error);
         if (readOnly) throw failure(503, diagnostic ?? 'Gemini query failed');
         if (error?.remoteState === 'notStarted') {
           history.clear(account);
@@ -313,7 +322,7 @@ export function createAccess(home, provider, definitions) {
           : 'Gemini submission needs reconciliation', 'unknown');
       }
       try {
-        if (consentRequired && !dispatched) throw failure(503, 'Missing dispatch check', 'unknown');
+        if ((consentRequired || account.transport === 'gemini-webapi') && !dispatched) throw failure(503, 'Missing dispatch check', 'unknown');
         assets.verify();
         return history.finish({ account, previous, name, input, expectedModel: status.model,
           result: response, outputs: files, refs, origin, readOnly });
@@ -345,7 +354,7 @@ export function createAccess(home, provider, definitions) {
       shutdown.abort();
       closing = Promise.all(tails.values()).then(async () => {
         history.close();
-        await provider.close?.();
+        await Promise.allSettled([provider, direct].map(async pending => (await pending)?.close?.()));
       });
     }
     return closing;

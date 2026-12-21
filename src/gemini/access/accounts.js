@@ -27,6 +27,23 @@ export function routes(registry) {
 
 export const implemented = routes(definitions);
 
+export const directAlias = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/)
+  .refine(id => !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(id));
+export const directIdentity = z.string().regex(/^[a-f0-9]{64}$/);
+
+export function directProbeReason(error) {
+  switch (error?.code) {
+    case 'LOGIN_REQUIRED': return 'LOGIN_REQUIRED: Dedicated SDK login required';
+    case 'IDENTITY_MISMATCH': return 'SDK account identity mismatch';
+    case 'NOT_INSTALLED':
+    case 'ERR_MODULE_NOT_FOUND': return 'SDK worker or dependency unavailable';
+    case 'WORKER_TIMEOUT': return 'SDK account probe timed out';
+    case 'QUOTA_UNKNOWN': return 'SDK quota evidence unavailable or expired';
+    case 'INVALID_RESPONSE': return 'SDK probe returned invalid evidence';
+    default: return 'SDK account probe failed. Check dedicated SDK setup and login.';
+  }
+}
+
 const label = z.string().min(1).max(256).regex(/^[^\s@\p{Cc}]+$/u);
 export const acceptanceSchema = z.record(z.string(), z.strictObject({
   binding: z.string().regex(/^[a-f0-9]{64}$/),
@@ -41,16 +58,17 @@ export function acceptanceBinding(account, name, op) {
 }
 
 export function effectiveVerified(account) {
+  if (account.transport === 'gemini-webapi' && account.acceptance === undefined) return {};
   if (account.acceptance === undefined) return account.verified ?? {};
-  if (account.transport && account.transport !== 'browser') return {};
+  if (account.transport && account.transport !== 'browser' && account.transport !== 'gemini-webapi') return {};
   return Object.fromEntries(Object.entries(account.verified ?? {}).map(([name, ops]) => [
-    name, ops.filter(op => account.acceptance[name + '.' + op]?.binding === acceptanceBinding(account, name, op)),
+    name, ops.filter(op => (account.transport !== 'gemini-webapi' || name === 'gemini.chat') && account.acceptance[name + '.' + op]?.binding === acceptanceBinding(account, name, op)),
   ]).filter(([, ops]) => ops.length));
 }
 
 const accountSchema = z.strictObject({
   id: label,
-  transport: z.enum(['browser', 'local']).default('browser'),
+  transport: z.enum(['browser', 'local', 'gemini-webapi']).default('browser'),
   browser: z.string().min(1).max(256).regex(/^[^\p{Cc}]+$/u).refine(v => v.trim() === v).optional(),
   endpoint: z.string().regex(/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/)
     .refine(v => Number(v.split(':').at(-1)) <= 65535).optional(),
@@ -62,7 +80,9 @@ const accountSchema = z.strictObject({
   verified: z.record(z.string(), z.array(z.string())).default({}),
 }).refine(a => a.transport === 'local'
   ? Boolean(a.endpoint && a.tokenEnv)
-  : Boolean(a.browser && !a.endpoint && !a.tokenEnv));
+  : a.transport === 'gemini-webapi'
+    ? !a.browser && !a.profile && !a.endpoint && !a.tokenEnv && directAlias.safeParse(a.id).success && directIdentity.safeParse(a.identity).success
+    : Boolean(a.browser && !a.endpoint && !a.tokenEnv));
 const configSchema = z.strictObject({ accounts: z.array(accountSchema) });
 
 export function accountReader(home, definitions) {
@@ -118,7 +138,7 @@ const probeSchema = z.object({
     kind: z.enum(['5h', 'week']),
     remainingPercent: z.number().min(0).max(100),
     resetAt: z.iso.datetime({ offset: true }).optional(),
-  })).length(2),
+  })).max(2),
 });
 const capabilitySchema = z.object({
   capabilities: z.record(z.string(), z.array(z.string())),
@@ -127,7 +147,7 @@ const capabilitySchema = z.object({
 
 export function unavailable(account, reason) {
   return {
-    id: account.id, enabled: account.enabled, paidFallbackAllowed: false,
+    id: account.id, ...(account.transport === 'gemini-webapi' && { transport: account.transport }), enabled: account.enabled, paidFallbackAllowed: false,
     quotaState: 'unknown', balanceState: 'error', supportedOperations: {}, reason,
   };
 }
@@ -139,13 +159,19 @@ export function assess(account, response, registry = implemented) {
   if (!result.success || result.data.identity !== account.identity) {
     return unavailable(account, 'Account or quota verification failed');
   }
+  const direct = account.transport === 'gemini-webapi';
+  if (direct && response.authenticated !== true) return unavailable(account, 'SDK login not verified');
   const { windows, checkedAt, expiresAt } = result.data;
+  if (direct && (checkedAt === undefined || expiresAt === undefined)) {
+    return unavailable(account, 'Missing SDK evidence timestamps');
+  }
   // Untimed providers report a fresh observation. Never restart a provider's TTL on receipt.
   if ((checkedAt === undefined) !== (expiresAt === undefined) || checkedAt > now) {
     return unavailable(account, 'Invalid quota timestamps');
   }
   const observed = checkedAt ?? now;
-  if (new Set(windows.map(w => w.kind)).size !== 2) return unavailable(account, 'Incomplete quota windows');
+  if (!direct && windows.length !== 2) return unavailable(account, 'Account or quota verification failed');
+  if (new Set(windows.map(w => w.kind)).size !== 2) return unavailable(account, direct ? 'SDK quota evidence unavailable or incomplete' : 'Incomplete quota windows');
   const expires = Math.min(observed + 15_000, expiresAt ?? Infinity,
     ...windows.filter(w => w.resetAt).map(w => Date.parse(w.resetAt)));
   if (!(expires > Date.now())) return unavailable(account, 'Expired quota evidence');
@@ -155,8 +181,9 @@ export function assess(account, response, registry = implemented) {
   const { capabilities, model } = features.data ?? {};
   const supportedOperations = {};
   const billingSafe = response.paidFallbackDisabled === true;
-  if (billingSafe && !exhausted && features.success) {
+  if (billingSafe && !exhausted && features.success && (!direct || model)) {
     for (const [name, ops] of registry) {
+      if (direct && name !== 'gemini.chat') continue;
       const supported = ops.filter(op => account.verified[name]?.includes(op) && capabilities[name]?.includes(op)
         && (!activatesSchedule(name, op) || response.schedulePaidFallbackDisabled === true));
       if (supported.length) supportedOperations[name] = supported;
@@ -165,9 +192,10 @@ export function assess(account, response, registry = implemented) {
   let reason;
   if (!billingSafe) reason = 'Paid fallback is enabled or unverified';
   else if (exhausted) reason = 'Quota exhausted';
+  else if (direct && (!features.success || !model || !capabilities['gemini.chat']?.some(op => ['new', 'continue'].includes(op)))) reason = 'SDK chat capability or model unavailable';
   else if (!Object.keys(supportedOperations).length) reason = 'No verified operation available';
   return {
-    id: account.id, enabled: true, paidFallbackAllowed: false, quotaBucketId: 'gemini',
+    id: account.id, ...(direct && { transport: account.transport }), enabled: true, paidFallbackAllowed: false, quotaBucketId: 'gemini',
     quotaState: exhausted ? 'exhausted' : 'available', balanceState: 'reported',
     windows, checkedAt: new Date(observed).toISOString(), expiresAt: new Date(expires).toISOString(),
     supportedOperations, ...(model && { model }), ...(reason && { reason }),

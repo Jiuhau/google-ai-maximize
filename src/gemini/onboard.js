@@ -3,7 +3,7 @@ import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { assess, acceptanceSchema, acceptanceBinding, effectiveVerified } from './access/accounts.js';
+import { assess, acceptanceSchema, acceptanceBinding, effectiveVerified, directAlias, directProbeReason } from './access/accounts.js';
 import { definitions } from './contracts.js';
 import { loadFeatures, probeNativeModes, supportsTransfer } from './features/index.js';
 import { inspectAccount, eligibility } from './provider.js';
@@ -15,10 +15,12 @@ const alias = z.string().min(1).max(256).regex(/^[^\s@\p{Cc}]+$/u);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const schema = z.looseObject({
   accounts: z.array(z.looseObject({
-    id: alias, browser: z.string().min(1).max(256).refine(v => v.trim() === v && !/\p{Cc}/u.test(v)),
+    id: alias, browser: z.string().min(1).max(256).refine(v => v.trim() === v && !/\p{Cc}/u.test(v)).optional(),
     profile: z.string().regex(/^\d+$/).optional(), identity: alias,
     acceptance: acceptanceSchema.optional(), enabled: z.boolean().optional(), verified: z.record(z.string(), z.array(z.string())).optional(),
-  })),
+  }).refine(a => a.transport === 'gemini-webapi'
+    ? !a.browser && !a.profile && directAlias.safeParse(a.id).success && digest.safeParse(a.identity).success
+    : Boolean(a.browser))),
 });
 
 function targetKey(account) {
@@ -26,7 +28,7 @@ function targetKey(account) {
 }
 
 function assertUnique(accounts) {
-  for (const keys of [accounts.map(a => a.id), accounts.map(a => a.identity), accounts.map(targetKey)]) {
+  for (const keys of [accounts.map(a => a.id), accounts.map(a => a.identity), accounts.filter(a => a.transport !== 'gemini-webapi').map(targetKey)]) {
     if (new Set(keys).size !== keys.length) fail('Duplicate account alias, identity or browser/profile binding.');
   }
 }
@@ -101,7 +103,7 @@ function historyReason(home, account) {
 function localStatus(account) {
   const enabled = account.enabled === true;
   const verified = Object.values(effectiveVerified(account)).some(ops => ops.length);
-  return { id: account.id, enabled, reason: !enabled ? 'Disabled'
+  return { id: account.id, transport: account.transport ?? 'browser', enabled, reason: !enabled ? 'Disabled'
     : !verified ? 'No verified operation available' : 'Run check for current quota and eligibility' };
 }
 
@@ -181,15 +183,43 @@ async function diagnoseOperations(account, sample, signal, probeModes) {
   return { implemented, visible, capabilities };
 }
 
+async function observeDirect(home, account, injected) {
+  const signal = AbortSignal.timeout(20000);
+  let provider;
+  let sample;
+  try {
+    provider = injected ?? (await import('./direct.js')).createDirectProvider(home);
+    sample = await provider.probe(structuredClone(account), { signal });
+    signal.throwIfAborted();
+  } catch (error) {
+    fail(signal.aborted ? 'SDK probe timed out.' : directProbeReason(error));
+  } finally {
+    if (!injected) {
+      try { await provider?.close?.(); } catch { fail('SDK probe cleanup failed.'); }
+    }
+  }
+  if (sample?.authenticated !== true || !digest.safeParse(sample.identity).success) fail('SDK login or identity not verified.');
+  if (account.identity && sample.identity !== account.identity) fail('SDK account identity mismatch.');
+  if (!Number.isSafeInteger(sample.checkedAt) || !Number.isSafeInteger(sample.expiresAt)
+      || sample.checkedAt > Date.now() || sample.expiresAt <= Date.now()
+      || sample.checkedAt + 15000 <= Date.now()) fail('SDK login evidence expired or invalid.');
+  const implemented = { 'gemini.chat': ['new', 'continue'] };
+  const visible = { 'gemini.chat': implemented['gemini.chat'].filter(op =>
+    Array.isArray(sample.capabilities?.['gemini.chat']) && sample.capabilities['gemini.chat'].includes(op)) };
+  return { ...sample, diagnostic: { implemented, visible, capabilities: visible } };
+}
+
 function status(account, sample, blocked) {
-  const paidFallbackState = ['disabled', 'zero-no-recharge'].includes(sample.billingState) ? 'disabled'
+  const direct = account.transport === 'gemini-webapi';
+  const paidFallbackState = direct ? (sample.paidFallbackDisabled === true ? 'disabled' : sample.paidFallbackDisabled === false ? 'enabled' : 'unknown')
+    : ['disabled', 'zero-no-recharge'].includes(sample.billingState) ? 'disabled'
     : sample.billingState === 'enabled' ? 'enabled' : 'unknown';
   const diagnostic = sample.diagnostic ?? {};
   const verified = effectiveVerified(account);
   let assessed;
   let eligible = {};
   try {
-    const report = eligibility(sample, diagnostic.capabilities ?? {}).report;
+    const report = direct ? sample : eligibility(sample, diagnostic.capabilities ?? {}).report;
     assessed = assess({ ...account, enabled: true, verified }, report);
     eligible = assess({ ...account, enabled: true, verified: diagnostic.implemented ?? {} }, report).supportedOperations;
   } catch {
@@ -208,12 +238,13 @@ function status(account, sample, blocked) {
   }));
   const available = operations.some(op => op.callable);
   return {
-    id: account.id, enabled: account.enabled === true, quotaState: assessed.quotaState,
+    id: account.id, ...(direct && { transport: account.transport, authenticated: true }), enabled: account.enabled === true, quotaState: assessed.quotaState,
     paidFallbackState, operations,
     ...(assessed.windows && { windows: assessed.windows.map(window => ({ ...window, usedPercent: 100 - window.remainingPercent })) }),
     ...(assessed.checkedAt && { checkedAt: assessed.checkedAt }),
     available, runtimeAvailability: available ? 'unknown' : 'unavailable',
-    reason: blocked ?? (paidFallbackState !== 'disabled' ? 'Paid fallback is enabled or unverified'
+    reason: blocked ?? (direct && assessed.quotaState === 'unknown' ? assessed.reason
+      : paidFallbackState !== 'disabled' ? 'Paid fallback is enabled or unverified'
       : assessed.quotaState !== 'available' ? assessed.reason
       : account.enabled !== true ? 'Disabled' : assessed.reason ?? 'Account quota eligible; service checks actual capabilities and switches'),
   };
@@ -221,7 +252,7 @@ function status(account, sample, blocked) {
 
 // The service holds this same SQLite lock for its lifetime. Management commands
 // refuse concurrent writers and avoid overlapping a service-owned browser session.
-export async function manageAccounts(home, command, { open = openSession, inspect = inspectAccount, probeModes = probeNativeModes, confirm } = {}) {
+export async function manageAccounts(home, command, { open = openSession, inspect = inspectAccount, probeModes = probeNativeModes, directProvider, confirm } = {}) {
   const filename = path.join(home, 'accounts.json');
   if (command.action === 'list') return load(snapshot(filename)).accounts.map(localStatus);
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -237,6 +268,21 @@ export async function manageAccounts(home, command, { open = openSession, inspec
     if (!alias.safeParse(id).success) fail('Invalid account alias.');
     const index = data.accounts.findIndex(a => a.id === id);
     let account = data.accounts[index];
+    if (action === 'direct-check' || action === 'direct-add') {
+      if (!directAlias.safeParse(id).success) fail('Invalid SDK account alias.');
+      if (account && (action === 'direct-add' || account.transport !== 'gemini-webapi')) fail('Account alias already exists.');
+      const candidate = account ?? { id, transport: 'gemini-webapi', enabled: false, verified: {}, acceptance: {} };
+      const sample = await observeDirect(home, candidate, directProvider);
+      const bound = { ...candidate, identity: sample.identity };
+      const blocked = historyReason(home, bound);
+      if (action === 'direct-add') {
+        if (blocked) fail(blocked);
+        data.accounts.push(bound);
+        assertUnique(data.accounts);
+        save(filename, source, data);
+      }
+      return { ...status(bound, sample, blocked), registered: Boolean(account || action === 'direct-add') };
+    }
     if (action === 'add') {
       if (account) fail('Account alias already exists.');
       account = { id, browser, ...(profile !== undefined && { profile }), enabled: false, verified: {}, acceptance: {} };
@@ -254,9 +300,12 @@ export async function manageAccounts(home, command, { open = openSession, inspec
       return status(account, sample);
     }
     if (!account) fail('Account alias not found.');
-    if (['check', 'accept'].includes(action) && account.transport && account.transport !== 'browser') fail('Browser account required.');
+    if (['check', 'accept'].includes(action) && account.transport && account.transport !== 'browser' && account.transport !== 'gemini-webapi') fail('Supported account required.');
+    const observeBound = () => account.transport === 'gemini-webapi'
+      ? observeDirect(home, account, directProvider)
+      : observe(account, open, inspect, (a, s, signal) => diagnoseOperations(a, s, signal, probeModes));
     if (action === 'check') {
-      const sample = await observe(account, open, inspect, (a, s, signal) => diagnoseOperations(a, s, signal, probeModes));
+      const sample = await observeBound();
       if (snapshot(filename) !== source) fail('Account configuration changed concurrently. Retry after checking it.');
       return status(account, sample, historyReason(home, account));
     }
@@ -267,12 +316,12 @@ export async function manageAccounts(home, command, { open = openSession, inspec
       if (action === 'accept') {
         if (!record || !/^[a-zA-Z0-9._-]{1,128}$/.test(record)) fail('Supply a non-secret independent acceptance record reference.');
         const blocked = historyReason(home, account);
-        const sample = await observe(account, open, inspect, (a, s, signal) => diagnoseOperations(a, s, signal, probeModes));
+        const sample = await observeBound();
         const row = status(account, sample, blocked).operations?.find(op => op.name === name && op.operation === operation);
         if (!row?.eligible) fail('Operation lacks current eligibility or implementation; diagnosis only.');
         if (!await confirm?.({ id, name, operation, record })) fail('Local acceptance registration cancelled.');
         // Recheck after the human has reviewed the independent record.
-        const latest = await observe(account, open, inspect, (a, s, signal) => diagnoseOperations(a, s, signal, probeModes));
+        const latest = await observeBound();
         if (!status(account, latest, historyReason(home, account)).operations?.find(op =>
           op.name === name && op.operation === operation)?.eligible) fail('Eligibility changed; registration cancelled.');
         account.acceptance ??= {};
