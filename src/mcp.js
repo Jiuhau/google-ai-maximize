@@ -1,0 +1,108 @@
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import {
+  CallToolRequestSchema,
+  ErrorCode,
+  ListResourcesRequestSchema,
+  ListResourceTemplatesRequestSchema,
+  ListToolsRequestSchema,
+  McpError,
+  ReadResourceRequestSchema,
+} from '@modelcontextprotocol/sdk/types.js';
+import { z } from 'zod/v4';
+
+export function createMcpHandler({ listTools, submit, getTask }) {
+  return async function handleMcp(req, res, body) {
+    if (req.method !== 'POST') {
+      res.writeHead(405, { Allow: 'POST', 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        error: { code: -32000, message: 'Method not allowed' },
+        id: null,
+      }));
+      return;
+    }
+
+    const server = new Server(
+      { name: 'google-ai-maximize', version: '0.1.0' },
+      { capabilities: { tools: {}, resources: {} } },
+    );
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    });
+
+    server.setRequestHandler(ListToolsRequestSchema, async () => ({
+      tools: (await listTools()).map(({ name, description, inputSchema }) => ({
+        name,
+        description,
+        inputSchema: z.toJSONSchema(inputSchema, { io: 'input' }),
+      })),
+    }));
+
+    server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+      if (params.task) {
+        throw new McpError(ErrorCode.InvalidParams, 'MCP task augmentation is unavailable');
+      }
+      const tool = (await listTools()).find(item => item.name === params.name);
+      if (!tool) {
+        throw new McpError(ErrorCode.InvalidParams, 'Tool unavailable: ' + params.name);
+      }
+      const input = await tool.inputSchema.safeParseAsync(params.arguments ?? {});
+      if (!input.success) {
+        throw new McpError(ErrorCode.InvalidParams, input.error.message);
+      }
+
+      try {
+        const task = await submit(tool.name, input.data);
+        return { content: [{ type: 'text', text: JSON.stringify(task) }] };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }],
+        };
+      }
+    });
+
+    server.setRequestHandler(ListResourcesRequestSchema, () => ({ resources: [] }));
+    server.setRequestHandler(ListResourceTemplatesRequestSchema, () => ({
+      resourceTemplates: [{
+        name: 'task',
+        uriTemplate: 'tasks:///{id}',
+        mimeType: 'application/json',
+      }],
+    }));
+    server.setRequestHandler(ReadResourceRequestSchema, async ({ params }) => {
+      const match = /^tasks:\/\/\/([^/?#]+)$/.exec(params.uri);
+      let id;
+      try {
+        id = match && decodeURIComponent(match[1]);
+      } catch {
+        throw new McpError(ErrorCode.InvalidParams, 'Invalid task URI');
+      }
+      if (!id) {
+        throw new McpError(ErrorCode.InvalidParams, 'Invalid task URI');
+      }
+
+      const task = await getTask(id);
+      if (task == null) {
+        throw new McpError(-32002, 'Task not found', { uri: params.uri });
+      }
+      return {
+        contents: [{
+          uri: params.uri,
+          mimeType: 'application/json',
+          text: JSON.stringify(task),
+        }],
+      };
+    });
+
+    try {
+      await server.connect(transport);
+      // JSON response mode completes the response before the request handler returns.
+      await transport.handleRequest(req, res, body);
+    } finally {
+      await server.close();
+    }
+  };
+}

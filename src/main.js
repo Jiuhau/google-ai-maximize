@@ -1,0 +1,119 @@
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { runCli } from './cli.js';
+
+function writeConnection(home, connection) {
+  const file = path.join(home, 'connection.json');
+  const temporary = path.join(home, `connection-${randomBytes(8).toString('hex')}.tmp`);
+  try {
+    writeFileSync(temporary, JSON.stringify(connection) + '\n', { mode: 0o600, flag: 'wx' });
+    renameSync(temporary, file);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+
+async function serve() {
+  const [
+    { DatabaseSync },
+    { createStore },
+    { echoTool },
+    { createTasks },
+    { createMcpHandler },
+    { createHandler },
+  ] = await Promise.all([
+    import('node:sqlite'),
+    import('./store.js'),
+    import('./tools/echo.js'),
+    import('./tasks.js'),
+    import('./mcp.js'),
+    import('./http.js'),
+  ]);
+  const home = path.resolve(process.env.GAM_HOME || path.join(
+    process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
+    'Google AI Maximize',
+  ));
+  mkdirSync(home, { recursive: true });
+
+  const lock = new DatabaseSync(path.join(home, 'instance-lock.sqlite'));
+  let store;
+  let tasks;
+  let server;
+  try {
+    // SQLite releases this transaction even when the process terminates unexpectedly.
+    try {
+      lock.exec('BEGIN EXCLUSIVE');
+    } catch (error) {
+      if (error.errcode === 5 || error.errcode === 6) {
+        throw new Error('Google AI Maximize 已在此数据目录运行，请使用现有服务。');
+      }
+      throw error;
+    }
+    store = createStore(path.join(home, 'tasks.sqlite'), [echoTool]);
+    store.interrupt();
+    tasks = createTasks(store, home);
+    const mcp = createMcpHandler({
+      listTools: store.listTools,
+      submit: tasks.submit,
+      getTask: tasks.getTask,
+    });
+    const token = randomBytes(32).toString('hex');
+    server = http.createServer(createHandler({ store, tasks, mcp, token }));
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const url = `http://127.0.0.1:${server.address().port}`;
+    writeConnection(home, { url, token });
+    console.error('Google AI Maximize 已就绪。');
+    console.error(`MCP 地址 ${url}/mcp`);
+    console.error(`连接文件 ${path.join(home, 'connection.json')}`);
+    console.error('保持此终端运行。在另一个终端执行 node src/main.js status 查看连接信息，按 Ctrl+C 停止服务。');
+
+    let stop;
+    let fail;
+    try {
+      await new Promise((resolve, reject) => {
+        stop = resolve;
+        fail = reject;
+        process.once('SIGINT', stop);
+        process.once('SIGTERM', stop);
+        server.once('error', fail);
+      });
+    } finally {
+      process.off('SIGINT', stop);
+      process.off('SIGTERM', stop);
+      server.off('error', fail);
+    }
+  } finally {
+    // Stop accepting requests, settle the tasks, then close persistence and release the lock.
+    try {
+      const closed = server?.listening ? new Promise((resolve) => server.close(resolve)) : undefined;
+      try {
+        await tasks?.close();
+      } finally {
+        await closed;
+      }
+    } finally {
+      try {
+        store?.close();
+      } finally {
+        lock.close();
+      }
+    }
+  }
+}
+
+try {
+  const args = process.argv.slice(2);
+  if (args[0] === 'serve') {
+    await serve();
+  } else {
+    await runCli(args);
+  }
+} catch (error) {
+  console.error(error.message ?? String(error));
+  process.exitCode = 1;
+}
