@@ -10,7 +10,7 @@ TIMEOUT = av.TIMEOUT
 DEFERRED = True
 VOCALS = {"song": (2, 27), "instrumental": (1, 26)}  # vocal code, web tool chip
 
-default_model = media.flash_model
+default_model = media.auto_model
 
 
 def meta(data):

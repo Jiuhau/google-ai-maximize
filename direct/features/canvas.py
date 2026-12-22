@@ -33,7 +33,7 @@ EXTENSIONS = {"html": "html", "css": "css", "javascript": "js", "js": "js", "typ
 FENCE = re.compile(r"^```[^\n]*\n(.*?)\n?```$", re.DOTALL)
 
 
-default_model = media.flash_model
+default_model = media.auto_model
 
 
 def layout(inner, headers):

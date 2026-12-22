@@ -334,7 +334,7 @@ async def handle(request, limit, announce=None):
             options = {}
             if request["action"] == "search":
                 options = dict(extra=ask.grounding, rewrite=media.web_tool(ask.SEARCH_TOOL),
-                               default_model=media.flash_model(models))
+                               default_model=media.auto_model(models))
             elif request["action"] == "analyze":
                 options = dict(attachment=attachment[:2], extra=ask.remember(attachment[2]))
             return await submit(client, vault, state, data, previous, models, expected, **options)

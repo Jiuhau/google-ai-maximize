@@ -58,10 +58,13 @@ test('only explicit usage-limit wording counts as a daily tool limit', () => {
 test('the words of an empty-handed reply only pick its message', () => {
   for (const [code, texts] of Object.entries({
     REFUSED: ['我只是一个文本 AI，在这方面没法帮到你。', '我只是一个语言模型，不具备这方面的信息或能力，因此没法帮到你。',
+      '我是一个语言模型，这超出了我的设计用途。', '我是一个文本 AI，这超出了我的能力范围。',
+      '身为一个语言模型，我没办法提供这方面的帮助。', '我只会生成文本，你提出的问题超出了我的程序逻辑范畴。',
+      '作为一个大语言模型，我画不了图。', "I'm a language model, so that's beyond me.",
       '抱歉，我无法为你生成这张图片。', 'I’m just a language model and can’t help with that.'],
     TOOL_LIMIT: ['当前回合的工具调用次数已达上限，暂时无法直接调用图片生成功能为你生成图片。'],
     CAPACITY_BUSY: ['抱歉，当前视频生成需求激增，系统已达到容量上限，请稍后再试。', '这次没能完成（后端处理超时/繁忙），请稍后再试。'],
-    NO_DELIVERABLE: ['通常我可以提供这类帮助，但我似乎无权访问该内容。您可以重试或提出其他需求。', '出了点问题。请重试。',
+    NO_DELIVERABLE: ['这张图片超出了画布范围，请重试。', '这是一份关于语言模型的介绍。', '通常我可以提供这类帮助，但我似乎无权访问该内容。您可以重试或提出其他需求。', '出了点问题。请重试。',
       '已创建。', '```json\n{"note":"系统繁忙"}\n```', '这是一份介绍。' + '内容'.repeat(400) + '系统已达到容量上限',
       '', undefined],
   })) for (const text of texts) assert.equal(failureCode(text), code, String(text));
