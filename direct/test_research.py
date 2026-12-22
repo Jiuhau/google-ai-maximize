@@ -11,6 +11,7 @@ from curl_cffi.requests import AsyncSession
 from curl_cffi.requests.exceptions import ReadTimeout
 from gemini_webapi.constants import Endpoint, GRPC
 
+import media
 import test_worker
 from test_worker import Response, Wire, worker
 from vault import Vault
@@ -40,6 +41,7 @@ class ResearchWire(Wire):
         self.turns = []
         self.reads = []
         self.prompts = []
+        self.modes = []  # (model selector in the header, model number in the body) of each message
         self.lose = None  # drop the reply to this stage after Google accepted it
 
     def complete(self):
@@ -60,6 +62,8 @@ class ResearchWire(Wire):
         prompt, metadata, research = native[0][0], native[2], native[49]
         self.posts.append(metadata)
         self.prompts.append((prompt, research))
+        selector = (kwargs.get("headers") or {}).get(media.MODEL_HEADER)
+        self.modes.append((selector and json.loads(selector)[4], native[79]))
         if self.mode == "limit":
             return self.frame([["wrb.fr", None, None, None, None, [None, None, [[None, [1037]]]]]])
         if not metadata[0]:
@@ -152,6 +156,26 @@ class ResearchTests(unittest.TestCase):
         blob = json.dumps(self.saved(), ensure_ascii=False)
         self.assertNotIn("报告", blob)
         self.assertNotIn("查找官方说明", blob)
+
+    def automatic_registry(self):
+        """An account that lists an everyday mode and the web client's automatic one (number 6)."""
+        self.wire.registry = [[model, name, *([None] * 15), number] for model, name, number in (
+            ("abc", "Flash", 1), (media.AUTO_MODE, "Auto mode", 6))]
+
+    def test_auto_plan_and_confirmation_name_the_automatic_mode(self):
+        self.automatic_registry()
+        self.assertTrue(self.plan()["ok"])
+        self.assertTrue(self.confirm()["ok"])
+        self.assertEqual(self.wire.modes, [(media.AUTO_MODE, 6)] * 2)
+        self.assertEqual([tool for _, tool in self.wire.prompts], [1, 1])
+
+    def test_research_keeps_a_chosen_model(self):
+        self.automatic_registry()
+        models = worker.process(dict(action="probe", accountId="alpha", input=None))["result"]["models"]
+        everyday = next(name for name in models if "auto" not in name.lower())
+        self.assertTrue(self.call("plan", prompt="主题", requestId="one", model=everyday)["ok"])
+        self.assertTrue(self.confirm()["ok"])
+        self.assertEqual(self.wire.modes, [("abc", 1)] * 2)
 
     def test_reads_are_limited_to_own_research(self):
         self.assertEqual(self.call("read", externalConversationId="c_private")["error"]["code"], "TURN_MISMATCH")

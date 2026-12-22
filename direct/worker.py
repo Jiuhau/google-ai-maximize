@@ -327,7 +327,8 @@ async def handle(request, limit, announce=None):
                     return await research.read(client, vault, state, data, state["research"][
                         data["externalConversationId"]], now)
                 record = previous and state["research"][data["externalConversationId"]]
-                model = select_model(record["model"] if record else data.get("model", "Auto"), models)
+                model = select_model(record["model"] if record else data.get("model", "Auto"), models) \
+                    or media.auto_model(models)
                 return await research.submit(
                     client, vault, state, data, record, model,
                     lambda key, mark: dispatch_gate(client, vault, state, expected, key, mark), now)

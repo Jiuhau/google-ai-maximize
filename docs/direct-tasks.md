@@ -12,6 +12,8 @@
 
 没注册：`agent.confirmAction`、`agent.provideInput`、`agent.cancel`（确认和补充输入的请求格式没抓到）；计划任务的周期模式、`kind=tasks`、运行历史、`sourceRefs`、`allowedDomains`、`constraints`。
 
+计划任务的创建是一条普通对话消息，和网页默认的「自动」模式一致，请求带它的模式标识。
+
 字段和命令示例见字段表：[播客](cli-tools.md#geminipodcast)、[计划任务](cli-tools.md#geminischedule)、[Agent](cli-tools.md#geminiagent)。
 
 账号要逐个 `accept` 操作才开放。`schedule` 的写操作和 `agent.start` 要本地授权（见[授权](consent.md)）。

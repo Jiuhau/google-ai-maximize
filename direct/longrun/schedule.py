@@ -8,6 +8,7 @@ prompt and then enforced with the edit RPC.
 
 import asyncio
 
+import media
 from longrun.common import at, bad, check_new, foreign, rpc, send, settle, uncertain
 from vault import Failure, digest, valid
 
@@ -115,7 +116,7 @@ def creation_prompt(data):
 async def create(ctx):
     data, state = ctx.data, ctx.state
     before = [task[0] for task in await listing(ctx.client)]
-    chat = ctx.client.start_chat()
+    chat = ctx.client.start_chat(model=media.auto_model(ctx.models))
     key = digest(data["requestId"])
 
     def mark():
