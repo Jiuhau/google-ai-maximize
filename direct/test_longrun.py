@@ -13,6 +13,7 @@ from curl_cffi.requests import AsyncSession
 from gemini_webapi.constants import Endpoint, GRPC
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import media
 import test_worker
 import worker
 from longrun import agent, podcast
@@ -58,6 +59,7 @@ class LongWire(Wire):
         self.status = 3
         self.generate = []  # inner payloads
         self.writes = []  # (rpc, payload)
+        self.headers = []  # of each generation request
         self.lose = False  # the stream names the conversation, then stops
         self.silent = False  # nothing reaches Google after the POST
         self.stored_zone = "Asia/Tokyo"
@@ -146,6 +148,7 @@ class LongWire(Wire):
             return await super().request(method, url, **kwargs)
         inner = json.loads(json.loads(kwargs["data"]["f.req"])[1])
         self.generate.append(inner)
+        self.headers.append(kwargs.get("headers") or {})
         self.posts.append(inner[2])
         if self.mode == "limit":
             return self.frame([["wrb.fr", None, None, None, None, [None, None, [[None, [1037]]]]]])
@@ -298,6 +301,11 @@ class ScheduleTests(Base):
     def change(self, operation, version, request, **data):
         return self.call("schedule", operation, requestId=request, externalId="t-1",
                          expectedVersionId=version, **data)
+
+    def test_creation_names_the_automatic_mode_and_no_tool(self):
+        self.assertTrue(self.create()["ok"])
+        inner, selector = self.wire.generate[0], json.loads(self.wire.headers[0][media.MODEL_HEADER])
+        self.assertEqual((selector[4], inner[79], inner[49]), (media.AUTO_MODE, 6, None))
 
     def test_lost_reply_is_reconciled_and_the_zone_corrected(self):
         self.wire.lose = True
