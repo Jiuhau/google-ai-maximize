@@ -2,9 +2,9 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { once } from 'node:events';
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { runCli } from './cli.js';
+import { listenLoopback } from './listen.js';
 
 function writeConnection(home, connection) {
   const file = path.join(home, 'connection.json');
@@ -69,8 +69,7 @@ async function serve() {
     });
     const token = randomBytes(32).toString('hex');
     server = http.createServer(createHandler({ store, tasks, mcp, token }));
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
+    await listenLoopback(server);
     const url = `http://127.0.0.1:${server.address().port}`;
     writeConnection(home, { url, token });
     console.error('Google AI Maximize 已就绪。');

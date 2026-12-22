@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
@@ -20,6 +19,7 @@ import { createMcpHandler } from '../src/mcp.js';
 import { createStore } from '../src/store.js';
 import { createTasks } from '../src/tasks.js';
 import { echoTool } from '../src/tools/echo.js';
+import { listenLoopback } from '../src/listen.js';
 
 const chat = 'gemini.chat';
 const testDir = fileURLToPath(new URL('.', import.meta.url));
@@ -118,8 +118,7 @@ async function fixture(t, configure = () => {}) {
   });
   const token = randomBytes(32).toString('hex');
   server = http.createServer(createHandler({ store, tasks, mcp, token }));
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
+  await listenLoopback(server);
   const url = 'http://127.0.0.1:' + server.address().port;
   await writeFile(path.join(home, 'connection.json'), JSON.stringify({ url, token }));
   client = new Client({ name: 'gemini-integration-test', version: '1.0.0' });

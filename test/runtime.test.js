@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -19,6 +18,7 @@ import { createMcpHandler } from '../src/mcp.js';
 import { createStore } from '../src/store.js';
 import { createTasks } from '../src/tasks.js';
 import { echoTool } from '../src/tools/echo.js';
+import { listenLoopback } from '../src/listen.js';
 
 const name = 'fixture.remote';
 const input = { operation: 'first', requestId: 'key' };
@@ -219,8 +219,7 @@ test('HTTP, CLI and MCP use live availability, propagate pending probes and allo
     const mcp = createMcpHandler(tasks);
     const server = createServer(createHandler({ store, tasks, mcp, token }));
     const client = new Client({ name: 'runtime-test', version: '1' });
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
+    await listenLoopback(server);
     t.after(async () => {
       await client.close();
       await new Promise(resolve => server.close(resolve));
