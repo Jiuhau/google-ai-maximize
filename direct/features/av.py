@@ -14,10 +14,6 @@ from vault import Failure
 
 MAX_BYTES = 64 * 1024 * 1024
 TIMEOUT = 240
-# The reply stream can stay open for the whole rendering, which would hold the account for minutes.
-# Rendering goes on without it: a web page closed 5 s after sending still ended with a finished song
-# (2026-12-22). The seconds after the conversation is known are for an immediate refusal.
-HOLD = 10
 # Replies that mean no file is coming, for a reply without its usual marker (see `over`).
 # A later file still wins: every read checks for it first.
 DECLINED = re.compile(

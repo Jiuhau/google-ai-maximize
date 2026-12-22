@@ -287,8 +287,7 @@ async def submit(feature, ctx):
         session.rewrite = feature.rewrite(data)
         try:
             output = await send_once(client, chat, feature.prompt(data), check, files=paths,
-                                     timeout=feature.TIMEOUT, definite_refusal=True,
-                                     hold=getattr(feature, "HOLD", None))
+                                     timeout=feature.TIMEOUT, definite_refusal=True)
         finally:
             session.rewrite = None
         if not check.started:
