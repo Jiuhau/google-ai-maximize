@@ -8,6 +8,7 @@ import { directIdentity } from '../access/accounts.js';
 import { stagedBytes, withStage } from '../direct/media.js';
 import { longrunOperations, longrunReads } from './registry.js';
 import { scheduleRequest, scheduleResult, scheduleView } from './schedule.js';
+import { toolLimitReached } from '../direct/limits.js';
 
 const maxAudio = 100 * 1024 * 1024;
 const text = value => typeof value === 'string' && value.trim().length > 0 && !value.includes('\0');
@@ -161,7 +162,9 @@ export function createLongrun(home, { run, probe, authorize, DirectError, runnin
         }
       }
       if (reply.state === 'pending') throw new DirectError('WORKER_TIMEOUT', 'unknown');
-      if (reply.state !== 'done') throw new DirectError('NO_DELIVERABLE', 'completed');
+      if (reply.state !== 'done') {
+        throw new DirectError(toolLimitReached(reply.notice) ? 'TOOL_LIMIT' : 'NO_DELIVERABLE', 'completed');
+      }
       return scheduleResult(reply, DirectError, 'completed', input);
     } catch (error) {
       if (error?.remoteState === 'unknown') uncertain.add(id);

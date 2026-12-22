@@ -56,6 +56,7 @@ const messages = {
   NOT_AUTHORIZED: 'Direct Gemini authorization unavailable.',
   DUPLICATE_SUBMISSION: 'Direct Gemini submission needs reconciliation.',
   NO_DELIVERABLE: 'Gemini replied without the requested file.',
+  TOOL_LIMIT: 'Gemini refused this tool: daily usage limit reached.',
   WRITE_REJECTED: 'Gemini did not apply the change.',
 };
 

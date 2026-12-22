@@ -50,6 +50,7 @@ const script = `
     if (op !== 'read' && remote.mode === 'pending') return emit({ ...base, state: 'pending' });
     if (op === 'read' && remote.mode === 'pending' && reads < remote.after) return emit({ ...base, state: 'pending' });
     if (remote.mode === 'refuse') return emit({ ...base, state: 'failed', notice: '无法生成' });
+    if (remote.mode === 'limit') return emit({ ...base, state: 'failed', notice: '已达到工具调用次数上限。' });
     const save = (name, bytes) => {
       fs.writeFileSync(path.join(request.stagingDir, name), bytes);
       return { name, sizeBytes: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
@@ -196,6 +197,17 @@ test('a reply without a file fails that task without blocking the next one', asy
   f.update({ mode: 'ok' });
   const next = await f.run('gemini.image', { operation: 'generate', prompt: '橘猫', requestId: 'two' });
   assert.equal(next.status, 'succeeded', next.error);
+});
+
+test('a daily tool limit reply stops new work for that tool only', async t => {
+  const f = fixture(t, { mode: 'limit' });
+  const task = await f.run('gemini.image', { operation: 'generate', prompt: '橘猫', requestId: 'one' });
+  assert.deepEqual([task.status, task.remoteState], ['failed', 'completed']);
+  assert.match(task.error, /TOOL_LIMIT/);
+  f.update({ mode: 'ok' });
+  await assert.rejects(f.run('gemini.image', { operation: 'generate', prompt: '橘猫', requestId: 'two' }), /TOOL_LIMIT/);
+  const other = await f.run('gemini.canvas', { operation: 'create', kind: 'app', prompt: '计数器', requestId: 'three' });
+  assert.equal(other.status, 'succeeded', other.error);
 });
 
 test('exhausted quota hides creation but keeps reading', () => {

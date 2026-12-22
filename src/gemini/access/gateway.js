@@ -9,12 +9,13 @@ import { materials, outputs, references } from './materials.js';
 import { followMedia } from './media-follow.js';
 import { renderKeys } from '../direct/registry.js';
 import { longrunFollows } from '../longrun/registry.js';
+import { compare, rank } from './selection.js';
+import { toolLimitMs, toolLimitReached } from '../direct/limits.js';
 
 const displayBudget = 150;
 const research = 'gemini.research';
 const queries = new Set(['get', 'versions', 'status', 'list', 'history']);
-// The tighter of the two windows decides how much an account can still take.
-const headroom = status => Math.min(...status.windows?.map(w => w.remainingPercent) ?? [0]);
+const states = ['mediaState', 'researchState', 'agentState', 'podcastState'];
 
 function scheduleGuard(home, name, input, previous, status) {
   if (!activatesSchedule(name, input.operation)) return;
@@ -249,9 +250,13 @@ export function createAccess(home, provider, definitions, {
     let diagnostic;
     let denied;
     const candidates = [];
+    const limited = [];
     for (const account of read().accounts) {
       if (target !== undefined && target !== account.id) continue;
       if (!account.verified[name]?.includes(input.operation) || disabled(account)) continue;
+      // New work avoids a tool at its daily limit. A named account or an existing object stays put.
+      const until = target === undefined && !queries.has(input.operation) && history.limitedUntil(account.id, name);
+      if (until) { limited.push(until); continue; }
       try {
         const assets = await materials(home, account, input, previous?.refs, name);
         history.source(account.id, input, assets.digests);
@@ -263,31 +268,37 @@ export function createAccess(home, provider, definitions, {
       checkCurrent(account);
       candidates.push(account);
     }
-    // New work goes to the account with the most quota left; ties keep the configured order.
-    // Accounts in the middle of a submission are only asked when no free one is eligible.
-    for (const group of [candidates.filter(a => !working.has(a.id)), candidates.filter(a => working.has(a.id))]) {
-      const probed = await Promise.all(group.map(async account => {
+    // Order: see selection.js. Accounts in the middle of a submission, or nearly empty
+    // ones, are only weighed when the free ones leave nothing better.
+    const eligible = [];
+    for (const busy of [false, true]) {
+      const probed = await Promise.all(candidates.filter(a => working.has(a.id) === busy).map(async account => {
         const status = await probe(account, true);
         checkCurrent(account);
         return { account, status };
       }));
-      const eligible = probed.filter(({ status }) => allowed(status, name, input));
       diagnostic ??= probed.map(({ status }) => probePermissionReason(status)).find(Boolean);
-      eligible.sort((a, b) => headroom(b.status) - headroom(a.status));
-      let refused;
-      for (const { account, status } of eligible) {
-        try {
-          scheduleGuard(home, name, input, history.lookup(name, input, account.id), status);
-        } catch (error) {
-          refused ??= error;
-          continue;
-        }
-        history.bind(account);
-        return { accountId: account.id };
-      }
-      if (refused) throw refused;
+      eligible.push(...probed.filter(({ status }) => allowed(status, name, input))
+        .map(entry => ({ ...entry, busy, ...rank(entry.status) })));
+      if (eligible.some(entry => !entry.low)) break;
     }
-    throw denied ?? failure(503, diagnostic ?? 'No eligible Gemini account');
+    eligible.sort(compare);
+    let refused;
+    for (const { account, status } of eligible) {
+      try {
+        scheduleGuard(home, name, input, history.lookup(name, input, account.id), status);
+      } catch (error) {
+        refused ??= error;
+        continue;
+      }
+      history.bind(account);
+      return { accountId: account.id };
+    }
+    if (refused) throw refused;
+    throw denied ?? failure(503, limited.length
+      ? 'TOOL_LIMIT: 可用账号的这个工具都已达 Gemini 当日上限，最早 ' + new Date(Math.min(...limited)).toISOString()
+        + ' 恢复。指定 accountId 可以强行再试。'
+      : diagnostic ?? 'No eligible Gemini account');
   }
 
   // Discovery can hide a tool before prepare() runs. Reuse its safe, current
@@ -381,7 +392,19 @@ export function createAccess(home, provider, definitions, {
       pollMs: longPollMs, waitMs: longWaitMs ?? waitMs };
   }
 
+  // Some refusals only show up in the text of a result that delivered nothing.
+  function noteLimit(name, operation, result, accountId) {
+    if (!queries.has(operation) && states.some(field => result?.[field] === 'failed') && toolLimitReached(result.notice)) {
+      history.limit(accountId, name, Date.now() + toolLimitMs);
+    }
+    return result;
+  }
+
   async function execute(name, raw, context) {
+    return noteLimit(name, raw.operation, await perform(name, raw, context), context.accountId);
+  }
+
+  async function perform(name, raw, context) {
     const result = await dispatch(name, raw, context);
     const later = laterResult(name, raw.operation, result, context.accountId);
     if (later) {
@@ -482,6 +505,10 @@ export function createAccess(home, provider, definitions, {
       } catch (error) {
         const diagnostic = account.transport === 'gemini-webapi' ? directProbeReason(error) : permissionDiagnostic(error);
         if (readOnly) throw failure(503, diagnostic ?? 'Gemini query failed');
+        // Google's own refusal after the send: later work for this tool goes elsewhere.
+        if (dispatched && ['QUOTA_EXHAUSTED', 'TOOL_LIMIT'].includes(error?.code)) {
+          history.limit(account.id, name, Date.now() + toolLimitMs);
+        }
         if (error?.remoteState === 'notStarted') {
           history.clear(account);
           throw failure(503, diagnostic ? 'Gemini submission did not start. ' + diagnostic : 'Gemini submission did not start');
@@ -489,7 +516,7 @@ export function createAccess(home, provider, definitions, {
         // The turn finished but produced nothing to deliver: a known outcome, so no reconciliation.
         if (error?.remoteState === 'completed') {
           history.clear(account);
-          throw failure(503, error.code === 'UNUSABLE_REPLY' ? diagnostic
+          throw failure(503, ['UNUSABLE_REPLY', 'TOOL_LIMIT'].includes(error.code) ? diagnostic
             : 'Gemini replied without a deliverable. Do not assume quota was not used.', 'completed');
         }
         throw failure(503, diagnostic ? 'Gemini submission needs reconciliation. ' + diagnostic

@@ -32,6 +32,9 @@ export function conversations(home) {
     CREATE TABLE IF NOT EXISTS analyses (
       id TEXT PRIMARY KEY REFERENCES conversations(id), refs TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS limits (
+      accountId TEXT NOT NULL, tool TEXT NOT NULL, until INTEGER NOT NULL, PRIMARY KEY (accountId, tool)
+    );
   `);
   const business = objects(db);
 
@@ -116,10 +119,21 @@ export function conversations(home) {
     }
   }
 
+  // A tool Google refused for the day, per account. Survives a restart.
+  function limit(accountId, tool, until) {
+    db.prepare('INSERT INTO limits VALUES (?,?,?) ON CONFLICT(accountId,tool) DO UPDATE SET until=excluded.until')
+      .run(accountId, tool, until);
+  }
+
+  function limitedUntil(accountId, tool) {
+    const row = db.prepare('SELECT until FROM limits WHERE accountId = ? AND tool = ?').get(accountId, tool);
+    return row?.until > Date.now() ? row.until : undefined;
+  }
+
   function unresolved(account, name) {
     const row = db.prepare('SELECT taskId FROM pending WHERE accountId = ?').get(account.id);
     return row && business.submitted(account.id, name, row.taskId);
   }
 
-  return { blocked, unresolved, lookup, bind, begin, clear, finish, source: business.source, close: () => db.close() };
+  return { blocked, unresolved, lookup, bind, begin, clear, finish, limit, limitedUntil, source: business.source, close: () => db.close() };
 }

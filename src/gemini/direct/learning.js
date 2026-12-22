@@ -1,6 +1,7 @@
 // gemini.learning over the direct worker: build one prompt, send it once, and turn the
 // reply into the same structure the browser adapter returns.
 
+import { toolLimitReached } from './limits.js';
 export const learning = 'gemini.learning';
 export const learningOperations = Object.freeze(['storybook', 'quiz', 'flashcards']);
 
@@ -145,6 +146,6 @@ export default {
     try {
       return learningResult(input, { externalConversationId: reply.externalConversationId, turnId: reply.turnId,
         text: answer.bytes.toString('utf8'), images }, write);
-    } catch { throw invalid('UNUSABLE_REPLY'); }
+    } catch { throw invalid(toolLimitReached(answer.bytes.toString('utf8')) ? 'TOOL_LIMIT' : 'UNUSABLE_REPLY'); }
   },
 };

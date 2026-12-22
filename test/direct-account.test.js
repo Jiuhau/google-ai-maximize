@@ -149,3 +149,82 @@ test('two direct accounts share new work by remaining quota and fall over when o
     assert.equal(await chosen(), 'alpha');
   } finally { release(); await access.close(); }
 });
+
+// Two registered accounts whose quota, reply and refusal the test controls.
+async function pair(t) {
+  const f = fixture(t);
+  const identities = { alpha: identity, beta: 'b'.repeat(64) };
+  const left = { alpha: [50, 50], beta: [50, 50] };
+  const resets = { alpha: [], beta: [] };
+  const refuse = {};
+  const base = f.directProvider.probe;
+  f.directProvider.probe = async account => {
+    const id = account?.id ?? 'alpha';
+    return { ...await base(), identity: identities[id], paidFallbackDisabled: true,
+      windows: ['5h', 'week'].map((kind, i) => ({ kind, remainingPercent: left[id][i],
+        ...(resets[id][i] !== undefined && { resetAt: new Date(Date.now() + resets[id][i] * 60_000).toISOString() }) })) };
+  };
+  f.directProvider.execute = async (account, name, input, options) => {
+    options.beforePrepare();
+    options.beforeSend();
+    if (refuse[account.id]) throw Object.assign(new Error('private'), { code: refuse[account.id], remoteState: 'notStarted' });
+    return { text: 'fixture', model: 'Auto', externalConversationId: 'remote-' + account.id, turnId: 'turn-1' };
+  };
+  for (const id of ['alpha', 'beta']) {
+    assert.equal((await f.run('direct-add', id)).code, 0);
+    assert.equal((await f.run('accept', id, 'gemini.chat', 'new', '--record', 'fixture')).code, 0);
+    assert.equal((await f.run('enable', id)).code, 0);
+  }
+  const open = () => createAccess(f.home, { probe() { throw new Error('browser'); } }, definitions, {
+    loadDirect: async () => f.directProvider,
+  });
+  let count = 0;
+  const input = extra => ({ operation: 'new', prompt: 'fixture', requestId: 'pair-' + ++count, ...extra });
+  return { left, resets, refuse, open, input,
+    chosen: async (access, extra) => (await access.prepare('gemini.chat', input(extra))).accountId,
+    send: (access, accountId) => access.tools.find(tool => tool.name === 'gemini.chat')
+      .execute(input(), { accountId, taskId: 'task-' + count }) };
+}
+
+test('quota about to reset is spent first and a nearly empty account is used last', async t => {
+  const f = await pair(t);
+  const access = f.open();
+  try {
+    f.left.alpha = [90, 90];
+    f.left.beta = [30, 60];
+    assert.equal(await f.chosen(access), 'alpha');
+    f.resets.beta = [45];
+    assert.equal(await f.chosen(access), 'beta');
+    // Both qualify: the earlier reset goes first.
+    f.resets.alpha = [30];
+    assert.equal(await f.chosen(access), 'alpha');
+    f.left.alpha = [90, 4];
+    assert.equal(await f.chosen(access), 'beta');
+    f.left.beta = [30, 4];
+    f.left.alpha = [3, 90];
+    // Both nearly empty: neither is refused.
+    assert.ok(['alpha', 'beta'].includes(await f.chosen(access)));
+  } finally { await access.close(); }
+});
+
+test('a tool refused for the day moves new work to the other account until it expires', async t => {
+  const f = await pair(t);
+  let access = f.open();
+  try {
+    assert.equal(await f.chosen(access), 'alpha');
+    f.refuse.alpha = 'QUOTA_EXHAUSTED';
+    await assert.rejects(f.send(access, 'alpha'), /did not start/);
+    delete f.refuse.alpha;
+    assert.equal(await f.chosen(access), 'beta');
+    // Naming the account is an explicit retry.
+    assert.equal(await f.chosen(access, { accountId: 'alpha' }), 'alpha');
+    await access.close();
+    access = f.open();
+    assert.equal(await f.chosen(access), 'beta');
+    f.refuse.beta = 'QUOTA_EXHAUSTED';
+    await assert.rejects(f.send(access, 'beta'), /did not start/);
+    await assert.rejects(f.chosen(access), /TOOL_LIMIT/);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 24 * 60 * 60_000 + 60_000 });
+    assert.equal(await f.chosen(access), 'alpha');
+  } finally { await access.close(); }
+});

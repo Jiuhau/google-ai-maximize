@@ -9,6 +9,7 @@ import { chatId } from '../browser/session.js';
 import { createReceipt } from '../browser/receipt.js';
 import { directIdentity } from '../access/accounts.js';
 import { maxMediaBytes } from '../features/media-bytes.js';
+import { toolLimitReached } from './limits.js';
 
 const maxFile = 20 * 1024 * 1024;
 const fileName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/;
@@ -161,7 +162,9 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
           if (!waiting || latest.state !== 'pending') break;
         }
         if (reply.state === 'pending') throw new DirectError('WORKER_TIMEOUT', 'unknown');
-        if (reply.state !== 'done') throw new DirectError('NO_DELIVERABLE', 'completed');
+        if (reply.state !== 'done') {
+          throw new DirectError(toolLimitReached(reply.notice) ? 'TOOL_LIMIT' : 'NO_DELIVERABLE', 'completed');
+        }
         return build(feature, input, reply, stage, writeArtifact, 'completed');
       });
     } catch (error) {
