@@ -19,6 +19,9 @@ const displayBudget = 150;
 const research = 'gemini.research';
 const queries = new Set(['get', 'versions', 'status', 'list', 'history']);
 const states = ['mediaState', 'researchState', 'agentState', 'podcastState'];
+// Finished turns that delivered nothing, each with its own reason and next step.
+const explained = new Set(['REFUSED', 'TOOL_LIMIT', 'CAPACITY_BUSY', 'NO_DELIVERABLE', 'INCOMPLETE_DELIVERABLE',
+  'UNUSABLE_REPLY', 'SEARCH_UNANSWERED']);
 // One worker run deletes at most this many, then lets other work on the account continue.
 const removalBatch = 10;
 // What the worker saw for each conversation, as a result and its explanation.
@@ -681,7 +684,11 @@ export function createAccess(home, provider, definitions, {
       } catch (error) {
         const diagnostic = account.transport !== 'gemini-webapi' ? permissionDiagnostic(error)
           : dispatched && error?.remoteState === 'unknown' ? directSubmissionReason(error) : directProbeReason(error);
-        if (readOnly) throw failure(503, diagnostic ?? 'Gemini query failed');
+        // A read repeats how that generation ended. It records no limit of its own.
+        if (readOnly) {
+          const past = error?.code === 'TOOL_LIMIT' ? '这是回读到的当时结果，回读不记上限。' : '';
+          throw failure(503, diagnostic ? diagnostic + saidIn(error) + past : 'Gemini query failed');
+        }
         // Google's own refusal after the send: later work for this tool goes elsewhere.
         if (dispatched && ['QUOTA_EXHAUSTED', 'TOOL_LIMIT'].includes(error?.code)) {
           history.limit(account.id, name, Date.now() + toolLimitMs);
@@ -717,6 +724,11 @@ export function createAccess(home, provider, definitions, {
         : '请到 Gemini 网页核对后运行 node src/main.js pending release ' + taskId + ' --confirm。');
   }
 
+  // What Gemini said when it delivered nothing, already cut down by the adapter.
+  function saidIn(error) {
+    return error?.reply ? '（Gemini 回复：' + error.reply + '）' : '';
+  }
+
   // Google finished the request and delivered nothing usable: a known outcome.
   function emptyHanded(account, name, input, error, diagnostic) {
     if (error.explanation) return failure(503, error.explanation, 'completed');
@@ -724,8 +736,9 @@ export function createAccess(home, provider, definitions, {
       history.limit(account.id, tasksMark, Date.now() + tasksMarkMs);
       return failure(503, tasksHint([account.id], connected(name, input.operation)), 'completed');
     }
-    const said = error.reply ? '（Gemini 回复：' + error.reply + '）' : '';
-    return failure(503, ['UNUSABLE_REPLY', 'TOOL_LIMIT', 'INCOMPLETE_DELIVERABLE', 'SEARCH_UNANSWERED'].includes(error.code) ? diagnostic + said
+    // A schedule is judged by the task list, so no advice to simply run it again.
+    const unlisted = name === 'gemini.schedule' && error.code === 'NO_DELIVERABLE';
+    return failure(503, explained.has(error.code) && diagnostic && !unlisted ? diagnostic + saidIn(error)
       : 'Gemini replied without a deliverable. Do not assume quota was not used.', 'completed');
   }
 

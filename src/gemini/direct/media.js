@@ -9,14 +9,14 @@ import { chatId } from '../browser/session.js';
 import { createReceipt } from '../browser/receipt.js';
 import { directIdentity } from '../access/accounts.js';
 import { maxMediaBytes } from '../features/media-bytes.js';
-import { toolLimitReached } from './limits.js';
+import { failureCode, quoted } from './limits.js';
 
 const maxFile = 20 * 1024 * 1024;
 const fileName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/;
 const inputTypes = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
 // How a finished reply without a usable file is reported.
 const missing = reply => reply.state === 'incomplete' ? 'INCOMPLETE_DELIVERABLE'
-  : toolLimitReached(reply.notice) ? 'TOOL_LIMIT' : 'NO_DELIVERABLE';
+  : failureCode(reply.notice);
 const renderStates = ['generating', 'completed', 'failed', 'unknown', 'downloadFailed'];
 
 // The per-call directory a worker writes into, removed once the files are collected.
@@ -41,6 +41,14 @@ export function stagedBytes(stage, { name, sizeBytes, sha256 }, limit) {
 export function createMedia(home, { run, probe, authorize, DirectError, running, uncertain, observations,
   settleDelayMs = 10000, settleAttempts = 6 }) {
   const text = value => typeof value === 'string' && value.trim().length > 0;
+
+  // A finished turn without a usable file: the reason, with what Gemini said.
+  function undelivered(reply, state) {
+    const error = new DirectError(missing(reply), state);
+    const said = quoted(reply.notice);
+    if (said) error.reply = said;
+    return error;
+  }
 
   function collect(reply, stage, state, limit) {
     if (!Array.isArray(reply.files) || !reply.files.length || reply.files.length > 24) {
@@ -115,10 +123,8 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
         const reply = await read(stage, input.externalConversationId, input.versionId);
         // Reading a rendered result settles nothing, so a lost submission stays blocked.
         if (feature.deferred) return rendered(feature, input, reply, stage, writeArtifact, 'notStarted');
-        if (reply.state !== 'done') {
-          throw new DirectError(reply.state === 'pending' ? 'WORKER_TIMEOUT'
-            : reply.state === 'incomplete' ? missing(reply) : 'NO_DELIVERABLE');
-        }
+        if (reply.state === 'pending') throw new DirectError('WORKER_TIMEOUT');
+        if (reply.state !== 'done') throw undelivered(reply, 'notStarted');
         uncertain.delete(id);
         return build(feature, input, reply, stage, writeArtifact, 'notStarted');
       });
@@ -179,13 +185,14 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
             continue;
           }
           const waiting = reply.state === 'pending';
-          if (latest.state !== 'pending') reply = latest;
+          // A second look that carries no words must not erase the ones already heard.
+          if (latest.state !== 'pending') {
+            reply = latest.state !== 'done' && !latest.notice ? { ...latest, notice: reply.notice } : latest;
+          }
           if (!waiting || latest.state !== 'pending') break;
         }
         if (reply.state === 'pending') throw new DirectError('WORKER_TIMEOUT', 'unknown');
-        if (reply.state !== 'done') {
-          throw new DirectError(missing(reply), 'completed');
-        }
+        if (reply.state !== 'done') throw undelivered(reply, 'completed');
         return build(feature, input, reply, stage, writeArtifact, 'completed');
       });
     } catch (error) {

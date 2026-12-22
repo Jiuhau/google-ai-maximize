@@ -12,7 +12,7 @@
 
 - 测验和卡片用提示词要求 JSON，本地解析。故事书使用 Google 的 Storybook Gem（`storybook`）。
 - 发送前检查额度和超额扣费开关，`requestId` 不可复用。回复丢失时保持未决并阻止该账号的新提交，不重发。
-- 回复已收到但结构不符（含题数、页数不符，插图下载失败）时任务失败，提示 `unusable`。额度已扣，账号不受阻，换 `requestId` 才能再试。
+- 回复已收到但结构不符（含题数、页数不符，插图下载失败）时任务失败，错误码 `UNUSABLE_REPLY`，附 Gemini 原话；原话是拒绝、当日上限或容量不足时分别报 `REFUSED`、`TOOL_LIMIT`、`CAPACITY_BUSY`（见[没有成品时的说明](direct-media.md#没有成品时的说明)）。额度已扣，换 `requestId` 才能再试；只有 `TOOL_LIMIT` 会让该账号的这个工具避开 24 小时。
 - 本工具是[直连媒体层](direct-media.md)的一个功能模块（`direct/features/learning.py`、`src/gemini/direct/learning.js`）。回复正文和插图都以文件交给 Node，插图取 1024 像素版本。回复流中断但已给出会话 ID 时，与图片一样只读回读确认。
 - 启用前按操作分别执行 `accounts-cli.js accept <别名> gemini.learning <operation> --record <编号>`。
 

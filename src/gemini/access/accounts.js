@@ -73,12 +73,14 @@ export function directProbeReason(error) {
     case 'UPLOAD_FAILED': return 'UPLOAD_FAILED: 文件上传失败，未提交。';
     case 'INVALID_FILE': return 'INVALID_FILE: 只接受一个本机 TXT（≤64 KiB）、PDF 或 PNG（≤4 MiB）。';
     case 'INVALID_RESPONSE': return 'SDK probe returned invalid evidence';
-    case 'NO_DELIVERABLE': return 'NO_DELIVERABLE: Gemini 的回复里没有成品（拒答或事后撤回），账号不受影响。';
+    case 'NO_DELIVERABLE': return 'NO_DELIVERABLE: Gemini 回复完了但没有给成品，也没说明是拒绝、当日上限还是容量不足，账号不受影响。下一步：用新的 requestId 再试一次，还是这样就换个说法或换账号。';
+    case 'REFUSED': return 'REFUSED: Gemini 拒绝了这次请求，没有给成品，账号不受影响。下一步：改提示词后用新的 requestId 再试；内容本身没问题的话换账号试一次（账号受限时 Gemini 也会回这类套话）。';
+    case 'CAPACITY_BUSY': return 'CAPACITY_BUSY: Google 容量不足或系统繁忙，没有给成品。这不是账号的当日上限，账号照常可用。下一步：过几分钟用新的 requestId 再试。';
     case 'INCOMPLETE_DELIVERABLE': return 'INCOMPLETE_DELIVERABLE: Gemini 交出的成品不完整（写到一半就停了），没有交付。生成时额度已经用掉，账号不受影响；需要成品请用新的 requestId 重新生成。';
     case 'SEARCH_UNANSWERED': return 'SEARCH_UNANSWERED: Gemini 这次没能联网搜索或没有给出来源，不算有效回答。额度可能已经用掉，账号不受影响；需要的话换个问法，用新的 requestId 再搜。';
     case 'TOOL_LIMIT': return 'TOOL_LIMIT: 这个账号的这个工具已达 Gemini 当日上限，24 小时内的新请求改用其他账号。本次不重发。';
     case 'INVALID_REQUEST': return 'INVALID_REQUEST: 直连账号不支持请求里的某个参数或参数组合。请只保留必填参数，其余要求写进提示词。';
-    case 'UNUSABLE_REPLY': return 'Gemini replied but the result is unusable; quota was used';
+    case 'UNUSABLE_REPLY': return 'UNUSABLE_REPLY: Gemini 回了内容，但整理不成要求的结构，额度已经用掉，账号不受影响。下一步：用新的 requestId 重新生成，或把数量、题型要求放宽。';
     default: return (errorCode(error?.reportedCode) ?? errorCode(error?.code) ?? 'UNKNOWN_ERROR')
       + ': 直连请求失败，没有对应的说明，请按错误码排查。';
   }

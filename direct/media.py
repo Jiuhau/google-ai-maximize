@@ -357,7 +357,10 @@ async def deliver(feature, ctx, turn, record):
     if payload is None:
         notice = turn.text(ctx.client) if turn.frames else ""
         return dict(base, state="failed", **({"notice": notice[:2000]} if notice else {}))
-    return {**base, "state": "done", **payload}
+    result = {**base, "state": "done", **payload}
+    if result["state"] == "incomplete" and (notice := turn.text(ctx.client)):
+        result["notice"] = notice[:2000]
+    return result
 
 
 async def run(feature, ctx, record):

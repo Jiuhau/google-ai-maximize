@@ -50,7 +50,9 @@ const script = `
     const base = { externalConversationId: cid };
     if (op !== 'read' && remote.mode === 'pending') return emit({ ...base, state: 'pending' });
     if (op === 'read' && remote.mode === 'pending' && reads < remote.after) return emit({ ...base, state: 'pending' });
-    if (remote.mode === 'refuse') return emit({ ...base, state: 'failed', notice: '无法生成' });
+    if (remote.mode === 'refuse') return emit({ ...base, state: 'failed', notice: remote.notice ?? '无法生成' });
+    // The stored conversation no longer carries what the stream said.
+    if (remote.mode === 'forgetful') return emit({ ...base, state: 'failed', ...(op !== 'read' && { notice: remote.notice }) });
     if (remote.mode === 'limit') return emit({ ...base, state: 'failed', notice: '已达到工具调用次数上限。' });
     if (remote.mode === 'incomplete' && !(op === 'read' && reads >= remote.after)) return emit({ ...base, state: 'incomplete', turnId: 'rc_1' });
     const save = (name, bytes) => {
@@ -224,6 +226,47 @@ test('a reply without a file fails that task without blocking the next one', asy
   f.update({ mode: 'ok' });
   const next = await f.run('gemini.image', { operation: 'generate', prompt: '橘猫', requestId: 'two' });
   assert.equal(next.status, 'succeeded', next.error);
+});
+
+// Gemini's words as seen on 2026-12-22, except the capacity sentence, which came from video.
+for (const [code, notice, blocks] of [
+  ['NO_DELIVERABLE', '通常我可以提供这类帮助，但我似乎无权访问该内容。您可以重试或提出其他需求。', false],
+  ['REFUSED', '我只是一个语言模型，无法提供这方面的帮助。', false],
+  ['TOOL_LIMIT', '抱歉，当前对话已达到工具调用上限，暂时无法直接调用图片生成功能。', true],
+  ['CAPACITY_BUSY', '抱歉，当前视频生成需求激增，系统已达到容量上限，请稍后再试。', false],
+]) {
+  test(`a reply without a file is reported as ${code}, with Gemini's words and a next step`, async t => {
+    const f = fixture(t, { mode: 'refuse', notice });
+    const image = requestId => f.run('gemini.image', { operation: 'generate', prompt: '红色方块', requestId });
+    const task = await image('one');
+    assert.deepEqual([task.status, task.remoteState], ['failed', 'completed']);
+    assert.ok(task.error.startsWith(code + ': '), task.error);
+    assert.ok(task.error.includes('（Gemini 回复：' + notice + '）'), task.error);
+    assert.match(task.error, code === 'TOOL_LIMIT' ? /改用其他账号/ : /下一步/);
+    f.update({ mode: 'ok' });
+    // Only a daily limit keeps the account off this tool.
+    if (blocks) await assert.rejects(image('two'), /TOOL_LIMIT/);
+    else assert.equal((await image('two')).status, 'succeeded');
+  });
+}
+
+test('a second look without words keeps what the reply said', async t => {
+  const f = fixture(t, { mode: 'forgetful', notice: '我只是一个文本 AI，在这方面没法帮到你。' });
+  const task = await f.run('gemini.slides', { operation: 'create', prompt: '绿萝', requestId: 'one' });
+  assert.match(task.error, /^REFUSED: .*（Gemini 回复：我只是一个文本 AI，在这方面没法帮到你。）/);
+  assert.equal(f.log().length, 2);
+});
+
+test('reading a conversation that delivered nothing says why and records no limit', async t => {
+  const f = fixture(t);
+  const create = requestId => f.run('gemini.canvas', { operation: 'create', kind: 'app', prompt: '计数器', requestId });
+  const made = await create('one');
+  f.update({ mode: 'refuse', notice: '已达到工具调用次数上限。详见 https://example.com/limits?u=fake' });
+  const read = await f.run('gemini.canvas', { operation: 'get', canvasId: made.result.canvasId });
+  assert.equal(read.status, 'failed');
+  assert.match(read.error, /^TOOL_LIMIT: .*（Gemini 回复：已达到工具调用次数上限。详见 \[链接\]）/);
+  f.update({ mode: 'ok' });
+  assert.equal((await create('two')).status, 'succeeded');
 });
 
 test('an incomplete canvas fails with its own code after one free second look', async t => {

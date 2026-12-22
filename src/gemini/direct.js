@@ -57,6 +57,8 @@ const messages = {
   NOT_AUTHORIZED: 'Direct Gemini authorization unavailable.',
   DUPLICATE_SUBMISSION: 'Direct Gemini submission needs reconciliation.',
   NO_DELIVERABLE: 'Gemini replied without the requested file.',
+  REFUSED: 'Gemini declined the request; nothing was delivered.',
+  CAPACITY_BUSY: 'Google is at capacity; nothing was delivered.',
   INCOMPLETE_DELIVERABLE: 'Gemini delivered an incomplete file; quota was used.',
   SEARCH_UNANSWERED: 'Gemini replied without searching or answering; quota may have been used.',
   TOOL_LIMIT: 'Gemini refused this tool: daily usage limit reached.',

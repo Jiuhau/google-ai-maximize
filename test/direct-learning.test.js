@@ -119,10 +119,21 @@ describe('direct learning', () => {
     const f = fixture(t, { text: '抱歉，我换个说法。' });
     const bad = await f.run({ operation: 'quiz', prompt: '光合作用', requestId: 'q-1' });
     assert.equal(bad.status, 'failed');
-    assert.match(JSON.stringify(bad.error), /unusable/);
+    assert.match(bad.error, /^UNUSABLE_REPLY: .*（Gemini 回复：抱歉，我换个说法。）/);
     f.update({ text: fence(cards) });
     const next = await f.run({ operation: 'flashcards', prompt: '光合作用', requestId: 'f-1' });
     assert.equal(next.status, 'succeeded', JSON.stringify(next.error));
+    assert.equal(f.sends().length, 2);
+  });
+
+  test('a declined or capped reply says which, in Gemini words', async t => {
+    const f = fixture(t, { text: '我只是一个语言模型，无法提供这方面的帮助。' });
+    const declined = await f.run({ operation: 'quiz', prompt: '光合作用', requestId: 'q-1' });
+    assert.match(declined.error, /^REFUSED: .*（Gemini 回复：我只是一个语言模型，无法提供这方面的帮助。）/);
+    f.update({ text: '当前对话已达到工具调用上限。' });
+    const capped = await f.run({ operation: 'quiz', prompt: '光合作用', requestId: 'q-2' });
+    assert.match(capped.error, /^TOOL_LIMIT: .*（Gemini 回复：当前对话已达到工具调用上限。）/);
+    await assert.rejects(f.run({ operation: 'quiz', prompt: '光合作用', requestId: 'q-3' }), /TOOL_LIMIT/);
     assert.equal(f.sends().length, 2);
   });
 

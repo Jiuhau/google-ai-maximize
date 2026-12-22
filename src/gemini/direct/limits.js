@@ -21,3 +21,39 @@ const capacity = /容量(?:上限|不足)|需求(?:激增|过高|量过?大)|(?:
 export function toolLimitReached(text) {
   return typeof text === 'string' && !capacity.test(text) && patterns.some(pattern => pattern.test(text));
 }
+
+// Other wording for a busy Google. It only picks a message, never an account.
+const busy = /(?:系统|服务器?|后端)[^。！？\n]{0,8}(?:繁忙|过载)|\boverloaded\b/i;
+
+// Gemini declining outright. The first two forms were observed on slides (2026-12-22).
+const declines = [
+  /我只是(?:一个|个)?\s*(?:基于文本的\s*)?(?:文本|语言)\s*(?:AI|模型|助手)/i,
+  /(?:无法|不能|没法|没办法)[^。！？，,\n]{0,10}(?:帮到你|帮助你|提供(?:这方面|这类|此类)?的?帮助|协助)/,
+  /(?:我|抱歉)[^。！？\n]{0,12}(?:无法|不能)(?:为你|为您|帮你|帮您)?(?:生成|创建|制作|绘制)/,
+  /\bI(?: am|['’]m) (?:just|only) (?:a |an )?(?:text-based AI|language model)/i,
+  /\bI (?:can(?:not|['’]t)|(?:am|['’]m) (?:not able|unable) to|won['’]t) (?:help|assist|create|generate|make)/i,
+];
+
+// Why a finished reply delivered nothing. That it did is already known from its structure;
+// the words only pick the message. A decline or limit notice states itself up front.
+export function failureCode(text) {
+  if (typeof text !== 'string' || /^\s*(?:```|[{[])/.test(text)) return 'NO_DELIVERABLE';
+  const start = text.slice(0, 300);
+  if (capacity.test(start)) return 'CAPACITY_BUSY';
+  if (toolLimitReached(start)) return 'TOOL_LIMIT';
+  if (busy.test(start)) return 'CAPACITY_BUSY';
+  return text.length <= 600 && declines.some(pattern => pattern.test(start)) ? 'REFUSED' : 'NO_DELIVERABLE';
+}
+
+// Gemini's own words as they may appear in an error message: one line, cut short, and
+// without links, addresses, local paths or Google's IDs.
+export function quoted(text) {
+  if (typeof text !== 'string') return '';
+  return text
+    .replace(/https?:\/\/[^\s，。！？、）》」"'<>]+/gi, '[链接]')
+    .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, '[邮箱]')
+    .replace(/\b[A-Za-z]:\\[^\s，。！？"'<>]+/g, '[路径]')
+    .replace(/\b(?:c|r|rc)_[A-Za-z0-9_-]{8,}/g, '[编号]')
+    .replace(/[A-Za-z0-9_+/=-]{32,}/g, '[长串]')
+    .replace(/[\p{Cc}\s]+/gu, ' ').trim().slice(0, 200);
+}
