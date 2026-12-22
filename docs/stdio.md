@@ -2,13 +2,7 @@
 
 在 Windows 上使用 Node.js 24.14 或更新版本。在项目目录执行 `npm ci`，通过 `npm start` 启动本地服务。支持 stdio 的 MCP 客户端可以运行仓库内的转接入口。
 
-Codex 配置示例（自行替换为项目实际绝对路径）：
-
-```toml
-[mcp_servers.google_ai_maximize]
-command = "node"
-args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
-```
+客户端配置见 [README](../README.md#用-mcp)。
 
 若服务使用自定义数据目录，在同一配置段增加环境变量设置：
 

@@ -1,6 +1,6 @@
 # Gemini Apps 直连（Windows 本机自用）
 
-`gemini-webapi` 2.1.1 是独立安装的第三方依赖，沿用其 AGPL v3 许可。这里没有打包上游源码。Node 24 服务为每次调用启动一个 Python 3.13 进程，工作目录用项目根目录。支持文本新聊、续聊、[深度调研](direct-research.md)、[联网搜索和文件分析](direct-find.md)、[图片、画布、幻灯片](direct-media.md)、[音乐与视频](direct-av.md)和[学习工具](direct-learning.md)。不使用付费 API、浏览器会话导入或匿名模式。
+`gemini-webapi` 2.1.1 是独立安装的第三方依赖，沿用其 AGPL v3 许可。这里没有打包上游源码。Node 24 服务为每次调用启动一个 Python 3.13 进程，工作目录用项目根目录。支持文本新聊、续聊、[深度调研](direct-research.md)、[联网搜索和文件分析](direct-find.md)、[图片、画布、幻灯片](direct-media.md)、[音乐与视频](direct-av.md)、[学习工具](direct-learning.md)和[播客、计划任务与 Agent](direct-tasks.md)。不使用付费 API、浏览器会话导入或匿名模式。
 
 ## 独立环境
 
@@ -20,7 +20,7 @@ $py = Join-Path (Get-Location) 'direct\.venv\Scripts\python.exe'
 2. 服务无界面重启专用目录并开启仅供本机使用的随机调试端口，读取 Gemini 所需会话，随即关闭浏览器。入口只初始化 SDK 和查询账号状态、模型，验证成功才保存。执行 `.\direct-check.cmd --check` 可复核认证、额度及收费状态。身份改变时使用新别名并重新绑定，保留旧会话记录。
 3. 通过服务的 `probe` 核对状态。其 `identity` 是本地随机绑定校验值，不能证明邮箱、Google 账号主体或订阅等级。服务单独管理 `transport=gemini-webapi`、启用状态和已验证操作。不要记录原始请求、返回值或进程环境。
 
-凭据、完整原生会话元数据和请求状态通过当前用户 DPAPI 加密保存在 `GAM_HOME\direct`。专用浏览器目录为 `GAM_HOME\direct\browser-profiles\<别名>\data`，由登录入口创建、独占。未设置 `GAM_HOME` 时的目录见[默认规则](../README.md#数据目录)。文件名由别名摘要生成，保护范围包含完整文件路径。更换 Windows 用户或移动数据目录会影响解密。进程使用账号级文件锁和原子替换，不持久化问答正文。SDK 的其他浏览器查找、共享明文缓存、匿名回退和后台刷新均关闭。认证前发现会话失效，会先调用一次 SDK 时间凭据刷新，随后至多启动一次专用浏览器重新获取。仍无法认证时返回 LOGIN_REQUIRED，等待本人重新运行登录命令。
+凭据、完整原生会话元数据和请求状态通过当前用户 DPAPI 加密保存在 `GAM_HOME\direct`。专用浏览器目录为 `GAM_HOME\direct\browser-profiles\<别名>\data`，由登录入口创建、独占。未设置 `GAM_HOME` 时的目录见[默认规则](../README.md#数据目录)。文件名由别名摘要生成，保护范围包含完整文件路径。更换 Windows 用户或移动数据目录会影响解密。进程使用账号级文件锁和原子替换，不持久化问答正文。SDK 的其他浏览器查找、共享明文缓存、匿名回退和后台刷新均关闭。认证前发现会话失效（或保存的时间凭据已过期），至多启动一次专用浏览器无界面重新获取。仍无法认证时返回 LOGIN_REQUIRED，等待本人重新运行登录命令。
 
 ## 调用约定
 
@@ -45,7 +45,7 @@ SDK 公共入口使用 `GeminiClient.init/list_models/start_chat`、`ChatSession
 
 每个工作进程的分段耗时记在 `GAM_HOME\logs\timing.jsonl`，只有时间、账号别名、操作和各段毫秒数，没有问答内容，超过 1 MB 换新文件并保留一份旧的。各段依次为 `signedIn`（登录就绪）、`sent`（发出）、`opened`（Google 开始回应）、`firstData`、`conversation`（拿到会话 ID）、`answer`、`finished`（回答完成）、`released`（放开账号）、`left`（主动断开）、`done`。`stalled` 表示有只读请求卡住并换了连接。
 
-聊天、搜索和分析的回复最多静默 180 秒、总共 240 秒（联网问题可长时间无数据）；产出文件的功能按各模块的 `TIMEOUT`。超时、异常中断或无法确认返回时，已有的未决标记阻止后续生成，仍允许只读探测。不要重发、换请求号重试或删除状态。需由本人核对远端结果后处理，本入口不自动消除未决状态。成功的请求号也不可复用。
+聊天、搜索和分析的回复最多静默 180 秒、总共 240 秒（联网问题可长时间无数据）；产出文件的功能按各模块的 `TIMEOUT`。超时、异常中断或无法确认返回时，未决标记阻止该账号的后续生成，仍允许只读操作。不要重发、换请求号重试或删除状态。服务在后台只读核对并自动收尾，人工处理见[未决提交](accounts.md#未决提交)。成功的请求号也不可复用。
 
 离线测试用合成数据替换 HTTP 传输，实际运行锁定的 SDK、Windows DPAPI 和跨进程续聊。额度模块未集成时仅测试使用接口夹具。离线测试不验证真实订阅、实时额度或实际生成。
 

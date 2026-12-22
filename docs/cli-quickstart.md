@@ -1,6 +1,6 @@
 # 服务已经在运行，怎么用 CLI
 
-装依赖、登记账号、开通服务见 [README](../README.md) 和[正式开通](release-direct.md)。本页只讲服务在跑之后怎么用。各工具的字段、取值和示例在[字段表](cli-tools.md)。
+装依赖、登录账号、开通服务见 [README](../README.md) 和[正式开通](release-direct.md)。本页只讲服务在跑之后怎么用。各工具的字段、取值和示例在[字段表](cli-tools.md)。
 
 ## 1. 每开一个 PowerShell 窗口先做
 
@@ -53,7 +53,7 @@ node src/main.js help gemini.research run
 
 等待时进度写在错误输出里，标准输出只有一份 JSON。按 Ctrl+C 只是停止等待，任务照常执行。`--wait` 的退出码：0 成功，1 任务 `failed`、`cancelled` 或 `interrupted`，2 超时还没完成。
 
-同一账号逐个发送：Google 收下一个请求、给出对话号后就轮到下一个，不等回复收完。排队时结果里的 `queueReason` 说明在等哪个账号的哪个任务。
+同一账号逐个发送：Google 收下一个请求、给出对话号后就轮到下一个，不等回复收完。排队时结果里的 `queueReason` 说明在等哪个账号的哪个任务。直连账号的只读查询（`get`、`list`、`status`）不用排队。
 
 通常要多久：
 
@@ -85,6 +85,8 @@ node src/main.js help gemini.research run
 `succeeded` 带 `notice` 表示还有话要交代，成品不一定到手。看 `notice` 和状态字段（`researchState`、`agentState`、`podcastState`、`mediaState`）：还不是 `completed` 就按提示用工具的 `get` 回读，是 `failed` 就是没做成。
 
 生成的文件路径在 `result.artifacts`。
+
+`failed` 的 `error` 开头是错误码（`REFUSED`、`TOOL_LIMIT` 等），含义和下一步见[错误码](runtime.md#失败错误码)。音乐、视频等满上限没出结果时是 `interrupted`，用 `progress` 里的 ID 执行 `get`。后台核对结果不明的提交见[未决提交](accounts.md#未决提交)（`node src/main.js pending`），删掉本服务留在网页历史里的对话见[清理](cleanup.md)（`node src/main.js cleanup`）。
 
 ## 6. 找以前的任务
 
