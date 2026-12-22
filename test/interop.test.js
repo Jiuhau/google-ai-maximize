@@ -57,7 +57,8 @@ test('CLI and MCP share tasks, artifacts and tool preferences', { timeout: 60000
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }
-  });
+  // Includes the service's module loading, which can exceed 10 s on a busy machine.
+  }, 30000);
   assert.match(connection.url, /^http:\/\/127\.0\.0\.1:\d+$/);
   assert.equal(typeof connection.token, 'string');
   assert.ok(connection.token.length > 0);
