@@ -13,6 +13,7 @@ if __name__ == "__main__":
 
 import ask
 import features
+import longrun
 import media
 import research
 from vault import Failure, Vault, digest, valid
@@ -185,9 +186,10 @@ async def submit(client, vault, state, data, previous, models, expected,
 
 async def run(request):
     if not isinstance(request, dict) or request.get("action") not in (
-            "probe", "chat", "research", "search", "analyze", *features.ACTIONS):
+            "probe", "chat", "research", "search", "analyze", *features.ACTIONS, *longrun.ACTIONS):
         raise Failure("INVALID_REQUEST", "Unknown direct action.")
     feature = features.ACTIONS.get(request["action"])
+    task = longrun.ACTIONS.get(request["action"])  # podcast, schedule, agent
     vault = Vault(request.get("accountId"))
     with vault.locked():
         state = vault.load()
@@ -196,7 +198,11 @@ async def run(request):
         if request["action"] != "probe":
             check_binding(state, expected)
             attachment = None
-            if feature:
+            if task:
+                task.validate(data, state)
+                # Only the podcast writes a file; the others get no directory.
+                stage = media.staging(request.get("stagingDir")) if task is longrun.ACTIONS["podcast"] else None
+            elif feature:
                 previous = media.validate(feature, data, state)
                 stage = media.staging(request.get("stagingDir"))
             elif request["action"] == "chat":
@@ -220,13 +226,14 @@ async def run(request):
                                 "gemini.research": ["run", "followUp", "status", "get"],
                                 "gemini.search": ["search"],
                                 "gemini.analyze": ["analyze", "followUp"],
-                                **features.capabilities(),
+                                **features.capabilities(), **longrun.capabilities(),
                             }, **sample)
-            if feature:
+            if task or feature:
                 context = media.Context(
                     client, vault, state, data, models, expected, stage,
-                    lambda key: dispatch_gate(client, vault, state, expected, key))
-                return await media.run(feature, context, previous)
+                    lambda key, mark=lambda: None: dispatch_gate(
+                        client, vault, state, expected, key, mark))
+                return await (task.run(context) if task else media.run(feature, context, previous))
             if request["action"] == "research":
                 if data["operation"] == "read":
                     # Authentication may have replaced the state; address the live record.

@@ -141,7 +141,9 @@ export function objects(db) {
     } else {
       db.prepare('INSERT INTO objects VALUES (?,?,?,?,?)').run(id, account.id, name, externalId, JSON.stringify(meta));
     }
-    if (changed) db.prepare('INSERT INTO revisions VALUES (?,?,?,?)').run(id, versionId, parentVersionId, meta.state ?? null);
+    // Resuming a scheduled task returns it to an earlier content version; every other object only moves on.
+    const revision = name === 'gemini.schedule' ? 'INSERT OR IGNORE' : 'INSERT';
+    if (changed) db.prepare(revision + ' INTO revisions VALUES (?,?,?,?)').run(id, versionId, parentVersionId, meta.state ?? null);
     if (versionId) Object.assign(linked, { versionId, parentVersionId });
     return linked;
   }

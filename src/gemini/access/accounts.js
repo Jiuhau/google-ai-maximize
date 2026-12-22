@@ -4,6 +4,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { definitions } from '../contracts.js';
 import { featureOperations, featureReads } from '../direct/registry.js';
+import { longrunOperations, longrunReads } from '../longrun/registry.js';
 
 export function routes(registry) {
   const available = new Map();
@@ -37,6 +38,7 @@ export const directOperations = Object.freeze({
   'gemini.search': ['search'],
   'gemini.analyze': ['analyze', 'followUp'],
   ...featureOperations,
+  ...longrunOperations,
 });
 export const directIdentity = z.string().regex(/^[a-f0-9]{64}$/);
 
@@ -206,7 +208,7 @@ export function assess(account, response, registry = implemented) {
   const billingSafe = response.paidFallbackDisabled === true;
   // Reading back a submitted object costs nothing, so an empty quota must not hide it.
   const readable = (name, op) => direct && ((name === 'gemini.research' && ['status', 'get'].includes(op))
-    || featureReads[name]?.includes(op) === true);
+    || featureReads[name]?.includes(op) === true || longrunReads[name]?.includes(op) === true);
   if (features.success && (!direct || model)) {
     for (const [name, ops] of registry) {
       if (direct && !Object.hasOwn(directOperations, name)) continue;

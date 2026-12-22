@@ -15,32 +15,37 @@ const fileName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/;
 const inputTypes = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
 const renderStates = ['generating', 'completed', 'failed', 'unknown', 'downloadFailed'];
 
+// The per-call directory a worker writes into, removed once the files are collected.
+export async function withStage(home, work) {
+  // Resolved on use: probe-only providers are created without a data directory.
+  const stage = join(resolve(home), 'direct', 'staging', randomUUID());
+  mkdirSync(stage, { recursive: true, mode: 0o700 });
+  try { return await work(stage); }
+  finally { rmSync(stage, { recursive: true, force: true }); }
+}
+
+// A file the worker named, or undefined when it does not match the reported size and digest.
+export function stagedBytes(stage, { name, sizeBytes, sha256 }, limit) {
+  let bytes;
+  try {
+    if (!fileName.test(name) || statSync(join(stage, name)).size > limit) return;
+    bytes = readFileSync(join(stage, name));
+  } catch { return; }
+  if (bytes.length === sizeBytes && createHash('sha256').update(bytes).digest('hex') === sha256) return bytes;
+}
+
 export function createMedia(home, { run, probe, authorize, DirectError, running, uncertain, observations,
   settleDelayMs = 10000, settleAttempts = 6 }) {
   const text = value => typeof value === 'string' && value.trim().length > 0;
-
-  async function withStage(work) {
-    // Resolved on use: probe-only providers are created without a data directory.
-    const stage = join(resolve(home), 'direct', 'staging', randomUUID());
-    mkdirSync(stage, { recursive: true, mode: 0o700 });
-    try { return await work(stage); }
-    finally { rmSync(stage, { recursive: true, force: true }); }
-  }
 
   function collect(reply, stage, state, limit) {
     if (!Array.isArray(reply.files) || !reply.files.length || reply.files.length > 24) {
       throw new DirectError('INVALID_RESPONSE', state);
     }
-    return reply.files.map(({ name, sizeBytes, sha256 }) => {
-      let bytes;
-      try {
-        if (!fileName.test(name) || statSync(join(stage, name)).size > limit) throw new Error();
-        bytes = readFileSync(join(stage, name));
-      } catch { throw new DirectError('INVALID_RESPONSE', state); }
-      if (bytes.length !== sizeBytes || createHash('sha256').update(bytes).digest('hex') !== sha256) {
-        throw new DirectError('INVALID_RESPONSE', state);
-      }
-      return { name, bytes };
+    return reply.files.map(file => {
+      const bytes = stagedBytes(stage, file, limit);
+      if (!bytes) throw new DirectError('INVALID_RESPONSE', state);
+      return { name: file.name, bytes };
     });
   }
 
@@ -88,7 +93,7 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
     if (reading) {
       if (!chatId(input.externalConversationId)) throw new DirectError('INVALID_REQUEST');
       if (running.has(id)) throw new DirectError('ACCOUNT_BUSY');
-      return withStage(async stage => {
+      return withStage(home, async stage => {
         const reply = await read(stage, input.externalConversationId, input.versionId);
         // Reading a rendered result settles nothing, so a lost submission stays blocked.
         if (feature.deferred) return rendered(feature, input, reply, stage, writeArtifact, 'notStarted');
@@ -113,7 +118,7 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
     try {
       const report = await probe(account, { signal });
       authorize(report, model, op, feature.name);
-      return await withStage(async stage => {
+      return await withStage(home, async stage => {
         const names = [];
         for (const [index, ref] of refs.entries()) {
           const asset = await readAsset(ref);
