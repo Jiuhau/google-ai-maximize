@@ -261,4 +261,18 @@ test('result shaping drops unsafe links and spans absent from the answer', () =>
   const invented = analysisResult({ ...answer, text: JSON.stringify({ answer: 'ok', evidence: [{ line: 2, quote: 'third' }] }) }, text, 'r');
   assert.deepEqual([invented.evidence, invented.evidenceUnavailable, invented.data.answer], [[], true, 'ok']);
 });
+
+test('code tool output in a real reply does not leak into the answer', () => {
+  // Shape of a live 2026-12-22 analysis reply: the model tried its code tool first.
+  const reply = '\n\n```python?code_reference&code_event_index=1\nopen("number.png")\n\n```\n\n'
+    + '```text?code_stdout&code_event_index=1\nFileNotFoundError\n\n```\n\n```json\n{\n  "answer": "42",\n  "evidence": []\n}\n```';
+  const answer = { text: reply, model: 'Auto', externalConversationId: 'c', turnId: 't' };
+  const shaped = analysisResult(answer, { kind: 'png', width: 240, height: 176 }, 'r');
+  assert.deepEqual([shaped.data.answer, shaped.evidence, shaped.evidenceUnavailable], ['42', [], true]);
+  assert.deepEqual(JSON.parse(shaped.text), { answer: '42', evidence: [] });
+  const prose = analysisResult({ ...answer, text: '说明\n```python\nx\n```\n结果\n```json\n{"answer":"7","evidence":[{"region":[0,0,1,1],"quote":"7"}]}\n```' },
+    { kind: 'png', width: 2, height: 2 }, 'r');
+  assert.deepEqual([prose.data.answer, prose.evidence.length], ['7', 1]);
+  assert.equal(searchResult(answer, {}).text.includes('code_'), false);
+});
 });

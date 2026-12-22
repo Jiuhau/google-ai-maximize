@@ -9,6 +9,11 @@ export function searchPrompt(query) {
     + query.replace(/\r\n/g, '\n');
 }
 
+// Gemini may run its own code tool and leave the source and output in the reply.
+function withoutToolBlocks(text) {
+  return text.replace(/```[\w-]*\?code_(?:reference|stdout)[^\n]*\n[\s\S]*?```\s*/g, '').trim();
+}
+
 function webUrl(value) {
   try {
     const url = new URL(value);
@@ -19,6 +24,7 @@ function webUrl(value) {
 // Same fields as the browser search adapter. Google does not always publish sources, and a
 // paid-for answer is still returned then, marked as unverifiable.
 export function searchResult(answer, value) {
+  const text = withoutToolBlocks(answer.text) || answer.text;
   const sources = (Array.isArray(value.sources) ? value.sources : []).flatMap(item => {
     const url = webUrl(item?.url);
     return url && typeof item.sourceId === 'string' && typeof item.title === 'string' && item.title.trim()
@@ -26,9 +32,9 @@ export function searchResult(answer, value) {
   });
   const citations = (Array.isArray(value.citations) ? value.citations : []).flatMap(item =>
     sources.some(source => source.sourceId === item?.sourceId) && typeof item.answerSpan === 'string'
-      && item.answerSpan.trim() && answer.text.includes(item.answerSpan)
+      && item.answerSpan.trim() && text.includes(item.answerSpan)
       ? [{ sourceId: item.sourceId, answerSpan: item.answerSpan }] : []);
-  return { text: answer.text, model: answer.model, externalConversationId: answer.externalConversationId,
+  return { text, model: answer.model, externalConversationId: answer.externalConversationId,
     turnId: answer.turnId, sources, citations,
     ...((!sources.length || !citations.length) && { groundingUnavailable: true }) };
 }
@@ -47,20 +53,24 @@ export function analysisPrompt(prompt, { kind }) {
 // Same fields as the browser analysis adapter. Evidence that cannot be located in the file
 // is dropped and flagged, never presented as checked.
 export function analysisResult(answer, material, inputRef, expectedTurnId) {
-  const json = answer.text.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n?```$/i, '$1').trim();
+  const plain = withoutToolBlocks(answer.text) || answer.text;
+  // The requested object may be fenced, with prose around it: take the last such block.
+  const fenced = [...plain.matchAll(/```([^\n`]*)\n([\s\S]*?)```/g)].filter(block => /^(?:json)?\s*$/i.test(block[1]));
+  const json = (fenced.at(-1)?.[2] ?? plain).trim();
   let checked;
   try { checked = verifyEvidence(json, material, inputRef); } catch { /* Keep the answer. */ }
-  let fallback = answer.text;
+  let fallback = plain;
+  let text = checked ? json : plain;
   if (!checked) {
     try {
       const value = JSON.parse(json);
-      if (typeof value?.answer === 'string' && value.answer.trim()) fallback = value.answer;
+      if (typeof value?.answer === 'string' && value.answer.trim()) [fallback, text] = [value.answer, json];
     } catch { /* A plain text reply. */ }
   }
   return {
     externalConversationId: answer.externalConversationId, turnId: answer.turnId,
     parentTurnId: expectedTurnId ?? null, model: answer.model,
-    text: checked ? json : answer.text,
+    text,
     data: { answer: checked ? checked.answer : fallback },
     evidence: checked ? checked.evidence : [],
     ...(!checked && { evidenceUnavailable: true }),
