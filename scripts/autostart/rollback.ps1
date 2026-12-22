@@ -7,6 +7,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# 模块自动加载时会跟着 -WhatIf 打一串别名提示，先在预演开关外加载。
+& { $WhatIfPreference = $false; Import-Module CimCmdlets, ScheduledTasks }
 $name = 'GoogleAIMaximize'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $supervisor = Join-Path $PSScriptRoot 'supervise.mjs'
@@ -25,7 +27,7 @@ $ours = Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object {
         ($_.CommandLine.Contains($main) -and $_.CommandLine.Contains('--supervised')))
 }
 foreach ($process in $ours) {
-    if ($PSCmdlet.ShouldProcess("PID $($process.ProcessId)", '结束进程树')) {
+    if ($PSCmdlet.ShouldProcess("PID $($process.ProcessId)", '结束进程')) {
         # 进程可能已随上一级一起退出。
         Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
     }
