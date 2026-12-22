@@ -12,6 +12,7 @@ from curl_cffi.requests import AsyncSession
 from gemini_webapi import GeminiClient
 from gemini_webapi.constants import Endpoint
 
+import media
 import test_worker
 from test_worker import Response, Wire, worker
 from vault import Vault
@@ -28,6 +29,7 @@ class FindWire(Wire):
         super().__init__()
         self.uploads = []
         self.sent = []
+        self.natives = []  # (whole message, headers) of every generation request
         self.upload_status = 200
         self.after_upload = None
         self.cited = True
@@ -45,6 +47,7 @@ class FindWire(Wire):
             return await super().request(method, url, **kwargs)
         native = json.loads(json.loads(kwargs["data"]["f.req"])[1])
         self.sent.append(native[0])
+        self.natives.append((native, kwargs["headers"]))
         response = await super().request(method, url, **kwargs)
         if self.mode == "limit":
             frame = json.dumps([["wrb.fr", None, None, None, None, [None, None, [[None, [1037]]]]]])
@@ -130,6 +133,33 @@ class AskTests(unittest.TestCase):
         self.assertEqual(self.search()["error"]["code"], "DUPLICATE")
         self.assertEqual(len(self.wire.posts), 1)
         self.assertFalse(self.wire.uploads)
+
+    def test_search_switches_on_the_web_search_tool(self):
+        self.assertTrue(self.search()["ok"])
+        native, headers = self.wire.natives[0]
+        self.assertEqual((native[49], native[30], native[68], len(native)), (13, [4, 16], 2, 99))
+        # Auto names a concrete mode, like the web does. Without one Google picks its everyday mode.
+        self.assertTrue(json.loads(headers[media.MODEL_HEADER])[4])
+
+    def test_other_turns_carry_no_tool(self):
+        self.assertTrue(self.analyze()["ok"])
+        native, headers = self.wire.natives[0]
+        self.assertIsNone(native[49])
+        self.assertNotIn(media.MODEL_HEADER, headers)
+
+    def test_search_keeps_a_chosen_model(self):
+        models = worker.process(dict(action="probe", accountId="alpha", input=None))["result"]["models"]
+        chosen = []
+        for index, name in enumerate(models):
+            state = self.saved()  # the fixture names every new conversation alike
+            state.update(pending=None, chats={}, requests={})
+            Vault("alpha").save(state)
+            reply = self.call("search", operation="search", prompt="问题", requestId=f"m{index}", model=name)
+            self.assertTrue(reply["ok"], reply)
+            native, headers = self.wire.natives[-1]
+            self.assertEqual(native[49], 13)
+            chosen.append(json.loads(headers[media.MODEL_HEADER])[4])
+        self.assertEqual(len(set(chosen)), len(models))
 
     def test_web_app_citations_tie_answer_text_to_pages(self):
         self.wire.web = True

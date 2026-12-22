@@ -13,6 +13,9 @@ from urllib.parse import urlsplit
 from research import report
 from vault import Failure, valid
 
+# The web client's "在 Google 上搜索" tool, for inner[49] (see media.web_tool). Seen 2026-12-23:
+# the web stores it as the turn's tool, in the same slot where Canvas stores its own 2.
+SEARCH_TOOL = 13
 LIMITS = {".txt": 64 * 1024, ".pdf": 4 * 1024 * 1024, ".png": 4 * 1024 * 1024}
 SIGNATURES = {".pdf": b"%PDF-", ".png": b"\x89PNG\r\n\x1a\n"}
 NAME = re.compile(r"[^\W_][\w .-]{0,110}(\.txt|\.pdf|\.png)", re.IGNORECASE)

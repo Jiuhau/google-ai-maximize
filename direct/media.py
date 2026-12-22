@@ -67,7 +67,7 @@ def web_layout(inner, headers):
 
 
 def web_tool(mode, edit=None):
-    """Select a web tool (inner[49]: canvas 2, video 11, music 21), plus feature fields."""
+    """Select a web tool (inner[49]: canvas 2, video 11, search 13, music 21), plus feature fields."""
     def apply(inner, headers):
         web_layout(inner, headers)
         inner[49] = mode

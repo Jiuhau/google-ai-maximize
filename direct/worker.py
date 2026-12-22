@@ -180,20 +180,28 @@ async def dispatch_gate(client, vault, state, expected, key, mark=lambda: None):
 
 
 async def submit(client, vault, state, data, previous, models, expected,
-                 *, attachment=None, extra=None):
-    """One conversation turn. `extra` marks search and analysis, which report precise causes."""
+                 *, attachment=None, extra=None, rewrite=None, default_model=None):
+    """One conversation turn. `extra` marks search and analysis, which report precise causes.
+
+    `rewrite` switches on a web tool in the request; `default_model` is what Auto then stands for.
+    """
     from sdk_bridge import IDLE, TIMEOUT, send_once
 
     model = data.get("model", "Auto")
-    chat = await restore(client, previous, select_model(model, models))
+    chat = await restore(client, previous, select_model(model, models) or default_model)
     key = digest(data["requestId"])
     before_post = await dispatch_gate(client, vault, state, expected, key)
 
+    session = client.client  # the SDK drops its own reference when it closes on an error
     try:
-        output = await send_once(
-            client, chat, data["prompt"], before_post, timeout=TIMEOUT, idle=IDLE,
-            files=[attachment[1]] if attachment else None,
-            upload_name=attachment[0] if attachment else None, definite_refusal=bool(extra))
+        session.rewrite = rewrite
+        try:
+            output = await send_once(
+                client, chat, data["prompt"], before_post, timeout=TIMEOUT, idle=IDLE,
+                files=[attachment[1]] if attachment else None,
+                upload_name=attachment[0] if attachment else None, definite_refusal=bool(extra))
+        finally:
+            session.rewrite = None
         if not before_post.started:
             raise ValueError
         cid, rid, turn = chat.metadata[:3]
@@ -313,7 +321,8 @@ async def handle(request, limit, announce=None):
                     lambda key, mark: dispatch_gate(client, vault, state, expected, key, mark), now)
             options = {}
             if request["action"] == "search":
-                options = dict(extra=ask.grounding)
+                options = dict(extra=ask.grounding, rewrite=media.web_tool(ask.SEARCH_TOOL),
+                               default_model=media.flash_model(models))
             elif request["action"] == "analyze":
                 options = dict(attachment=attachment[:2], extra=ask.remember(attachment[2]))
             return await submit(client, vault, state, data, previous, models, expected, **options)
