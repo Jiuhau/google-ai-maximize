@@ -128,9 +128,9 @@ export function conversations(home) {
   // Replies still to come in a conversation Google has named, so the account is already free.
   // A row outlives its request only when the reply got lost; `ref` then names a result that is
   // still being made and is read back by its own ID. Checks are counted in `pendingChecks`.
-  function awaitReply(accountId, taskId, externalId) {
+  function awaitReply(accountId, taskId, externalId, openedAt = Date.now()) {
     db.prepare('INSERT INTO awaited VALUES (?,?,?,?,NULL) ON CONFLICT(taskId) DO UPDATE SET externalId=excluded.externalId')
-      .run(taskId, accountId, externalId, Date.now());
+      .run(taskId, accountId, externalId, openedAt);
   }
 
   function awaitedRows() {

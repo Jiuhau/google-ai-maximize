@@ -60,6 +60,7 @@ const script = `
       const waiting = { ...turn, researchState: 'awaitingConfirmation' };
       return emit(reconciling ? { outcome: 'done', reply: waiting } : waiting);
     }
+    if (remote.declined) return emit({ ...turn, researchState: 'unknown', notice: '我只是一个语言模型。' });
     if (remote.ended) return emit({ ...turn, researchState: 'failed', notice: '出了点问题。' });
     if (remote.running === true || count('read') < remote.running) {
       const still = { ...turn, researchState: 'researching' };
@@ -210,6 +211,25 @@ test('a restarted service reads the running research back instead of resending i
   assert.equal(f.sends().length, 2);
 });
 
+test('a restarted service takes the running research up again in the background', async t => {
+  const f = fixture(t, { running: true });
+  const first = f.boot();
+  const { id } = await first.tasks.submit(name, input);
+  await until(() => first.tasks.getTask(id).progress?.researchId, 'No progress');
+  await first.close();
+  const { tasks } = f.boot();
+  assert.equal(tasks.getTask(id).recovery, undefined);
+  tasks.watchPending({ everyMs: 1e9 });
+  const waiting = tasks.getTask(id);
+  assert.deepEqual([waiting.status, waiting.recovery.state], ['interrupted', 'fetching']);
+  f.update({ running: 0 });
+  assert.equal((await tasks.checkPending(id)).outcome, 'done');
+  const done = tasks.getTask(id);
+  assert.deepEqual([done.status, done.result.researchState, done.result.researchId],
+    ['succeeded', 'completed', waiting.progress.researchId]);
+  assert.deepEqual(f.sends().map(r => r.op), ['plan', 'confirm']);
+});
+
 test('a research still running when the wait ends is undecided, then fetched in the background', async t => {
   const f = fixture(t, { running: true }, { researchWaitMs: 60 });
   const { tasks } = f.boot();
@@ -279,6 +299,15 @@ test('a confirmation settled by reconciliation while research is still running g
   assert.equal(tasks.getTask(id).result.researchState, 'completed');
 });
 
+test('a confirmation answered without any research is undecided and keeps what Gemini said', async t => {
+  const f = fixture(t, { declined: true });
+  const { tasks } = f.boot();
+  const task = await settled(tasks, (await tasks.submit(name, input)).id);
+  assert.deepEqual([task.status, task.remoteState, task.result], ['interrupted', 'unknown', undefined]);
+  assert.match(task.error, /没有看到进行中的调研。（Gemini 回复：我只是一个语言模型。） 稍后用 researchId.*researchId=/);
+  assert.deepEqual(f.sends().map(r => r.op), ['plan', 'confirm']);
+});
+
 test('a research Google ends without a report during the background read fails', async t => {
   const f = fixture(t, { running: true }, { researchWaitMs: 60 });
   const { tasks } = f.boot();
@@ -335,13 +364,18 @@ test('a plan found after its reply was lost is not passed off as research, nor c
 test('quota or billing changes after planning stop before the confirmation', async t => {
   const f = fixture(t, { quotaAfterPlan: 0 });
   const { tasks } = f.boot();
-  const { status, result } = await settled(tasks, (await tasks.submit(name, input)).id);
-  assert.equal(status, 'succeeded');
-  assert.equal(result.researchState, 'awaitingConfirmation');
-  assert.match(result.notice, /调研未开始/);
+  const task = await settled(tasks, (await tasks.submit(name, input)).id);
+  assert.deepEqual([task.status, task.remoteState, task.retryable, task.result, task.recovery],
+    ['failed', 'completed', false, undefined, undefined]);
+  const { researchId, researchState, planText } = task.progress;
+  assert.equal(researchState, 'awaitingConfirmation');
+  assert.match(planText, /检索/);
+  assert.match(task.error, /^调研没有开始.*原因：Direct Gemini quota exhausted\..*Gemini 给出的计划：.*检索.*requestId/);
+  assert.match(task.error, new RegExp('researchId=' + researchId));
+  assert.deepEqual(tasks.lostReplies(), []);
   assert.deepEqual(f.sends().map(r => r.op), ['plan']);
   // Reading back stays possible with an empty quota, sending does not.
-  const read = await settled(tasks, (await tasks.submit(name, { operation: 'get', researchId: result.researchId })).id);
+  const read = await settled(tasks, (await tasks.submit(name, { operation: 'get', researchId })).id);
   assert.equal(read.result.researchState, 'awaitingConfirmation');
   await assert.rejects(tasks.submit(name, { ...input, requestId: 'run-2' }));
   assert.equal(f.sends().length, 1);
