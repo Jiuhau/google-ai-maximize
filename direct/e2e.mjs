@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const python = path.join(root, 'direct', '.venv', 'Scripts', 'python.exe');
-assert.ok(existsSync(python), 'Install direct/.venv before running this test.');
+const python = process.env.GAM_DIRECT_PYTHON || path.join(root, 'direct', '.venv', 'Scripts', 'python.exe');
+assert.ok(existsSync(python), 'Install direct/.venv, or point GAM_DIRECT_PYTHON at one, before running this test.');
 const temporary = mkdtempSync(path.join(root, '.direct-e2e-'));
 const project = path.join(temporary, 'project');
 const home = path.join(temporary, 'home');
@@ -43,13 +43,12 @@ function submit(input) {
 try {
   mkdirSync(project);
   mkdirSync(home);
-  for (const name of ['src', 'package.json', 'node_modules']) {
-    cpSync(path.join(root, name), path.join(project, name), { recursive: true });
-  }
-  mkdirSync(path.join(project, 'direct'));
-  for (const name of ['quota.py', 'login.py', 'vault.py', 'sdk_bridge.py', 'research.py', 'ask.py', 'media.py',
-    'features', 'test_worker.py', 'test_ask.py']) {
-    cpSync(path.join(root, 'direct', name), path.join(project, 'direct', name), { recursive: true });
+  // Whole directories, so that new modules need no list here. node_modules is not copied:
+  // the project sits inside the repository and Node resolves packages from its parents.
+  cpSync(path.join(root, 'package.json'), path.join(project, 'package.json'));
+  for (const name of ['src', 'direct']) {
+    cpSync(path.join(root, name), path.join(project, name), { recursive: true,
+      filter: source => !['.venv', '__pycache__'].includes(path.basename(source)) });
   }
   cpSync(path.join(root, 'direct', 'worker.py'), path.join(project, 'direct', 'worker_impl.py'));
   cpSync(path.join(root, 'direct', 'e2e_wire.py'), path.join(project, 'direct', 'worker.py'));
