@@ -7,6 +7,7 @@ import os
 import shutil
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -15,6 +16,7 @@ from curl_cffi.requests import AsyncSession
 from gemini_webapi.constants import Endpoint, GRPC
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import features
 import media
 import test_worker
 import worker
@@ -160,9 +162,11 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(result["files"][0]["name"], "image-1.png")
         self.assertEqual(self.wire.gets, ["https://lh3.googleusercontent.com/original=d-I?alr=yes",
                                           "https://work.fife.usercontent.google.com/hop"])
-        inner = self.wire.generate[0][0]
+        inner, headers = self.wire.generate[0]
         self.assertIn("橘猫", inner[0][0])
-        self.assertIsNone(inner[49])  # no tool mode for images
+        self.assertEqual((len(inner), inner[49], inner[54], inner[55]), (99, 14, [], []))
+        self.assertEqual(inner[0][9], [None] * 6 + [[None] * 10 + [3]])
+        self.assertIn("[4,5,6,8,16]", headers[media.MODEL_HEADER])
         self.assertEqual(len(self.wire.posts), 1)
         state = self.saved()
         self.assertIsNone(state["pending"])
@@ -207,6 +211,19 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(len(self.wire.uploads), 2)
         attached = self.wire.generate[0][0][0][3]
         self.assertEqual([item[1] for item in attached], ["input-1.png", "input-2.png"])
+        self.assertEqual((self.wire.generate[0][0][49], len(self.wire.generate[0][0][0])), (14, 10))
+
+    def test_auto_is_the_automatic_mode_of_the_web_client(self):
+        def model(name, code):
+            return types.SimpleNamespace(model_name=name, model_id=code)
+        everyday, automatic = model("gemini-flash", "56fdd199312815e2"), model("gemini-自动", media.AUTO_MODE)
+        lite = model("gemini-flash-lite", "x")
+        self.assertIs(media.auto_model({"a": everyday, "b": automatic}), automatic)
+        self.assertIs(media.auto_model({"gemini-flash-lite": lite, "gemini-flash": everyday}), everyday)
+        self.assertIs(media.auto_model({"gemini-flash-lite": lite}), lite)
+        self.assertIsNone(media.auto_model({}))
+        for feature in features.ACTIONS.values():
+            self.assertIs(feature.default_model({"a": everyday, "b": automatic}), automatic, feature.NAME)
 
     def test_canvas_selects_tool_mode_and_extracts_source(self):
         self.wire.candidate = canvas_candidate(1, HTML)

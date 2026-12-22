@@ -188,15 +188,15 @@ async def dispatch_gate(client, vault, state, expected, key, mark=lambda: None):
 
 
 async def submit(client, vault, state, data, previous, models, expected,
-                 *, attachment=None, extra=None, rewrite=None, default_model=None):
+                 *, attachment=None, extra=None, rewrite=None):
     """One conversation turn. `extra` marks search and analysis, which report precise causes.
 
-    `rewrite` switches on a web tool in the request; `default_model` is what Auto then stands for.
+    `rewrite` switches on a web tool in the request.
     """
     from sdk_bridge import IDLE, TIMEOUT, send_once
 
     model = data.get("model", "Auto")
-    chat = await restore(client, previous, select_model(model, models) or default_model)
+    chat = await restore(client, previous, select_model(model, models) or media.auto_model(models))
     key = digest(data["requestId"])
     before_post = await dispatch_gate(client, vault, state, expected, key)
 
@@ -333,8 +333,7 @@ async def handle(request, limit, announce=None):
                     lambda key, mark: dispatch_gate(client, vault, state, expected, key, mark), now)
             options = {}
             if request["action"] == "search":
-                options = dict(extra=ask.grounding, rewrite=media.web_tool(ask.SEARCH_TOOL),
-                               default_model=media.flash_model(models))
+                options = dict(extra=ask.grounding, rewrite=media.web_tool(ask.SEARCH_TOOL))
             elif request["action"] == "analyze":
                 options = dict(attachment=attachment[:2], extra=ask.remember(attachment[2]))
             return await submit(client, vault, state, data, previous, models, expected, **options)

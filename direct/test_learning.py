@@ -11,6 +11,7 @@ from curl_cffi.requests import AsyncSession
 from curl_cffi.requests.exceptions import ReadTimeout
 from gemini_webapi.constants import Endpoint
 
+import media
 import test_worker
 from test_worker import Response, Wire, worker
 from vault import Vault, digest
@@ -31,6 +32,7 @@ class LearningWire(Wire):
     def __init__(self):
         super().__init__()
         self.sent = []
+        self.tools = []  # (web tool, model header) of every generation request
         self.downloads = []
         self.image_status = 200
 
@@ -43,6 +45,7 @@ class LearningWire(Wire):
         native = json.loads(json.loads(kwargs["data"]["f.req"])[1])
         self.posts.append(native[2])
         self.sent.append((native[0][0], native[19]))
+        self.tools.append((native[49], kwargs["headers"].get(media.MODEL_HEADER)))
         if self.mode == "timeout":
             raise ReadTimeout("private-fixture")
         if self.mode == "limit":
@@ -96,6 +99,9 @@ class LearningTests(unittest.TestCase):
                          (CID, "rc_1", []))
         self.assertIn('"cards"', self.file(result["files"][0]).decode())
         self.assertEqual(self.wire.sent, [("主题", None)])
+        tool, mode = self.wire.tools[0]
+        self.assertIsNone(tool)  # the web client has no tool for these
+        self.assertTrue(json.loads(mode)[4])
         self.assertIsNone(self.saved()["pending"])
         self.assertIn(digest("one"), self.saved()["requests"])
         self.assertEqual(self.call()["error"]["code"], "DUPLICATE")

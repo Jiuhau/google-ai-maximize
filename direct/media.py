@@ -21,6 +21,7 @@ MAX_INPUTS = 4
 FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,100}")
 MODEL_HEADER = "x-goog-ext-525001261-jspb"
 WEB_PAYLOAD_LENGTH = 99
+AUTO_MODE = "8c46e95b1a07cecc"  # the web client's default mode, 自动
 INCOMPLETE = {"state": "incomplete"}  # what `collect` returns for a deliverable that was cut off
 
 
@@ -28,11 +29,16 @@ class StillRendering(ValueError):
     """The address exists but Google has not finished the file (HTTP 206)."""
 
 
-def flash_model(models):
-    """Tool modes travel with a model header, so Auto needs a concrete model."""
-    return next((model for name, model in models.items()
-                 if "flash" in name.lower() and "lite" not in name.lower()),
-                next(iter(models.values()), None))
+def auto_model(models):
+    """What Auto stands for: the web client's own automatic mode.
+
+    Without a mode in the request Google picks its everyday one, whose light model may decline
+    to use a tool ("I only generate text", images on 2026-12-23).
+    """
+    automatic = next((model for model in models.values() if model.model_id == AUTO_MODE), None)
+    return automatic or next((model for name, model in models.items()
+                              if "flash" in name.lower() and "lite" not in name.lower()),
+                             next(iter(models.values()), None))
 
 
 # ---- request rewrite -------------------------------------------------------
@@ -67,7 +73,7 @@ def web_layout(inner, headers):
 
 
 def web_tool(mode, edit=None):
-    """Select a web tool (inner[49]: canvas 2, video 11, search 13, music 21), plus feature fields."""
+    """Select a web tool (inner[49]: canvas 2, video 11, search 13, image 14, music 21), plus feature fields."""
     def apply(inner, headers):
         web_layout(inner, headers)
         inner[49] = mode

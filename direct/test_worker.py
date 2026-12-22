@@ -69,6 +69,7 @@ class Wire:
         self.streamed = Response
         self.stalled = set()  # answers never come on the first connection
         self.fresh = lambda: False
+        self.registry = [["abc", "Flash"]]  # [model id, name] as the account status lists them
 
     async def request(self, method, url, **kwargs):
         self.calls.append(url)
@@ -83,7 +84,7 @@ class Wire:
             self.events.append(rpc)
             if rpc == GRPC.GET_USER_STATUS:
                 status = 1016 if self.mode == "guest" else 1000
-                body = [None] * 14 + [status, [["abc", "Flash"]]]
+                body = [None] * 14 + [status, self.registry]
             elif rpc == GRPC.GET_USAGE_INFO:
                 body = [2, [[10, 1 if self.mode == "empty" else .25, 1],
                             [5, 1 if self.mode == "weekly" else .5, 2]], self.mode == "paid"]
