@@ -39,3 +39,7 @@ node src/main.js tool gemini.analyze on
 SDK 的上传地址是 `content-push.googleapis.com/upload`。会话白名单只在带文件的那次请求里放行一次，禁止重定向。上传前核对绑定和额度，上传后重新读取额度再发生成请求。上传失败返回 `UPLOAD_FAILED`，此时没有提交任何生成请求，可以用原 `requestId` 重试。本机加密状态只新增分析会话的文件摘要。
 
 离线测试为 `direct/test_ask.py` 和 `test/direct-find.test.js`。
+
+## 真实验收
+
+2026-12-22 用 Pro 订阅试了一次搜索：请求已发出，约 100 秒内没有收到任何回复内容，任务以远端状态未知结束，账号进入未决，没有重发。前后额度读数相同（5 小时 98%，每周 97.24%），这不能证明 Google 没有处理。失败原因未查明。文件分析因账号未决没有实测。两项目前只有离线验证。
