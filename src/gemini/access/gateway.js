@@ -74,6 +74,8 @@ export function createAccess(home, provider, definitions, {
   // How long a listing waits for an account it has no answer for yet. The tool list limit stays
   // inside the bridge's 5 s first discovery; a live probe takes about 2-4 s.
   listWaitMs = 4_000, describeWaitMs = 15_000,
+  // How long admission waits for an account whose queue is occupied and that has no usable answer.
+  busyWaitMs = 4_000,
 } = {}) {
   let direct;
   function adapter(account) {
@@ -85,6 +87,10 @@ export function createAccess(home, provider, definitions, {
   const shutdown = new AbortController();
   const tails = new Map();
   const working = new Map();
+  // Queued or running work per account other than eligibility probes: a new probe would wait for it.
+  const occupied = new Map();
+  // Resolved by the next finished inspection of an account, whoever asked for it.
+  const inspections = new Map();
   const reconciled = new Map();
   // The latest answer per account, kept after its snapshot expires or is dropped for a submission.
   const last = new WeakMap();
@@ -102,10 +108,16 @@ export function createAccess(home, provider, definitions, {
 
   // The server holds the exclusive home lock. Serialize both probes and submissions
   // by local account ID even if a new config was loaded while a call was running.
-  function enqueue(account, work) {
+  function enqueue(account, work, probing = false) {
     const id = account.id;
     const next = (tails.get(id) ?? Promise.resolve()).then(work);
+    if (!probing) occupied.set(id, (occupied.get(id) ?? 0) + 1);
     function release() {
+      if (!probing) {
+        const left = occupied.get(id) - 1;
+        if (left) occupied.set(id, left);
+        else occupied.delete(id);
+      }
       if (tails.get(id) === tail) tails.delete(id);
     }
     const tail = next.then(release, release);
@@ -156,6 +168,8 @@ export function createAccess(home, provider, definitions, {
   async function inspect(account, signal) {
     const status = await evaluate(account, signal);
     last.set(account, status);
+    inspections.get(account.id)?.resolve(status);
+    inspections.delete(account.id);
     return status;
   }
 
@@ -187,9 +201,37 @@ export function createAccess(home, provider, definitions, {
       next.status = status;
       next.until = status.expiresAt ? Date.parse(status.expiresAt) : Date.now() + 5000;
       return status;
-    }).finally(() => { delete next.pending; });
+    }, true).finally(() => { delete next.pending; });
     cache.set(account, next);
     return next.pending;
+  }
+
+  // Evidence for choosing an account. A free account is probed. One that is generating or reading
+  // back would answer only after that work, minutes later, so the task is accepted on the last
+  // answer instead. Nothing is sent on it: dispatch() takes fresh evidence once the queue is
+  // free, checks every condition again, and fails the task unsent if one no longer holds.
+  async function evidence(account, name, input) {
+    const usable = status => status?.supportedOperations[name]?.includes(input.operation)
+      && (input.model === undefined || status.model === input.model);
+    const blocked = () => !working.has(account.id) && history.blocked(account);
+    if (!occupied.has(account.id)) {
+      const status = await probe(account, true);
+      return { status, ok: allowed(status, name, input) };
+    }
+    const known = last.get(account);
+    if (usable(known) && !blocked()) return { status: known, ok: true };
+    // Usually the work ahead is itself just checking eligibility: take that answer.
+    let next = inspections.get(account.id);
+    if (!next) inspections.set(account.id, next = Promise.withResolvers());
+    let timer;
+    const status = await Promise.race([next.promise, probe(account, true),
+      new Promise(resolve => { timer = setTimeout(resolve, busyWaitMs); })]).finally(() => clearTimeout(timer));
+    checkOpen();
+    if (status) return { status, ok: usable(status) };
+    const reason = blocked();
+    if (reason) return { status: unavailable(account, reason), ok: false };
+    // No answer in time. Accept as a last resort (no known headroom ranks lowest) and let dispatch() decide.
+    return { status: { ...unavailable(account, 'Probe pending'), supportedOperations: account.verified }, ok: true };
   }
 
   async function within(work, ms) {
@@ -200,7 +242,7 @@ export function createAccess(home, provider, definitions, {
 
   // What a listing may show for an account right now. A snapshot lives seconds, so after any idle
   // spell it has expired: the last answer stands until the new probe says otherwise. This only
-  // decides what is listed; admission and execution always wait for fresh evidence.
+  // decides what is listed: admission has its own rule in evidence(), execution always probes anew.
   function view(account) {
     const reason = disabled(account);
     if (reason) return unavailable(account, reason);
@@ -316,12 +358,12 @@ export function createAccess(home, provider, definitions, {
     const eligible = [];
     for (const busy of [false, true]) {
       const probed = await Promise.all(candidates.filter(a => working.has(a.id) === busy).map(async account => {
-        const status = await probe(account, true);
+        const { status, ok } = await evidence(account, name, input);
         checkCurrent(account);
-        return { account, status };
+        return { account, status, ok };
       }));
       diagnostic ??= probed.map(({ status }) => probePermissionReason(status)).find(Boolean);
-      eligible.push(...probed.filter(({ status }) => allowed(status, name, input))
+      eligible.push(...probed.filter(({ ok }) => ok)
         .map(entry => ({ ...entry, busy, ...rank(entry.status) })));
       if (eligible.some(entry => !entry.low)) break;
     }
@@ -580,7 +622,8 @@ export function createAccess(home, provider, definitions, {
             history.limit(account.id, tasksMark, Date.now() + tasksMarkMs);
             throw failure(503, tasksHint([account.id], connected(name, input.operation)), 'completed');
           }
-          throw failure(503, ['UNUSABLE_REPLY', 'TOOL_LIMIT', 'INCOMPLETE_DELIVERABLE'].includes(error.code) ? diagnostic
+          const said = error.reply ? '（Gemini 回复：' + error.reply + '）' : '';
+          throw failure(503, ['UNUSABLE_REPLY', 'TOOL_LIMIT', 'INCOMPLETE_DELIVERABLE', 'SEARCH_UNANSWERED'].includes(error.code) ? diagnostic + said
             : 'Gemini replied without a deliverable. Do not assume quota was not used.', 'completed');
         }
         throw failure(503, diagnostic ? 'Gemini submission needs reconciliation. ' + diagnostic
