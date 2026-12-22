@@ -11,11 +11,14 @@ import { renderKeys } from '../direct/registry.js';
 import { longrunFollows } from '../longrun/registry.js';
 import { compare, rank } from './selection.js';
 import { toolLimitMs, toolLimitReached } from '../direct/limits.js';
+import { tasksHint, tasksMark, tasksMarkMs } from '../longrun/tasks-link.js';
 
 const displayBudget = 150;
 const research = 'gemini.research';
 const queries = new Set(['get', 'versions', 'status', 'list', 'history']);
 const states = ['mediaState', 'researchState', 'agentState', 'podcastState'];
+// Only creating needs Google Tasks; reading and changing existing tasks are left alone.
+const createsSchedule = (name, operation) => name === 'gemini.schedule' && operation === 'create';
 
 function scheduleGuard(home, name, input, previous, status) {
   if (!activatesSchedule(name, input.operation)) return;
@@ -242,6 +245,11 @@ export function createAccess(home, provider, definitions, {
     return parsed.data;
   }
 
+  function connected(name, operation) {
+    return read().accounts.filter(a => a.verified[name]?.includes(operation) && !disabled(a)
+      && !history.limitedUntil(a.id, tasksMark)).map(a => a.id);
+  }
+
   async function prepare(name, raw) {
     checkOpen();
     const input = validate(name, raw);
@@ -251,12 +259,18 @@ export function createAccess(home, provider, definitions, {
     let denied;
     const candidates = [];
     const limited = [];
+    const unlinked = [];
     for (const account of read().accounts) {
       if (target !== undefined && target !== account.id) continue;
       if (!account.verified[name]?.includes(input.operation) || disabled(account)) continue;
       // New work avoids a tool at its daily limit. A named account or an existing object stays put.
       const until = target === undefined && !queries.has(input.operation) && history.limitedUntil(account.id, name);
       if (until) { limited.push(until); continue; }
+      // Even a named account: it would only spend quota and create nothing.
+      if (createsSchedule(name, input.operation) && history.limitedUntil(account.id, tasksMark)) {
+        unlinked.push(account.id);
+        continue;
+      }
       try {
         const assets = await materials(home, account, input, previous?.refs, name);
         history.source(account.id, input, assets.digests);
@@ -295,6 +309,7 @@ export function createAccess(home, provider, definitions, {
       return { accountId: account.id };
     }
     if (refused) throw refused;
+    if (unlinked.length) throw failure(503, tasksHint(unlinked, connected(name, input.operation)));
     throw denied ?? failure(503, limited.length
       ? 'TOOL_LIMIT: 可用账号的这个工具都已达 Gemini 当日上限，最早 ' + new Date(Math.min(...limited)).toISOString()
         + ' 恢复。指定 accountId 可以强行再试。'
@@ -445,6 +460,10 @@ export function createAccess(home, provider, definitions, {
       if (!allowed(status, name, input)) throw failure(503, probePermissionReason(status) ?? 'Gemini eligibility changed');
       scheduleGuard(home, name, input, previous, status);
       checkSwitch(assertEnabled);
+      // Queued before an earlier creation found the account unconnected.
+      if (createsSchedule(name, input.operation) && history.limitedUntil(account.id, tasksMark)) {
+        throw failure(503, tasksHint([account.id], connected(name, input.operation)));
+      }
       history.bind(account);
       const readOnly = queries.has(input.operation);
       const files = outputs(writeArtifact);
@@ -516,6 +535,10 @@ export function createAccess(home, provider, definitions, {
         // The turn finished but produced nothing to deliver: a known outcome, so no reconciliation.
         if (error?.remoteState === 'completed') {
           history.clear(account);
+          if (error.code === 'TASKS_NOT_CONNECTED') {
+            history.limit(account.id, tasksMark, Date.now() + tasksMarkMs);
+            throw failure(503, tasksHint([account.id], connected(name, input.operation)), 'completed');
+          }
           throw failure(503, ['UNUSABLE_REPLY', 'TOOL_LIMIT'].includes(error.code) ? diagnostic
             : 'Gemini replied without a deliverable. Do not assume quota was not used.', 'completed');
         }

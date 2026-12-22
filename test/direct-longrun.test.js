@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
+import { runAccountsCli } from '../src/accounts-cli.js';
 import { acceptanceBinding } from '../src/gemini/access/accounts.js';
 import { conversations } from '../src/gemini/access/conversations.js';
 import { createAccess } from '../src/gemini/access/gateway.js';
@@ -15,6 +16,7 @@ import { definitions } from '../src/gemini/contracts.js';
 import { createDirectProvider } from '../src/gemini/direct.js';
 import { longrunOperations } from '../src/gemini/longrun/registry.js';
 import { scheduleRequest, zoned } from '../src/gemini/longrun/schedule.js';
+import { tasksNotConnected } from '../src/gemini/longrun/tasks-link.js';
 import { createStore } from '../src/store.js';
 import { createTasks } from '../src/tasks.js';
 
@@ -73,10 +75,11 @@ const script = `
     if (op === 'create') {
       world.pendingTask = { prompt: input.prompt, timeZone: input.when.timeZone, epoch: input.when.epoch, state: 'active' };
       save();
-      return emit({ state: 'pending', externalConversationId: 'c_task' });
+      return emit({ state: 'pending', externalConversationId: 'c_task', ...(world.notice && { notice: world.notice }) });
     }
     if (op === 'finish') {
       world.finishes = (world.finishes || 0) + 1;
+      if (world.nothing) { save(); return emit({ state: input.final ? 'failed' : 'pending' }); }
       if (world.never || world.finishes < 2) { save(); return emit({ state: 'pending' }); }
       world.task = world.pendingTask;
       save();
@@ -230,6 +233,34 @@ test('a creation that never shows up stays unresolved and is not resent', async 
   assert.equal(first.remoteState, 'unknown');
   await assert.rejects(create('two'));
   assert.equal(f.sends().length, 1);
+});
+
+test('a reply asking to connect Google Tasks is explained and the account is avoided until it succeeds', async t => {
+  const f = fixture(t, { nothing: true, notice: '首先，您需要连接至 Google Tasks，以打开该扩展' });
+  const create = (requestId, extra) => f.approve('gemini.schedule', { operation: 'create', requestId, kind: 'chat',
+    prompt: 'p', timing: { timeZone: 'Asia/Shanghai', mode: 'once', runAt: tomorrow() }, ...extra });
+  const first = await create('one', { accountId: 'alpha' });
+  assert.equal(first.status, 'failed');
+  assert.equal(first.remoteState, 'completed');
+  assert.match(first.error, /^TASKS_NOT_CONNECTED: 账号 alpha .*额度不退/);
+  assert.match(first.error, /Google Tasks is not connected .*account alpha\. No task was created/);
+  // Naming it again is answered from the record: nothing is sent.
+  await assert.rejects(create('two', { accountId: 'alpha' }), /TASKS_NOT_CONNECTED/);
+  assert.equal(f.sends().length, 1);
+  // Reading stays available.
+  assert.equal((await f.run('gemini.schedule', { operation: 'list', accountId: 'alpha' })).status, 'succeeded');
+  f.update({ nothing: false, notice: undefined });
+  assert.equal((await runAccountsCli(['tasks-reset', 'alpha'], { home: f.home, stdout() {}, stderr() {} })), 0);
+  const retried = await create('three', { accountId: 'alpha' });
+  assert.equal(retried.status, 'succeeded', retried.error);
+});
+
+test('only a request to connect Google Tasks counts, in Chinese or English', () => {
+  for (const text of ['首先，您需要连接至 Google Tasks，以打开该扩展', 'To create reminders, first connect Google Tasks.',
+    'You need to turn on the Google Tasks app.', '請先啟用 Google 工作']) assert.equal(tasksNotConnected(text), true, text);
+  for (const text of ['已创建。', 'I added it to Google Tasks.', '请先连接网络。', 'Please connect your calendar.', undefined]) {
+    assert.equal(tasksNotConnected(text), false, String(text));
+  }
 });
 
 test('agent runs to a result with steps', async t => {

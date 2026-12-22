@@ -130,10 +130,14 @@ export function conversations(home) {
     return row?.until > Date.now() ? row.until : undefined;
   }
 
+  function unlimit(accountId, tool) {
+    db.prepare('DELETE FROM limits WHERE accountId = ? AND tool = ?').run(accountId, tool);
+  }
+
   function unresolved(account, name) {
     const row = db.prepare('SELECT taskId FROM pending WHERE accountId = ?').get(account.id);
     return row && business.submitted(account.id, name, row.taskId);
   }
 
-  return { blocked, unresolved, lookup, bind, begin, clear, finish, limit, limitedUntil, source: business.source, close: () => db.close() };
+  return { blocked, unresolved, lookup, bind, begin, clear, finish, limit, limitedUntil, unlimit, source: business.source, close: () => db.close() };
 }

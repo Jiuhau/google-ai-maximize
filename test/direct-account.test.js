@@ -5,8 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { runAccountsCli } from '../src/accounts-cli.js';
 import { accountReader, assess } from '../src/gemini/access/accounts.js';
+import { conversations } from '../src/gemini/access/conversations.js';
 import { createAccess } from '../src/gemini/access/gateway.js';
 import { definitions } from '../src/gemini/contracts.js';
+import { createStore } from '../src/store.js';
 
 const identity = 'a'.repeat(64);
 const quota = ['5h', 'week'].map(kind => ({ kind, remainingPercent: 50 }));
@@ -151,7 +153,7 @@ test('two direct accounts share new work by remaining quota and fall over when o
 });
 
 // Two registered accounts whose quota, reply and refusal the test controls.
-async function pair(t) {
+async function pair(t, extra = {}) {
   const f = fixture(t);
   const identities = { alpha: identity, beta: 'b'.repeat(64) };
   const left = { alpha: [50, 50], beta: [50, 50] };
@@ -160,7 +162,8 @@ async function pair(t) {
   const base = f.directProvider.probe;
   f.directProvider.probe = async account => {
     const id = account?.id ?? 'alpha';
-    return { ...await base(), identity: identities[id], paidFallbackDisabled: true,
+    const report = await base();
+    return { ...report, capabilities: { ...report.capabilities, ...extra }, schedulePaidFallbackDisabled: true, identity: identities[id], paidFallbackDisabled: true,
       windows: ['5h', 'week'].map((kind, i) => ({ kind, remainingPercent: left[id][i],
         ...(resets[id][i] !== undefined && { resetAt: new Date(Date.now() + resets[id][i] * 60_000).toISOString() }) })) };
   };
@@ -180,7 +183,7 @@ async function pair(t) {
   });
   let count = 0;
   const input = extra => ({ operation: 'new', prompt: 'fixture', requestId: 'pair-' + ++count, ...extra });
-  return { left, resets, refuse, open, input,
+  return { home: f.home, run: f.run, left, resets, refuse, open, input,
     chosen: async (access, extra) => (await access.prepare('gemini.chat', input(extra))).accountId,
     send: (access, accountId) => access.tools.find(tool => tool.name === 'gemini.chat')
       .execute(input(), { accountId, taskId: 'task-' + count }) };
@@ -226,5 +229,37 @@ test('a tool refused for the day moves new work to the other account until it ex
     await assert.rejects(f.chosen(access), /TOOL_LIMIT/);
     t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 24 * 60 * 60_000 + 60_000 });
     assert.equal(await f.chosen(access), 'alpha');
+  } finally { await access.close(); }
+});
+
+test('an account without Google Tasks is refused for new schedules until reset or expiry', async t => {
+  const f = await pair(t, { 'gemini.schedule': ['create'] });
+  for (const id of ['alpha', 'beta']) {
+    assert.equal((await f.run('accept', id, 'gemini.schedule', 'create', '--record', 'fixture')).code, 0);
+  }
+  const mark = id => {
+    const history = conversations(f.home);
+    history.limit(id, 'google-tasks', Date.now() + 24 * 60 * 60_000);
+    history.close();
+  };
+  const access = f.open();
+  // The schedule guard reads the service's tool switches.
+  createStore(path.join(f.home, 'tasks.sqlite'), access.tools).close();
+  const chosen = async accountId => (await access.prepare('gemini.schedule', { operation: 'create', accountId, requestId: 's',
+    kind: 'chat', prompt: 'p', timing: { timeZone: 'Asia/Shanghai', mode: 'once', runAt: '2099-01-01T09:00:00+08:00' } })).accountId;
+  try {
+    assert.equal(await chosen('alpha'), 'alpha');
+    mark('alpha');
+    await assert.rejects(chosen('alpha'), /TASKS_NOT_CONNECTED: 账号 alpha .*现在可改用账号：beta/);
+    assert.equal(await chosen('beta'), 'beta');
+    // Other tools are unaffected.
+    assert.equal(await f.chosen(access), 'alpha');
+    // The reset works while the service holds its records open.
+    assert.equal((await f.run('tasks-reset', 'alpha')).code, 0);
+    assert.equal(await chosen('alpha'), 'alpha');
+    assert.equal((await f.run('tasks-reset', 'gamma')).code, 1);
+    mark('alpha');
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 24 * 60 * 60_000 + 60_000 });
+    assert.equal(await chosen('alpha'), 'alpha');
   } finally { await access.close(); }
 });

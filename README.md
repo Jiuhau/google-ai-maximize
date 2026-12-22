@@ -43,6 +43,19 @@ npm start
 
 已通过隔离 CLI → Node → Python → 实装 SDK 两轮续聊及重复请求联测，HTTP 末端由脱敏 Wire 响应，执行了真实 SDK 的协议和 DPAPI。真实本机检查返回缺专用登录；尚无真实订阅额度或生成验收。复现隔离验证使用 `node direct/e2e.mjs`。
 
+## 首次使用前的准备
+
+有些工具依赖账号在 Gemini 里先连接对应的 Google 应用。这一步只能本人在网页里做，本项目不会代为打开。
+
+| 工具 | 需要的已连接应用 |
+| --- | --- |
+| `gemini.schedule` 新建（计划任务 / 提醒） | Google Tasks |
+
+打开方法：用该账号登录 [gemini.google.com](https://gemini.google.com)，在 设置 → 应用（已连接的应用）里打开 Google Tasks。每个账号分别打开。
+<!-- TODO(主窗): 核对网页上设置项的准确名称和路径。 -->
+
+没打开时，建任务会失败并报 `TASKS_NOT_CONNECTED`：任务没有建出来，已用掉的额度不退。服务记住这个账号，再指定它新建会直接返回同样的提示（列出可用的其他账号），不向 Gemini 发请求。打开后运行 `node src/accounts-cli.js tasks-reset <账号>`（不用停服务）；不重置则 24 小时后自动再试。
+
 ## 1. 先在本机跑通任务
 
 需要 Windows、Node.js 24.14+ 和本项目源码。在项目目录打开 PowerShell。建议首次试用单独的数据目录，避免复用已有账号和任务。下例目录应为空，两个终端须使用同一路径。

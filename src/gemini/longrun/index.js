@@ -9,6 +9,7 @@ import { stagedBytes, withStage } from '../direct/media.js';
 import { longrunOperations, longrunReads } from './registry.js';
 import { scheduleRequest, scheduleResult, scheduleView } from './schedule.js';
 import { toolLimitReached } from '../direct/limits.js';
+import { tasksNotConnected } from './tasks-link.js';
 
 const maxAudio = 100 * 1024 * 1024;
 const text = value => typeof value === 'string' && value.trim().length > 0 && !value.includes('\0');
@@ -152,6 +153,8 @@ export function createLongrun(home, { run, probe, authorize, DirectError, runnin
       if (op !== 'create') return scheduleResult(reply, DirectError, 'completed', input);
       const conversation = reply.externalConversationId;
       bind(conversation);
+      // Only the send sees Gemini's words; the read-backs after it do not repeat them.
+      const said = reply.notice;
       // Creation often never replies. The scheduled list is what tells.
       for (let attempt = 1; reply.state === 'pending' && attempt <= settleAttempts; attempt++) {
         await delay(settleDelayMs, null, { signal });
@@ -163,7 +166,9 @@ export function createLongrun(home, { run, probe, authorize, DirectError, runnin
       }
       if (reply.state === 'pending') throw new DirectError('WORKER_TIMEOUT', 'unknown');
       if (reply.state !== 'done') {
-        throw new DirectError(toolLimitReached(reply.notice) ? 'TOOL_LIMIT' : 'NO_DELIVERABLE', 'completed');
+        const notice = reply.notice ?? said;
+        throw new DirectError(tasksNotConnected(notice) ? 'TASKS_NOT_CONNECTED'
+          : toolLimitReached(notice) ? 'TOOL_LIMIT' : 'NO_DELIVERABLE', 'completed');
       }
       return scheduleResult(reply, DirectError, 'completed', input);
     } catch (error) {
