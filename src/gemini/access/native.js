@@ -145,7 +145,7 @@ export function nativeResult(name, input, result, artifacts, refs) {
   switch (name) {
     case 'gemini.search':
       return { text: result.text, ...grounding(input, result, result.text, result.groundingUnavailable === true),
-        ...pick(result, 'externalConversationId turnId model groundingUnavailable') };
+        ...pick(result, 'externalConversationId turnId model groundingUnavailable unverifiedSources') };
     case 'gemini.research': {
       const { researchState, planText, reportText } = result;
       check(['planning', 'awaitingConfirmation', 'researching', 'completed', 'cancelled', 'failed', 'unknown'].includes(researchState));

@@ -25,7 +25,11 @@ node src/main.js tool gemini.analyze on
 - 正文引用：答案里的一段话对应一组网页，进 `sources` 和 `citations`。
 - 没有正文引用时，取搜索步骤浏览过的网页进 `sources`，`citations` 为空。这些链接不能对应到答案里的具体说法。
 
-来源缺失或无法对应到正文时仍返回回答，并标记 `groundingUnavailable: true`。`language` 会作为回答语言写进消息。`domains`、日期、`maxSources`、`sourceRefs` 与网页版一样不支持，直接拒绝，报 `INVALID_REQUEST`。
+来源缺失或无法对应到正文时仍返回回答，并标记 `groundingUnavailable: true`。`language`、`domains`、日期范围和 `maxSources` 都写进消息里要求，Google 不保证遵守，结果另按下面处理；`sourceRefs` 不支持。
+
+- `sources` 只保留能确认满足条件的链接：给了 `domains` 只留这些网站（含子域名）；`maxSources` 限制列出的链接总数，有引用的优先。
+- 不满足或无法核对的链接放在 `unverifiedSources`。直连来源没有发布日期，带 `dateFrom` / `dateTo` 时链接全部在这里。
+- 有链接因条件被移出时标记 `groundingUnavailable: true`。
 
 ## 等待与中断
 
@@ -44,7 +48,8 @@ node src/main.js tool gemini.analyze on
 - 结果字段与网页版一致：`conversationId`、`externalConversationId`、`turnId`、`parentTurnId`、`text`、`model`、`data.answer`、`evidence`、`processedInputs`。TXT 引用逐行回核原文，PDF 页号和 PNG 矩形由模型报告。模型没按要求给出定位或定位对不上时，仍返回回答，`evidence` 为空并标记 `evidenceUnavailable: true`。
 - `followUp` 传 `conversationId`、`expectedTurnId`、`prompt` 和同一个文件的 `inputRefs`。文件内容变了会拒绝。
 - `language` 会作为回答语言写进消息，引用仍保留文件原文。
-- 不支持 `outputFormat=table`、多文件和 `sourceRefs`。
+- `outputFormat=table` 时要求 `answer` 写成 Markdown 表格。
+- 不支持多文件和 `sourceRefs`。
 
 ## 上传
 

@@ -1,7 +1,7 @@
 // gemini.slides over the direct worker, generated through Canvas. There is no known
 // PPTX or PDF export request, so the presentation source is the artifact and export
 // is not registered.
-import { sourceType } from './canvas.js';
+import { languageField, sourceType } from './canvas.js';
 
 export default {
   name: 'gemini.slides',
@@ -9,9 +9,11 @@ export default {
   operations: ['create'],
   reads: ['get'],
   fields(input) {
-    if (input.inputRefs?.length || input.sourceRefs?.length || input.language !== undefined) return null;
+    const language = languageField(input);
+    if (input.inputRefs?.length || input.sourceRefs?.length || !language) return null;
     const { slideCount, theme, title } = input;
     return {
+      ...language,
       ...(slideCount !== undefined && { slideCount }),
       ...(theme !== undefined && { theme }),
       ...(title !== undefined && { title }),

@@ -1,5 +1,6 @@
 import { describe, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { z } from 'zod';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -105,7 +106,7 @@ function fixture(t, remote = {}) {
   }
   const sends = () => log().filter(row => row.input.operation !== 'read');
   const staged = () => existsSync(join(home, 'direct', 'staging')) ? readdirSync(join(home, 'direct', 'staging')) : [];
-  return { home, account, run, log, sends, staged, update };
+  return { home, account, run, log, sends, staged, update, listTools: () => access.availableTools() };
 }
 
 describe('direct media features', { concurrency: 3 }, () => {
@@ -138,10 +139,35 @@ test('unsupported options never reach the worker', async t => {
   const f = fixture(t);
   const extras = [{ count: 2 }, { size: '1024x1024' }, { aspectRatio: '16:9' }];
   for (const [index, extra] of extras.entries()) {
-    const task = await f.run('gemini.image', { operation: 'generate', prompt: 'x', requestId: 'r' + index, ...extra });
-    assert.deepEqual([task.status, task.remoteState], ['failed', 'notStarted']);
+    // Not in the published schema, so admission refuses it; with a probe pending the adapter does.
+    await f.run('gemini.image', { operation: 'generate', prompt: 'x', requestId: 'r' + index, ...extra })
+      .then(task => assert.deepEqual([task.status, task.remoteState], ['failed', 'notStarted']), () => {});
   }
   assert.equal(f.sends().length, 0);
+});
+
+test('the listed schema offers only what the subscription account takes', async t => {
+  const f = fixture(t);
+  await f.run('gemini.image', { operation: 'generate', prompt: 'x', requestId: 'list' });
+  const image = (await f.listTools()).find(tool => tool.name === 'gemini.image');
+  const { properties } = z.toJSONSchema(image.inputSchema, { io: 'input' });
+  assert.equal(properties.aspectRatio, undefined);
+  assert.equal(properties.maskRef, undefined);
+  assert.equal(properties.model.const, 'Auto');
+});
+
+test('canvas and slides take the advertised language as part of the request', async t => {
+  const f = fixture(t);
+  for (const [name, extra] of [['gemini.canvas', { kind: 'app' }], ['gemini.slides', {}]]) {
+    const task = await f.run(name, { operation: 'create', prompt: '计数器', language: 'ja-JP',
+      requestId: name.split('.')[1], ...extra });
+    assert.equal(task.status, 'succeeded', task.error);
+  }
+  assert.equal(f.sends().length, 2);
+  for (const { input } of f.sends()) {
+    assert.equal(input.prompt, '计数器\n使用语言：ja-JP。');
+    assert.equal(input.language, undefined);
+  }
 });
 
 test('canvas create keeps the requested kind and can be read back without quota', async t => {

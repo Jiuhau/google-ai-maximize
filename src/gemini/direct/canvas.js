@@ -6,15 +6,22 @@ export const sourceType = name => sourceTypes[name.split('.').at(-1)] ?? 'text/p
 
 const kinds = ['document', 'code', 'app'];
 
+// Canvas has no language switch, so the request says it. Null when it cannot be said.
+export function languageField({ prompt, language }) {
+  if (language === undefined) return {};
+  if (typeof language !== 'string' || !language.trim()) return null;
+  return { prompt: prompt + '\n使用语言：' + language + '。' };
+}
+
 export default {
   name: 'gemini.canvas',
   action: 'canvas',
   operations: ['create'],
   reads: ['get'],
   fields(input) {
-    if (!kinds.includes(input.kind) || input.inputRefs?.length || input.sourceRefs?.length
-        || input.language !== undefined) return null;
-    return { kind: input.kind, ...(input.title !== undefined && { title: input.title }) };
+    const language = languageField(input);
+    if (!kinds.includes(input.kind) || input.inputRefs?.length || input.sourceRefs?.length || !language) return null;
+    return { kind: input.kind, ...(input.title !== undefined && { title: input.title }), ...language };
   },
   result({ reply, files, write, invalid }) {
     const [file] = files;

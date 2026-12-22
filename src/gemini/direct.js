@@ -351,12 +351,15 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
       ...(follow && { externalConversationId: input.externalConversationId, expectedTurnId: input.expectedTurnId }) };
     let material, inputRef;
     if (name === search) {
-      // Same limits as the web adapter: no verifiable native filters exist.
-      if (input.domains !== undefined || input.dateFrom !== undefined || input.dateTo !== undefined
-          || input.maxSources !== undefined) throw new DirectError('INVALID_REQUEST');
-      fields.prompt = searchPrompt(input.query, input.language);
+      // Google has no native filters: they are asked for in words and applied to the source list.
+      if ((input.domains !== undefined && !(Array.isArray(input.domains) && input.domains.every(text)))
+          || [input.dateFrom, input.dateTo].some(value => value !== undefined && !text(value))
+          || (input.maxSources !== undefined && !(Number.isSafeInteger(input.maxSources) && input.maxSources > 0))) {
+        throw new DirectError('INVALID_REQUEST');
+      }
+      fields.prompt = searchPrompt(input.query, input);
     } else {
-      if (input.inputRefs?.length !== 1 || input.outputFormat === 'table'
+      if (input.inputRefs?.length !== 1
           || typeof options.readAsset !== 'function') throw new DirectError('INVALID_REQUEST');
       inputRef = input.inputRefs[0];
       let asset;
@@ -364,11 +367,11 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
         asset = await options.readAsset(inputRef);
         material = decodeAsset(asset);
       } catch { throw new DirectError('INVALID_FILE'); }
-      fields.prompt = analysisPrompt(input.prompt, material, input.language);
+      fields.prompt = analysisPrompt(input.prompt, material, input.language, input.outputFormat);
       fields.file = { name: asset.filename, data: asset.bytes.toString('base64') };
     }
     const { result, value } = await submit(account, { action: name === search ? 'search' : 'analyze', name, op, fields }, options);
-    return name === search ? searchResult(result, value)
+    return name === search ? searchResult(result, value, input)
       : analysisResult(result, material, inputRef, input.expectedTurnId);
   }
 
