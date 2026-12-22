@@ -115,7 +115,7 @@ const guides = {
     examples: { search: { requestId: 'search-001', query: 'Windows 11 最新正式版版本号' } },
   },
   'gemini.research': {
-    time: '4–9 分钟，个别更久。run 会自动确认计划并等到报告完成。',
+    time: '2–10 分钟，个别超过半小时，最多等 60 分钟。run 会自动确认计划并等到报告完成；到点还没完成时任务是 interrupted（不是完成）。',
     ids: 'get、status、followUp 的 researchId 填 result.researchId（还在跑时看 progress.researchId），不是任务号。报告在 result.reportText。',
     examples: {
       run: { requestId: 'research-001', topic: '2026 年 Windows 11 功能更新摘要' },

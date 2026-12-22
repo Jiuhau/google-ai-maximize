@@ -49,6 +49,11 @@ const lostChecks = 3;
 // Results still being made when the submission itself is settled: [state field, value, ID to read back].
 const unfinished = [['researchState', 'planning', 'researchId'], ['researchState', 'researching', 'researchId'],
   ['researchState', 'unknown', 'researchId'], ['agentState', 'running', 'agentId'], ['podcastState', 'generating', 'podcastId']];
+// Deep research and agent tasks: what the sending operation may end as without having an answer.
+const runs = {
+  [research]: { operation: 'run', field: 'researchState', open: ['planning', 'researching', 'unknown'], key: 'researchId', what: '这次调研' },
+  'gemini.agent': { operation: 'start', field: 'agentState', open: ['running'], key: 'agentId', what: '这个多步任务' },
+};
 // Only creating needs Google Tasks; reading and changing existing tasks are left alone.
 const createsSchedule = (name, operation) => name === 'gemini.schedule' && operation === 'create';
 
@@ -101,7 +106,8 @@ function probePermissionReason(status) {
 
 export function createAccess(home, provider, definitions, {
   loadDirect = async () => (await import('../direct.js')).createDirectProvider(home),
-  researchPollMs = 60_000, researchWaitMs = 30 * 60_000,
+  // Research usually takes 2-10 minutes, but 31-40 has been seen on an Ultra account.
+  researchPollMs = 60_000, researchWaitMs = 60 * 60_000,
   mediaPollMs = 15_000, mediaWaitMs = 10 * 60_000, longPollMs = 20_000, longWaitMs,
   // How long a reply lost in a known conversation is fetched again before the task stays unknown.
   lostWindowMs = 2 * 60 * 60_000,
@@ -547,7 +553,8 @@ export function createAccess(home, provider, definitions, {
     const progress = () => onProgress?.({ researchId, externalConversationId, researchState: latest.researchState,
       ...(planText && { planId, planText }), elapsedSeconds: Math.round((Date.now() - begun) / 1000),
       checkedAt: new Date().toISOString() });
-    const pause = notice => ({ ...latest, notice: notice + ' 稍后用 researchId 执行 get 回读，不要重发。' });
+    // Every way of giving up leaves the research open: conclude() ends the task as undecided.
+    const pause = notice => ({ ...latest, notice: notice + ' 稍后用 researchId 执行 get 或 status 回读，不要重发。' });
     progress();
     releaseAccount?.();
     while (Date.now() - begun < researchWaitMs) {
@@ -575,7 +582,7 @@ export function createAccess(home, provider, definitions, {
       quiet = latest.researchState === 'researching' ? 0 : quiet + 1;
       if (quiet >= 5) return pause('Gemini 已回复，但没有看到进行中的调研。');
     }
-    return pause('调研仍在进行。');
+    return pause('调研还在进行。');
   }
 
   // One free look at a direct object this service started: a music or video conversation,
@@ -608,8 +615,8 @@ export function createAccess(home, provider, definitions, {
     const account = find();
     // Web accounts report the same states and follow them in their own adapter.
     if (account?.transport !== 'gemini-webapi') return;
-    const { key, field, active, waitMs, pending } = plan;
-    return { account, key, field, active, pending, failed: '连续多次未能读取进度。',
+    const { key, field, active, waitMs, pending, reads } = plan;
+    return { account, key, field, active, pending, reads, failed: '连续多次未能读取进度。',
       pollMs: longPollMs, waitMs: longWaitMs ?? waitMs };
   }
 
@@ -622,7 +629,18 @@ export function createAccess(home, provider, definitions, {
   }
 
   async function execute(name, raw, context) {
-    return conclude(name, raw, noteLimit(name, raw.operation, await perform(name, raw, context), context.accountId), context);
+    const result = noteLimit(name, raw.operation, await perform(name, raw, context), context.accountId);
+    keepFetching(name, raw.operation, result, context.accountId, context.taskId);
+    return conclude(name, raw, result, context);
+  }
+
+  // Research or an agent task still running when nobody follows it any more: it joins the lost
+  // replies, so the service goes on reading it by its own ID and closes the task when it is over.
+  function keepFetching(name, operation, result, accountId, taskId) {
+    const run = runs[name];
+    if (!taskId || run?.operation !== operation || !run.open.includes(result[run.field]) || !fetchable(accountId)) return;
+    history.awaitReply(accountId, taskId, result.externalConversationId);
+    history.follow(taskId, { key: run.key, id: result[run.key] });
   }
 
   // Whether a finished request is a success. Throws when it is not, or not yet.
@@ -643,6 +661,20 @@ export function createAccess(home, provider, definitions, {
       const said = result.notice ? '（Gemini 回复：' + result.notice.slice(0, 300) + '）' : '';
       throw failure(503, 'Gemini 没能生成这' + (name === 'gemini.video' ? '段视频' : '首音乐') + said
         + '。没有文件，额度可能已用掉；服务不会自动重发。', 'completed');
+    }
+    // Research and agent tasks, both what Google ended without a result and what is still running.
+    const run = runs[name];
+    if (run?.operation === raw.operation && [...run.open, 'failed', 'cancelled'].includes(result[run.field])) {
+      const { [run.key]: id, [run.field]: state, externalConversationId, planId, planText, notice } = result;
+      context.onProgress?.({ [run.key]: id, externalConversationId, [run.field]: state,
+        ...(planText && { planId, planText }), checkedAt: new Date().toISOString() });
+      if (!run.open.includes(state)) {
+        const said = notice ? '（Gemini 回复：' + notice.slice(0, 300) + '）' : '';
+        throw failure(503, 'Gemini 没能完成' + run.what + said + '。没有结果，额度可能已用掉；服务不会自动重发。'
+          + run.key + '=' + id, 'completed');
+      }
+      throw Object.assign(failure(503, '结果未定：' + (notice ?? '还在进行，稍后用 get 或 status 回读，不要重发。')
+        + run.key + '=' + id, 'unknown'), { unsettled: true });
     }
     // The wait ended without an answer. That is neither success nor failure, so the task ends
     // interrupted, as after a restart, and its progress keeps the ID to read back.
@@ -1005,6 +1037,8 @@ export function createAccess(home, provider, definitions, {
   // What a result read back after the fact means for its task.
   function judge(account, task, result, lost, onProgress) {
     const { id: taskId, tool: name, input } = task;
+    // Set when the task ends undecided although the service can go on reading its object.
+    let resume;
     try {
       noteLimit(name, input.operation, result, account.id);
       // Only the live run may send the second message, on fresh evidence. It is over.
@@ -1027,13 +1061,18 @@ export function createAccess(home, provider, definitions, {
           return stillOpen(account, task, true, 'Google 已收到，还没做完。');
         }
         onProgress?.({ [key]: result[key], externalConversationId: result.externalConversationId, [field]: value, checkedAt: new Date().toISOString() });
-        throw Object.assign(failure(503, 'Google 已收到这次请求，还没做完。稍后用 ' + key + '=' + result[key] + ' 执行 get 回读，不要重发。', 'unknown'), { unsettled: true });
+        const run = runs[name];
+        if (run) resume = () => keepFetching(name, input.operation, result, account.id, taskId);
+        throw Object.assign(failure(503, run
+          ? 'Google 已收到这次请求，还在进行，稍后用 get 或 status 回读，不要重发。' + key + '=' + result[key]
+          : 'Google 已收到这次请求，还没做完。稍后用 ' + key + '=' + result[key] + ' 执行 get 回读，不要重发。', 'unknown'), { unsettled: true });
       }
       const final = conclude(name, input, result, { onProgress });
       history.dropAwaited(taskId);
       return { outcome: 'done', result: final };
     } catch (error) {
       history.dropAwaited(taskId);
+      resume?.();
       return { outcome: 'failed', error };
     }
   }

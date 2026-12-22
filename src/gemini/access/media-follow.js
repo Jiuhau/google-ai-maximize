@@ -10,7 +10,7 @@ export function nextLook(begun, pollMs) {
 // them with free reads of the one object, holding neither the account queue nor a worker in between.
 // Media ends as completed or failed; with `active`, any other state of `field` ends the wait.
 export async function followMedia(started, key, { read, describe, onProgress, releaseAccount, signal, pollMs, waitMs,
-  field = 'mediaState', active, failed = '连续多次未能读取生成进度。', pending = '仍在生成。' }) {
+  field = 'mediaState', active, failed = '连续多次未能读取生成进度。', pending = '仍在生成。', reads = 'get' }) {
   const id = started[key];
   const begun = Date.now();
   let latest = started;
@@ -23,7 +23,7 @@ export async function followMedia(started, key, { read, describe, onProgress, re
   // Gemini's own words stay in the notice: they often explain why nothing arrived.
   const pause = notice => ({ ...latest, notice: notice
     + (latest.notice && latest.notice !== notice ? '（Gemini 回复：' + latest.notice.slice(0, 300) + '）' : '')
-    + ' 稍后用 ' + key + ' 执行 get 回读，不要重发。' });
+    + ' 稍后用 ' + key + ' 执行 ' + reads + ' 回读，不要重发。' });
   progress();
   releaseAccount?.();
   while (Date.now() - begun < waitMs) {

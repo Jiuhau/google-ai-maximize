@@ -50,6 +50,8 @@ node src\main.js tool gemini.podcast on
 
 ## Agent
 
+- 网关发起后最长跟 30 分钟，轮询间隙不占着账号。到点任务还在跑时以 `interrupted`、`remoteState=unknown` 结束：`error` 写「任务还在进行」，让用 `get` 或 `status` 回读、不要重发，并带 `agentId`（`progress` 里也有）。登录失效或连续 10 次读取失败时同样按结果未定结束。服务随后按 `agentId` 在后台继续只读回读（`recovery.state: fetching`），做完后任务改为 `succeeded` 或 `failed`；再过 2 小时仍没做完就停止。
+- Gemini 明确没做成（没进入任务模式等）时任务是 `failed`、`remoteState=completed`。
 - 目标后面固定附加限制语：不下单、不支付、不发消息、不改设置、不登录第三方。
 - 任务停在需要确认的步骤时，服务不放行：返回 `waitingForConfirmation`，并删掉这条任务对话作为取消。这条路径只有离线测试，实跑没有出现过确认步骤。
 - Agent 对话不出现在普通对话列表里，清理要按对话号：`cleanup --ids`，见[清理说明](cleanup.md)。
