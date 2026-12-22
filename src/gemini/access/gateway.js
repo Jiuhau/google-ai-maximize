@@ -245,6 +245,12 @@ export function createAccess(home, provider, definitions, {
     return parsed.data;
   }
 
+  // A direct podcast is made from one of this service's research reports, on that account.
+  function podcastSource(name, input, accountId) {
+    if (name !== 'gemini.podcast' || input.researchId === undefined) return;
+    return history.lookup(research, { operation: 'get', researchId: input.researchId }, accountId);
+  }
+
   function connected(name, operation) {
     return read().accounts.filter(a => a.verified[name]?.includes(operation) && !disabled(a)
       && !history.limitedUntil(a.id, tasksMark)).map(a => a.id);
@@ -254,7 +260,8 @@ export function createAccess(home, provider, definitions, {
     checkOpen();
     const input = validate(name, raw);
     const previous = history.lookup(name, input);
-    const target = previous?.accountId ?? input.accountId;
+    const source = podcastSource(name, input, input.accountId);
+    const target = previous?.accountId ?? source?.accountId ?? input.accountId;
     let diagnostic;
     let denied;
     const candidates = [];
@@ -263,6 +270,7 @@ export function createAccess(home, provider, definitions, {
     for (const account of read().accounts) {
       if (target !== undefined && target !== account.id) continue;
       if (!account.verified[name]?.includes(input.operation) || disabled(account)) continue;
+      if (source && account.transport !== 'gemini-webapi') continue;
       // New work avoids a tool at its daily limit. A named account or an existing object stays put.
       const until = target === undefined && !queries.has(input.operation) && history.limitedUntil(account.id, name);
       if (until) { limited.push(until); continue; }
@@ -416,7 +424,15 @@ export function createAccess(home, provider, definitions, {
   }
 
   async function execute(name, raw, context) {
-    return noteLimit(name, raw.operation, await perform(name, raw, context), context.accountId);
+    const result = noteLimit(name, raw.operation, await perform(name, raw, context), context.accountId);
+    // Google often gives up on an audio overview. That is a known outcome, so the task fails
+    // with the reason: nothing stays pending on the account and nothing is sent again.
+    if (name === 'gemini.podcast' && raw.operation === 'generate' && result.podcastState === 'failed') {
+      const said = result.notice ? '（Gemini 回复：' + result.notice.slice(0, 200) + '）' : '';
+      throw failure(503, 'Gemini 没能生成这份音频概览' + said
+        + '。没有音频文件，这次发起可能已计入用量；服务不会自动重发。', 'completed');
+    }
+    return result;
   }
 
   async function perform(name, raw, context) {
@@ -453,6 +469,8 @@ export function createAccess(home, provider, definitions, {
     return enqueue(account, async () => {
       checkCurrent(account, combined);
       let previous = history.lookup(name, input, account.id);
+      const source = podcastSource(name, input, account.id);
+      if (source && account.transport !== 'gemini-webapi') throw failure(503, 'Bound Gemini account unavailable');
       const assets = await materials(home, account, input, previous?.refs, name);
       const origin = history.source(account.id, input, assets.digests);
       let status = await inspect(account, combined);
@@ -519,7 +537,9 @@ export function createAccess(home, provider, definitions, {
       }
       let response;
       try {
-        response = await (await adapter(account)).execute(structuredClone(account), name, providerInput(input, previous, origin),
+        const request = providerInput(input, previous, origin);
+        if (source) request.externalConversationId = source.externalConversationId;
+        response = await (await adapter(account)).execute(structuredClone(account), name, request,
           { signal: combined, writeArtifact: files.write, readAsset, taskId, beforePrepare, beforeSend, beforeConfirm, checkpoint, confirmed });
       } catch (error) {
         const diagnostic = account.transport === 'gemini-webapi' ? directProbeReason(error) : permissionDiagnostic(error);

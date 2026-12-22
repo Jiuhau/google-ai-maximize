@@ -121,7 +121,7 @@ const operationNotes = {
   'research.plan': 'review 默认；auto 须 authorizationId，禁止素材及来源；review 禁 authorizationId',
   'analyze.analyze': 'inputRefs/sourceRefs 至少一项非空；直连账号只收一个 inputRefs，可直接填本机 TXT/PDF/PNG 绝对路径',
   'analyze.followUp': '直连账号须再次给出同一个文件的 inputRefs',
-  'podcast.generate': 'inputRefs/sourceRefs 至少一项非空',
+  'podcast.generate': 'researchId（本服务做过的调研，仅订阅直连）或 inputRefs/sourceRefs 至少一项；直连不接受其他选项，通常数分钟到数十分钟，中断后用 get 回读，不要重发',
   'image.edit': '编辑已有成品须 expectedVersionId',
   'image.blend': 'imageRefs 至少两项',
   'video.edit': '编辑已有成品须 expectedVersionId',
@@ -233,8 +233,10 @@ export const definitions = [
     instrumental: op({ prompt: text, ...opt({ genre: text, durationSeconds: positive, model: text }) }),
     get: query({ musicId: text }),
   }),
-  define('podcast', '创作', '根据指定资料生成音频概览。', {
-    generate: op({ ...materials, ...opt({ prompt: text, language: text, durationSeconds: positive, style: text, model: text }) }, requireMaterials),
+  define('podcast', '创作', '基于一份深度调研报告生成音频概览；可能要等几十分钟，目前 Google 端成功率低。', {
+    generate: op({ ...materials, ...opt({ researchId: text, prompt: text, language: text, durationSeconds: positive, style: text, model: text }) },
+      (value, ctx) => { if (value.researchId === undefined) requireMaterials(value, ctx); }),
+    get: query({ podcastId: text }),
   }),
   define('canvas', '创作', '创建、更新和查看 Canvas 及其版本。', {
     create: op({ kind: choice('document', 'code', 'app'), prompt: text, ...materials, ...modelLanguage, ...opt({ title: text }) }),

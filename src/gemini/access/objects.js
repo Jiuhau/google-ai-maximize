@@ -6,6 +6,7 @@ const keys = {
   'gemini.research': 'researchId', 'gemini.canvas': 'canvasId', 'gemini.slides': 'presentationId',
   'gemini.learning': 'learningId', 'gemini.agent': 'agentId', 'gemini.schedule': 'scheduleId',
   'gemini.music': 'musicId', 'gemini.video': 'videoId',
+  'gemini.podcast': 'podcastId',
 };
 // Only direct accounts give music and video a remote identity that can be read back.
 const anonymous = (name, row) => (name === 'gemini.music' || name === 'gemini.video') && row.externalId === undefined;
@@ -162,7 +163,10 @@ export function objects(db) {
     function one(row, prior) {
       validateEnvelope(account, input, undefined, row);
       const data = nativeResult(name, input, row, artifacts, refs);
-      if (keys[name] && !anonymous(name, row)) Object.assign(data, record(account, name, input, prior, row, data, taskId));
+      // Only research-based (direct) podcasts are objects that can be read back.
+      if (keys[name] && !anonymous(name, row) && (name !== 'gemini.podcast' || row.sourceResearch === true)) {
+        Object.assign(data, record(account, name, input, prior, row, data, taskId));
+      }
       return data;
     }
     let output;

@@ -46,8 +46,11 @@ const script = `
     const input = request.input, op = input.operation;
     fs.appendFileSync(logFile, JSON.stringify({ action: request.action, input }) + '\\n');
     if (request.action === 'podcast') {
-      const base = { externalId: 'r_9', externalConversationId: input.externalConversationId, turnId: 'rc_9' };
-      if (op === 'generate') return emit({ ...base, state: 'generating' });
+      const base = { externalId: input.externalId || 'r_' + input.requestId,
+        externalConversationId: input.externalConversationId, turnId: 'rc_9' };
+      const gaveUp = { ...base, state: 'failed', notice: '出了点问题。请重试。' };
+      if (op === 'generate') return emit(world.failure === 'at once' ? gaveUp : { ...base, state: 'generating' });
+      if (world.failure) return emit(gaveUp);
       world.reads = (world.reads || 0) + 1;
       save();
       if (world.reads < world.ready) return emit({ ...base, state: 'generating' });
@@ -177,6 +180,49 @@ test('schedule requests keep the wall clock of an explicit zone and refuse what 
     create({ timeZone: 'Asia/Shanghai', mode: 'once', runAt: '2099-12-23T09:00:00+08:00' }, { constraints: 'x' }),
   ]) assert.equal(refused, undefined);
 });
+
+test('podcast from a research report waits and delivers the audio file', async t => {
+  const f = fixture(t, { ready: 3 });
+  const researchId = f.research();
+  const task = await f.run('gemini.podcast', { operation: 'generate', researchId, requestId: 'one' });
+  assert.equal(task.status, 'succeeded', task.error);
+  assert.equal(task.result.podcastState, 'completed');
+  assert.equal(task.result.durationMs, 61000);
+  const [artifact] = task.result.artifacts;
+  assert.match(readFileSync(artifact.path, 'utf8'), /audio-bytes/);
+  assert.equal(artifact.mimeType, 'audio/mp4');
+  assert.deepEqual(f.sends().map(row => row.input.externalConversationId), ['c_research']);
+  const again = await f.run('gemini.podcast', { operation: 'get', podcastId: task.result.podcastId });
+  assert.equal(again.status, 'succeeded', again.error);
+  assert.equal(again.result.podcastState, 'completed');
+});
+
+test('podcast options that cannot be honoured never reach the worker', async t => {
+  const f = fixture(t);
+  const researchId = f.research();
+  const task = await f.run('gemini.podcast', { operation: 'generate', researchId, requestId: 'one', style: '轻松' });
+  assert.equal(task.status, 'failed');
+  assert.equal(task.remoteState, 'notStarted');
+  assert.deepEqual(f.sends(), []);
+});
+
+for (const failure of ['at once', 'while generating']) {
+  test('a podcast Google gives up on ' + failure + ' fails clearly and leaves the account free', async t => {
+    const f = fixture(t, { failure });
+    const input = { operation: 'generate', researchId: f.research(), requestId: 'one' };
+    const task = await f.run('gemini.podcast', input);
+    assert.equal(task.status, 'failed');
+    assert.equal(task.remoteState, 'completed');
+    assert.match(task.error, /没能生成.*出了点问题.*不会自动重发/);
+    // The same requestId returns the same record without sending again.
+    assert.equal((await f.run('gemini.podcast', input)).id, task.id);
+    assert.equal(f.sends().length, 1);
+    f.update({ failure: false });
+    const next = await f.run('gemini.podcast', { ...input, requestId: 'two' });
+    assert.equal(next.status, 'succeeded', next.error);
+    assert.equal(f.sends().length, 2);
+  });
+}
 
 test('scheduled task: create reconciled from the list, then every change', async t => {
   const f = fixture(t);

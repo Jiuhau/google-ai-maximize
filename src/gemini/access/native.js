@@ -183,10 +183,18 @@ export function nativeResult(name, input, result, artifacts, refs) {
       return { slides: slides.map(row => pick(row, 'slideId index title')) };
     }
     case 'gemini.learning': return learning(input, result);
+    case 'gemini.podcast': {
+      // Direct podcasts come from a research report, not from imported materials, and take minutes.
+      if (result.sourceResearch !== true) return media(name, input, result, artifacts, refs);
+      const { podcastState, durationMs } = result;
+      check(['generating', 'completed', 'failed'].includes(podcastState));
+      if (podcastState === 'completed') check(positive(durationMs) && list(artifacts)
+        && artifacts.every(file => file.mimeType.startsWith('audio/')));
+      return pick(result, 'podcastState durationMs turnId notice');
+    }
     case 'gemini.image':
     case 'gemini.video':
-    case 'gemini.music':
-    case 'gemini.podcast': {
+    case 'gemini.music': {
       // Direct music and video report a state, and carry files only once completed.
       const state = name === 'gemini.video' || name === 'gemini.music' ? result.mediaState : undefined;
       if (state === undefined) return media(name, input, result, artifacts, refs);
