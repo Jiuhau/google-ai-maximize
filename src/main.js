@@ -3,15 +3,25 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { runCli } from './cli.js';
 import { listenLoopback } from './listen.js';
 
-function writeConnection(home, connection) {
+async function writeConnection(home, connection) {
   const file = path.join(home, 'connection.json');
   const temporary = path.join(home, `connection-${randomBytes(8).toString('hex')}.tmp`);
   try {
     writeFileSync(temporary, JSON.stringify(connection) + '\n', { mode: 0o600, flag: 'wx' });
-    renameSync(temporary, file);
+    // Windows refuses to replace a file that a client is reading at that moment.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        renameSync(temporary, file);
+        break;
+      } catch (error) {
+        if (attempt >= 50 || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+        await delay(20);
+      }
+    }
   } finally {
     rmSync(temporary, { force: true });
   }
@@ -71,7 +81,7 @@ async function serve() {
     server = http.createServer(createHandler({ store, tasks, mcp, token }));
     await listenLoopback(server);
     const url = `http://127.0.0.1:${server.address().port}`;
-    writeConnection(home, { url, token });
+    await writeConnection(home, { url, token });
     console.error('Google AI Maximize 已就绪。');
     console.error(`MCP 地址 ${url}/mcp`);
     console.error(`连接文件 ${path.join(home, 'connection.json')}`);
