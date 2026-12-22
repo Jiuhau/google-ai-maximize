@@ -18,6 +18,27 @@ DECLINED = re.compile(
     r"can(?:'|no)t (?:generate|create|make)|unable to (?:generate|create)|can't help with"
     r"|reached your (?:\w+ )?limit|limit resets|too many requests"
     r"|无法(?:生成|创建|制作)|(?:达到|超出)[^。]{0,12}(?:上限|限额)", re.IGNORECASE)
+# Google reporting that the generation itself failed, one sentence at a time. Only the first
+# Chinese form was observed (music, 2026-12-22); the rest are the same statement in other words.
+MAKING = r"(?:生成|创建|制作|创作)"
+FAILED = re.compile(
+    MAKING + r"[^。！？!?\n]{0,8}(?<![尚还])(?:没有|没能|未能|未)(?:成功|顺利)"
+    r"|(?<![尚还])(?:没有|没能|未能|未)(?:能够?)?(?:成功|顺利)(?:地)?(?:完成)?[^。！？!?，,\n]{0,8}" + MAKING
+    + r"|" + MAKING + r"(?:已经?)?失败|出了点问题"
+    r"|\b(?:couldn't|could not|wasn't able to|was not able to|failed to)"
+    r" (?:successfully )?(?:generate|create|finish|complete|make)\b"
+    r"|\b(?:generation|creation) (?:has )?(?:failed|didn't complete|did not complete|was unsuccessful)\b"
+    r"|\bsomething went wrong\b", re.IGNORECASE)
+# "If it fails, try again" and "not finished yet" describe a generation that is still running.
+OPEN = re.compile(r"如果|如若|若|假如|万一|一旦|要是|可能|尚未|还没|还未|\b(?:if|in case|when|may|might|yet)\b", re.IGNORECASE)
+
+
+def gave_up(text):
+    """Whether a reply without a file says outright that none is coming."""
+    text = text.replace("’", "'")
+    return bool(DECLINED.search(text)) or any(
+        FAILED.search(sentence) and not OPEN.search(sentence)
+        for sentence in re.split(r"[。！？!?\n]|\.\s", text))
 
 
 def rewrite(mode, chip, options, edit=None):
@@ -40,7 +61,7 @@ async def collect(ctx, turn, meta, extension, pick):
     result = dict(kind=meta["kind"])
     url = pick(parsed)
     if not url:
-        if DECLINED.search(text):
+        if gave_up(text):
             return dict(result, state="failed", notice=text[:500])
         return dict(result, state="generating", **({"notice": text[:500]} if text else {}))
     try:
