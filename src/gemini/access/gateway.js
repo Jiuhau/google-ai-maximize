@@ -646,11 +646,13 @@ export function createAccess(home, provider, definitions, {
     }
     // The wait ended without an answer. That is neither success nor failure, so the task ends
     // interrupted, as after a restart, and its progress keeps the ID to read back.
-    if (Object.hasOwn(renderKeys, name) && !queries.has(raw.operation)
-        && ['generating', 'unknown', 'downloadFailed'].includes(result.mediaState)) {
-      const key = renderKeys[name];
+    // An audio overview still not there after its follow is the same case.
+    const [key, field, open] = Object.hasOwn(renderKeys, name)
+      ? [renderKeys[name], 'mediaState', ['generating', 'unknown', 'downloadFailed']]
+      : name === 'gemini.podcast' ? ['podcastId', 'podcastState', ['generating']] : [];
+    if (key && !queries.has(raw.operation) && open.includes(result[field])) {
       context.onProgress?.({ [key]: result[key], externalConversationId: result.externalConversationId,
-        mediaState: result.mediaState, checkedAt: new Date().toISOString() });
+        [field]: result[field], checkedAt: new Date().toISOString() });
       const paid = result.mediaState === 'downloadFailed' ? '成片已生成（额度已用掉），只是下载失败。' : '';
       throw Object.assign(failure(503, paid + '结果未定，还没有拿到文件：' + (result.notice
         ?? '稍后用 ' + key + ' 执行 get 回读，不要重发。') + key + '=' + result[key], 'unknown'), { unsettled: true });
