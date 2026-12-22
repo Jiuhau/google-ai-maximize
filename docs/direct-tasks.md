@@ -20,6 +20,15 @@
 
 ## 播客
 
+**暂时关闭（2026-12-22）。** Google 端持续失败，当天 7 次都在约 30 分钟时失败，本机正式服务已关掉 `gemini.podcast`。开关存在数据目录里，重启服务后仍然关闭。关闭期间它不在 MCP 工具清单和 `tools --available` 里，`tools` 显示 `Tool disabled`。要重新打开，在仓库根目录执行，不用重启服务：
+
+```powershell
+$env:GAM_HOME = Join-Path $env:LOCALAPPDATA 'Google AI Maximize Direct'
+node src\main.js tool gemini.podcast on
+```
+
+下面是打开时的行为。
+
 音频概览基于本服务做过的一份深度研究报告生成，可能要等几十分钟，**目前 Google 端成功率低**：2026-12-22 网页和直连的多次尝试都在约半小时后返回「出了点问题。请重试。」，网页自己发起的也一样。没有拿到过真实音频，下载和解析只有离线测试。
 
 - Google 放弃生成时，`generate` 以失败结束（`remoteState=completed`），错误里带 Gemini 的回复。账号上不留未决标记，服务不自动重发；要再试请换一个 `requestId`。这次发起可能已计入用量。

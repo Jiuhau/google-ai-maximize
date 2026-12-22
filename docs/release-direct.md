@@ -35,7 +35,7 @@
    uv sync --frozen --project direct --python 3.13
    ```
 
-3. 登记播客操作（服务停着时做）。每个账号两条，需要交互终端，每条由本人输入屏幕上的 `ACCEPT ……` 确认串。播客没有成功出过音频，登记依据是用户决定开通：
+3. 登记播客操作（服务停着时做）。播客自 2026-12-22 起暂时关闭（Google 端持续失败，当天 7 次都在约 30 分钟时失败），登记保留不影响关闭状态；重新打开用 `node src\main.js tool gemini.podcast on`（先按下面设 `GAM_HOME`，见[播客说明](direct-tasks.md#播客)）。每个账号两条，需要交互终端，每条由本人输入屏幕上的 `ACCEPT ……` 确认串。播客没有成功出过音频，登记依据是用户决定开通：
 
    ```powershell
    $env:GAM_HOME = Join-Path $env:LOCALAPPDATA 'Google AI Maximize Direct'
@@ -115,13 +115,13 @@ python -B maintenance\ai-lint.py         # 应返回 0
 
 ## 冒烟清单
 
-不冒烟播客（耗时长、多半失败、会占用量）。
+不冒烟播客（已暂时关闭）。
 
 服务侧一次（不发消息）：`node src\main.js tools`，两个账号 `quotaState` 为 `available`。额外扣费状态未知或已开启时账号整体不可用，开通第 3 步的 `check` 已逐号确认过。
 
 每个客户端各开一个新会话：
 
-1. 工具清单里有 `test_echo` 和 13 个 `gemini_*`。
+1. 工具清单里有 `test_echo` 和 12 个 `gemini_*`（播客关闭期间没有 `gemini_podcast`）。
 2. 调 `test_echo` `{"text":"ping"}`，读结果为 `succeeded`。不耗额度。
 3. 调一次 `gemini_chat` `{"operation":"new","prompt":"只回复 OK","requestId":"smoke-<客户端>-1"}`，读结果为 `succeeded`。这是唯一的真实请求。结果不明时不要换 `requestId` 重发，先用 `get` 回读。
 
