@@ -209,7 +209,7 @@ export function nativeResult(name, input, result, artifacts, refs) {
       if (agentState === 'waitingForInput') check(text(inputRequest?.inputRequestId) && inputRequest.schema);
       if (agentState === 'completed') check(text(result.summary) && list(steps)
         && steps.every(s => text(s.stepId) && text(s.summary) && list(s.evidenceRefs)));
-      return pick(result, 'agentState externalRunId steps pendingAction inputRequest summary progress');
+      return pick(result, 'agentState externalRunId steps pendingAction inputRequest summary progress notice');
     }
     case 'gemini.schedule': {
       if (operation === 'history') {
@@ -230,7 +230,7 @@ export function nativeResult(name, input, result, artifacts, refs) {
       if (expected) check(state === expected);
       const requested = input.timing ?? input.changes?.timing;
       if (requested) check(isDeepStrictEqual(requested, timing));
-      return pick(result, 'kind state title prompt timing nextRunAt lastRunAt runningInstanceState');
+      return pick(result, 'kind state title prompt timing timeZone scheduledAt nextRunAt lastRunAt runningInstanceState');
     }
     default: throw new Error('Unsupported result');
   }

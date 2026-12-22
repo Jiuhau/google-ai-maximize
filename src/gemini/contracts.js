@@ -50,6 +50,7 @@ function onlyFields(value, ctx, fields) {
   }
 }
 const timing = z.strictObject({
+  // Never left to the server: Google would take the exit IP's zone.
   timeZone: text.refine(value => {
     try {
       new Intl.DateTimeFormat('en', { timeZone: value });
@@ -57,7 +58,7 @@ const timing = z.strictObject({
     } catch {
       return false;
     }
-  }, '请输入 IANA 时区'),
+  }, '请输入 IANA 时区').default('Asia/Shanghai'),
   mode: choice('once', 'daily', 'weekly', 'monthly'),
   ...opt({
     runAt: instant,

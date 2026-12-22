@@ -1,4 +1,6 @@
 import json
+from pathlib import Path
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock
@@ -6,6 +8,8 @@ from unittest.mock import AsyncMock
 from gemini_webapi import GeminiClient
 from gemini_webapi.constants import AccountStatus, GRPC
 
+# `direct.quota` must resolve whether the tests start at the repository root or inside direct/.
+sys.path.append(str(Path(__file__).resolve().parents[1]))
 from direct.quota import UsageUnavailable, observe_usage
 
 

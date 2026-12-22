@@ -8,6 +8,7 @@ import { requiresConsent, consumeConsent } from '../consent.js';
 import { materials, outputs, references } from './materials.js';
 import { followMedia } from './media-follow.js';
 import { renderKeys } from '../direct/registry.js';
+import { longrunFollows } from '../longrun/registry.js';
 
 const displayBudget = 150;
 const research = 'gemini.research';
@@ -63,7 +64,7 @@ function probePermissionReason(status) {
 export function createAccess(home, provider, definitions, {
   loadDirect = async () => (await import('../direct.js')).createDirectProvider(home),
   researchPollMs = 60_000, researchWaitMs = 30 * 60_000,
-  mediaPollMs = 15_000, mediaWaitMs = 10 * 60_000,
+  mediaPollMs = 15_000, mediaWaitMs = 10 * 60_000, longPollMs = 20_000, longWaitMs,
 } = {}) {
   let direct;
   function adapter(account) {
@@ -325,32 +326,49 @@ export function createAccess(home, provider, definitions, {
     return pause('调研仍在进行。');
   }
 
-  // One free look at a direct music/video conversation; the finished file is saved with this task.
-  function readMedia(account, name, id, { signal, writeArtifact }) {
+  // One free look at a direct object this service started: a music or video conversation,
+  // a podcast or an agent task. A finished file is saved with this task.
+  function readBack(account, name, key, id, { signal, writeArtifact }) {
     return enqueue(account, async () => {
       checkOpen(signal);
       const current = read().accounts.find(a => a.id === account.id && a.identity === account.identity);
       if (!current?.enabled) throw failure(503, 'Bound Gemini account unavailable');
-      const input = { operation: 'get', [renderKeys[name]]: id };
+      const input = { operation: 'get', [key]: id };
       const previous = history.lookup(name, input, account.id);
       const files = outputs(writeArtifact);
       const verified = { ...current.verified, [name]: ['get'] };
       const result = await (await adapter(current)).execute({ ...structuredClone(current), verified }, name,
-        { operation: 'get', externalId: previous.externalId, externalConversationId: previous.externalConversationId },
-        { signal, writeArtifact: files.write });
+        providerInput(input, previous), { signal, writeArtifact: files.write });
       return history.finish({ account: current, previous, name, input, result, outputs: files,
         refs: previous.refs ?? [], readOnly: true });
     });
   }
 
+  // What to wait for after a request that returned before Google finished, if anything.
+  function laterResult(name, operation, result, accountId) {
+    const find = () => read().accounts.find(a => a.id === accountId);
+    if (Object.hasOwn(renderKeys, name) && operation !== 'get' && result.mediaState === 'generating') {
+      const account = find();
+      return account && { account, key: renderKeys[name], pollMs: mediaPollMs, waitMs: mediaWaitMs };
+    }
+    const plan = longrunFollows[name];
+    if (plan?.operation !== operation || result[plan.field] !== plan.active) return;
+    const account = find();
+    // Web accounts report the same states and follow them in their own adapter.
+    if (account?.transport !== 'gemini-webapi') return;
+    const { key, field, active, waitMs, pending } = plan;
+    return { account, key, field, active, pending, failed: '连续多次未能读取进度。',
+      pollMs: longPollMs, waitMs: longWaitMs ?? waitMs };
+  }
+
   async function execute(name, raw, context) {
     const result = await dispatch(name, raw, context);
-    if (Object.hasOwn(renderKeys, name) && raw.operation !== 'get' && result.mediaState === 'generating') {
-      const account = read().accounts.find(a => a.id === context.accountId);
+    const later = laterResult(name, raw.operation, result, context.accountId);
+    if (later) {
+      const { account, key, ...wait } = later;
       const signal = context.signal ? AbortSignal.any([context.signal, shutdown.signal]) : shutdown.signal;
-      return account ? followMedia(result, renderKeys[name], { ...context, signal, describe: directProbeReason,
-        pollMs: mediaPollMs, waitMs: mediaWaitMs,
-        read: () => readMedia(account, name, result[renderKeys[name]], { ...context, signal }) }) : result;
+      return followMedia(result, key, { ...context, signal, describe: directProbeReason, ...wait,
+        read: () => readBack(account, name, key, result[key], { ...context, signal }) });
     }
     if (name !== research || raw.operation !== 'run' || !['researching', 'unknown'].includes(result.researchState)) return result;
     const account = read().accounts.find(a => a.id === context.accountId);

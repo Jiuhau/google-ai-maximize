@@ -303,6 +303,36 @@ class DirectTests(unittest.TestCase):
             self.assertEqual(saved[field], self.state[field])
         self.assertFalse(self.wire.posts)
 
+    def expired_without_flag(self, *, registered):
+        """A vault saved without the dedicatedBrowser flag, whose session Google rejects."""
+        vault = Vault("alpha")
+        if registered:  # what interactive enrollment leaves in the account's own profile
+            vault.profile.mkdir(parents=True)
+            (vault.profile / "browser.json").write_text('{"browser":"edge","account":"alpha"}', encoding="utf-8")
+        self.wire.mode = "expired"
+
+        async def collect(_):
+            self.wire.mode = "ok"
+            return self.collected()
+
+        return vault, patch("dedicated_browser.collect", side_effect=collect)
+
+    def test_profile_registration_alone_allows_refetch(self):
+        vault, collecting = self.expired_without_flag(registered=True)
+        with collecting as browser:
+            self.assertEqual(self.call()["result"]["identity"], self.state["identity"])
+        browser.assert_awaited_once()
+        self.assertEqual(vault.load()["timestamp"], "browser-ts")
+        self.assertEqual(set(vault.load()["cookies"]), set(self.FULL))
+        self.assertFalse(self.wire.posts)
+
+    def test_account_without_dedicated_profile_needs_login(self):
+        vault, collecting = self.expired_without_flag(registered=False)
+        with collecting as browser:
+            self.assertEqual(self.call()["error"]["code"], "LOGIN_REQUIRED")
+        browser.assert_not_awaited()
+        self.assertEqual(vault.load()["timestamp"], self.state["timestamp"])
+
     def test_google_proxy_precedence(self):
         import sdk_bridge
         with patch.dict(os.environ, {"GAM_PROXY": "http://127.0.0.1:7897", "HTTPS_PROXY": "http://127.0.0.1:1"}):

@@ -186,11 +186,21 @@ async def authenticated(state):
                 await client.close()
 
 
+def dedicated_login(vault, state):
+    """Whether this account can re-read its session from its own browser profile.
+
+    Vaults written without the flag still have the registration that only interactive
+    enrollment creates in the profile, so either one is enough.
+    """
+    return bool(state.get("dedicatedBrowser")) or (vault.profile / "browser.json").is_file()
+
+
 @asynccontextmanager
 async def authenticated_account(vault, state):
     """Renew only before yielding a client, never after a request was submitted."""
     if state.get("loginRequired"):
         raise login_required()
+    dedicated = dedicated_login(vault, state)
     async with AsyncExitStack() as stack:
         async def checked(candidate):
             try:
@@ -204,11 +214,11 @@ async def authenticated_account(vault, state):
         expired = type(expires) in (int, float) and 0 < expires <= time.time()
         # Legacy vaults hold only sid/timestamp, which Google rejects for device-bound
         # sessions. Re-read the whole set from the dedicated profile instead.
-        legacy = bool(state.get("dedicatedBrowser")) and not state.get("cookies")
+        legacy = dedicated and not state.get("cookies")
         client = None if expired or legacy else await checked(state)
         candidate = state
         if client is None:
-            if not state.get("dedicatedBrowser"):
+            if not dedicated:
                 raise login_required()
             from dedicated_browser import collect
             try:
@@ -224,7 +234,7 @@ async def authenticated_account(vault, state):
                 raise login_required() from None
         # Responses may carry newer values for cookies we already hold. Rotation by
         # the SDK alone is not relied on (device binding); this only keeps what Google sent.
-        if state.get("dedicatedBrowser") and candidate.get("cookies"):
+        if dedicated and candidate.get("cookies"):
             current = {}
             for key in candidate["cookies"]:
                 name, domain = split_key(key)
