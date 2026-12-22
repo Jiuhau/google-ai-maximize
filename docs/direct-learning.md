@@ -13,7 +13,7 @@
 
 结果另含 `learningId`，并附一个同名 JSON 产物。不支持 `inputRefs`、`sourceRefs`。
 
-- 测验和卡片用提示词要求 JSON，本地解析。故事书使用 Google 的 Storybook Gem（`storybook`）。
+- 测验和卡片用提示词要求 JSON，本地解析。故事书使用 Google 的 Storybook Gem（`storybook`）。三种都没有对应的网页工具编号（网页「学习辅导」是对话式辅导，不是测验或卡片），`Auto` 固定用网页默认的「自动」模式。
 - 发送前检查额度和超额扣费开关，`requestId` 不可复用。回复丢失时保持未决并阻止该账号的新提交，不重发。
 - 回复已收到但结构不符（含题数、页数不符，插图下载失败）时任务失败，错误码 `UNUSABLE_REPLY`，附 Gemini 原话；原话是拒绝、当日上限或容量不足时分别报 `REFUSED`、`TOOL_LIMIT`、`CAPACITY_BUSY`（见[错误码](runtime.md#失败错误码)）。额度已扣，换 `requestId` 才能再试；只有 `TOOL_LIMIT` 会让该账号的这个工具避开 24 小时。
 - 本工具是[直连媒体层](direct-media.md)的一个功能模块（`direct/features/learning.py`、`src/gemini/direct/learning.js`）。回复正文和插图都以文件交给 Node，插图取 1024 像素版本。回复流中断但已给出会话 ID 时，与图片一样只读回读确认。

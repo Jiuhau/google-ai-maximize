@@ -31,7 +31,7 @@ $py = Join-Path (Get-Location) 'direct\.venv\Scripts\python.exe'
 | 操作 | 字段及结果 |
 | --- | --- |
 | `probe` | 顶层 `action`、`accountId`。先校验本地绑定和 SDK 实际认证，再调用 `quota.observe_usage(client)` 一次。返回认证状态、绑定校验值、逻辑模型 Auto、可用模型列表、聊天能力、用量与快照时间。缺少额度模块或读取失败时仍可诊断，窗口为空、自动收费状态未知。 |
-| `chat` | 顶层额外必填 `expectedIdentity`，由 Node 取已核过的账号绑定值。可带 `taskId`。在 `input` 中给出 `operation`、`requestId`、`prompt` 和可选的 `model`。未指定模型使用 Auto。显式模型须来自本次账号的可用列表。 |
+| `chat` | 顶层额外必填 `expectedIdentity`，由 Node 取已核过的账号绑定值。可带 `taskId`。在 `input` 中给出 `operation`、`requestId`、`prompt` 和可选的 `model`。未指定模型使用 Auto。`chat`、`search`、`analyze` 的 Auto 对应网页默认的「自动」模式，请求带它的模式标识（账号没有时的退回规则见[直连媒体层](direct-media.md)）。显式模型须来自本次账号的可用列表。 |
 | `new` | 不带旧会话和轮次。成功返回 `text`、`externalConversationId`（原生 cid）、`turnId`（选中候选 rcid）、`model`。Auto 不推断实际型号。 |
 | `continue` | 传回 `externalConversationId` 和 `expectedTurnId`。恢复全部 metadata，包括 cid、rid、rcid 和上下文。用 SDK 只读核对最近一轮，任何不一致均停止。 |
 | `research` | 与 `chat` 相同的顶层字段，`input.operation` 为 `plan`、`confirm` 或 `read`。前两种各发送一条消息，`read` 只读已登记的调研会话。流程见[深度调研](direct-research.md)。 |

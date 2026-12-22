@@ -17,8 +17,7 @@ STORY_GEM = "storybook"
 MAX_IMAGES = 20
 
 
-def default_model(models):
-    return None  # the account's default model
+default_model = media.auto_model
 
 
 def meta(data):

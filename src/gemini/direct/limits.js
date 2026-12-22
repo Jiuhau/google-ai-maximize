@@ -25,12 +25,15 @@ export function toolLimitReached(text) {
 // Other wording for a busy Google. It only picks a message, never an account.
 const busy = /(?:系统|服务器?|后端)[^。！？\n]{0,8}(?:繁忙|过载)|\boverloaded\b/i;
 
-// Gemini declining outright. The first two forms were observed on slides (2026-12-22).
+// Gemini declining outright. Observed on slides, canvas, images and searches (2026-12-22 and 23);
+// it words "I am only a language model" and "that is beyond me" differently every time.
 const declines = [
-  /我只是(?:一个|个)?\s*(?:基于文本的\s*)?(?:文本|语言)\s*(?:AI|模型|助手)/i,
+  /(?:我(?:只|仅仅?)?是|身为|作为)(?:一个|一款|一种|个)?\s*(?:基于文本的\s*)?(?:大型?\s*)?(?:文本|文字|语言)\s*(?:AI|人工智能|模型|助手)/i,
+  /我(?:只|仅)(?:会|能)(?:生成|处理|理解)[^。！？，,\n]{0,4}(?:文本|文字)/,
+  /超出(?:了)?我的?[^。！？，,\n]{0,6}(?:设计用途|用途|能力|范围|范畴)/,
   /(?:无法|不能|没法|没办法)[^。！？，,\n]{0,10}(?:帮到你|帮助你|提供(?:这方面|这类|此类)?的?帮助|协助)/,
   /(?:我|抱歉)[^。！？\n]{0,12}(?:无法|不能)(?:为你|为您|帮你|帮您)?(?:生成|创建|制作|绘制)/,
-  /\bI(?: am|['’]m) (?:just|only) (?:a |an )?(?:text-based AI|language model)/i,
+  /\b(?:I(?: am|['’]m)(?: just| only)?|as) an? (?:text-based AI|(?:large )?language model)/i,
   /\bI (?:can(?:not|['’]t)|(?:am|['’]m) (?:not able|unable) to|won['’]t) (?:help|assist|create|generate|make)/i,
 ];
 

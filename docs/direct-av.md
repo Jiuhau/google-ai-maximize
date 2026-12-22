@@ -11,7 +11,7 @@
 | `gemini.video` | `generate` | `requestId`、`prompt`，可选 `aspectRatio`（`16:9` 默认、`9:16`）、`model` |
 | `gemini.video` | `get` | `videoId` |
 
-全部字段和示例见[字段表](cli-tools.md#geminimusic)。`prompt` 不超过 8000 字节。`model` 为 `Auto` 时选列表中第一个非 lite 的 flash 模型，没有则取第一个。
+全部字段和示例见[字段表](cli-tools.md#geminimusic)。`prompt` 不超过 8000 字节。`model` 为 `Auto` 时用网页默认的「自动」模式，账号没有这个模式才取第一个非 lite 的 flash 模型，再没有就取列表第一个。
 
 ```powershell
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)

@@ -67,12 +67,12 @@ node src/accounts-cli.js accept personal gemini.image generate --record <记录�
 
 | 接口 | 用途 |
 | --- | --- |
-| `web_tool(mode, edit)` | 返回请求改写钩子：扩到 99 位的网页版布局，设 `inner[49]=mode`（画布 2、视频 11、音乐 21），模型头加工具能力位。`edit(inner, headers)` 写功能专有字段 |
+| `web_tool(mode, edit)` | 返回请求改写钩子：扩到 99 位的网页版布局，设 `inner[49]=mode`（画布 2、视频 11、搜索 13、图片 14、音乐 21），模型头加工具能力位。`edit(inner, headers)` 写功能专有字段 |
 | `rewrite_generate(edit)` | 只改请求、不套网页版布局 |
 | `downloading(client)` | 在会话守卫上临时放行受信任域名的下载，离开即撤销 |
 | `download(client, url, limit)` | 逐跳跟随跳转取文件字节，只接受 `google.com`、`googleusercontent.com` 的 HTTPS 地址；HTTP 206 抛 `StillRendering` |
 | `write_file(stage, name, data, limit)` | 写成品，返回 `{name, sizeBytes, sha256}`，默认单个最多 20 MiB |
-| `flash_model(models)` | 工具模式下 `Auto` 选用的模型 |
+| `auto_model(models)` | `Auto` 选用的模型：网页默认的「自动」模式（标识 `8c46e95b1a07cecc`），账号没有时退回非 lite 的 flash 模型 |
 
 `collect(ctx, turn, meta)` 从原生回复里取成品：`turn.frames` 是同一候选的全部数据帧（部分内容只出现在某几帧），回读时只有历史里的一份。返回 `{"files": [...], ...}`，没有成品返回 `None`。`meta(data)` 的返回值存进加密状态，回读时原样传回。`rewrite(data)` 返回钩子或 `None`。
 
@@ -86,7 +86,7 @@ Node 侧 `result({input, reply, files, write, invalid})`：`files` 是已核对�
 
 ## 请求格式来源
 
-画布工具模式和画布内容位置取自 [ntthanh2603/gemini-web-to-api](https://github.com/ntthanh2603/gemini-web-to-api) `@766a3e5` 的 `gemini_canvas.go`。`Auto` 模型下画布和幻灯片固定带一个 Flash 模型头，工具模式需要它。Google 改版后这部分可能失效，表现为任务失败且没有文件。
+画布工具模式和画布内容位置取自 [ntthanh2603/gemini-web-to-api](https://github.com/ntthanh2603/gemini-web-to-api) `@766a3e5` 的 `gemini_canvas.go`。`Auto` 固定用网页的「自动」模式，工具模式需要请求带模式标识。Google 改版后这部分可能失效，表现为任务失败且没有文件。
 
 演示文稿在公开项目里没有记录，以下是 2026-12-22 实测所得：画布条目类型为 15，第 4 位正文为空，第 19 位是两份 HTML（第一份不带脚本，第二份带查看器脚本），每页是 `class="slide-container"` 的块。取第一份交付。
 
@@ -111,3 +111,7 @@ Node 侧 `result({input, reply, files, write, invalid})`：`files` 是已核对�
 三项与聊天共用账号的未决标记。生成结果长时间无法确认、对话号未知时账号保持未决，由后台[自动核对](accounts.md#未决提交)。
 
 离线测试为 `direct/test_media.py`（实装 SDK 加模拟的 Google）和 `test/direct-media.test.js`（网关、任务、回读和中断）。
+
+图片的工具编号 14 和消息里的图片选项（`inner[0][9]`）是 2026-12-23 从网页版「上传和工具 → 制作图片」的请求和对话存档里读到的。在这之前作图只是一条普通消息，不带工具编号和模式标识，Google 按「日常帮助」模式处理，由模型自己决定画不画。同一个 Ultra 账号、同一句画面描述，网页 16 秒内出图，服务收到「我只会生成文本，你提出的问题超出了我的程序逻辑范畴。」。
+
+核对某次请求带了什么：只读对话存档，请求侧的工具编号在轮次的 `[2][6]`，模式标识在 `[2][4]`。
