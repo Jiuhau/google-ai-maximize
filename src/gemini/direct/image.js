@@ -34,7 +34,9 @@ export default {
   name: 'gemini.image',
   action: 'image',
   operations: ['generate', 'edit', 'blend'],
-  reads: [],
+  reads: ['get'],
+  // Reading back adds no authority beyond creating, so an accepted account needs no new record.
+  impliedRead: true,
   refs: input => input.operation === 'edit' ? [input.imageRef]
     : input.operation === 'blend' ? input.imageRefs : [],
   // null: the request asks for something this path cannot guarantee.
@@ -48,6 +50,7 @@ export default {
     const details = pictures.map(file => imageInfo(file.bytes));
     if (details.some(info => !info)) throw invalid();
     return {
+      ...(input.operation === 'get' && { externalId: reply.externalConversationId }),
       externalConversationId: reply.externalConversationId,
       width: details[0].width, height: details[0].height, count: pictures.length,
       artifacts: pictures.map((file, index) => write(file.name, file.bytes, details[index].mimeType)),

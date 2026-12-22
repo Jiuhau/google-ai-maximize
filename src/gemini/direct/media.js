@@ -50,6 +50,14 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
     return error;
   }
 
+  // Generated, but the files did not reach this machine. Carries what a later read needs.
+  function undownloaded(reply, state) {
+    const error = new DirectError('DOWNLOAD_FAILED', state);
+    error.conversation = reply.externalConversationId;
+    error.detail = quoted(reply.notice);
+    return error;
+  }
+
   function collect(reply, stage, state, limit) {
     if (!Array.isArray(reply.files) || !reply.files.length || reply.files.length > 24) {
       throw new DirectError('INVALID_RESPONSE', state);
@@ -110,6 +118,7 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
         // Reading a rendered result settles nothing, so a lost submission stays blocked.
         if (feature.deferred) return rendered(feature, input, reply, stage, writeArtifact, 'notStarted');
         if (reply.state === 'pending') throw new DirectError('WORKER_TIMEOUT');
+        if (reply.state === 'downloadFailed') throw undownloaded(reply, 'notStarted');
         if (reply.state !== 'done') throw undelivered(reply, 'notStarted');
         uncertain.delete(id);
         return build(feature, input, reply, stage, writeArtifact, 'notStarted');
@@ -160,26 +169,39 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
         // An interrupted reply is settled by reading the conversation, never by resending.
         // A finished reply without a whole file gets one more free look (a download may have
         // failed, or the stream may have carried less than the stored conversation).
-        // A usage-limit refusal is final, so it needs no second look.
+        // A usage-limit refusal is final, so it needs no second look. A failed download gets two.
         const attempts = reply.state === 'pending' ? settleAttempts
-          : ['failed', 'incomplete'].includes(reply.state) && missing(reply) !== 'TOOL_LIMIT' ? 1 : 0;
+          : reply.state === 'downloadFailed' ? 2 : ['failed', 'incomplete'].includes(reply.state) && missing(reply) !== 'TOOL_LIMIT' ? 1 : 0;
         for (let attempt = 0; attempt < attempts; attempt++) {
-          await delay(attempt ? settleDelayMs : Math.min(settleDelayMs, 3000), null, { signal });
           let latest;
-          try { latest = await read(stage, conversation); } catch (error) {
-            if (signal?.aborted) throw error;
-            continue;
+          try {
+            await delay(attempt ? settleDelayMs : Math.min(settleDelayMs, 3000), null, { signal });
+            latest = await read(stage, conversation);
+          } catch (error) {
+            // Stopped while looking. Only an unfinished reply leaves the outcome open.
+            if (!signal?.aborted) continue;
+            if (reply.state === 'pending') throw new DirectError('WORKER_TIMEOUT', 'unknown');
+            break;
           }
           const waiting = reply.state === 'pending';
-          // A second look that carries no words must not erase the ones already heard.
-          if (latest.state !== 'pending') {
+          // Once a file is known to exist, a look that does not see it takes nothing back.
+          const lost = reply.state === 'downloadFailed';
+          if (lost ? latest.state === 'done' : latest.state !== 'pending') {
+            // A second look that carries no words must not erase the ones already heard.
             reply = latest.state !== 'done' && !latest.notice ? { ...latest, notice: reply.notice } : latest;
           }
-          if (!waiting || latest.state !== 'pending') break;
+          if (lost ? reply.state === 'done' : !waiting || latest.state !== 'pending') break;
         }
         if (reply.state === 'pending') throw new DirectError('WORKER_TIMEOUT', 'unknown');
+        if (reply.state === 'downloadFailed') throw undownloaded(reply, 'completed');
         if (reply.state !== 'done') throw undelivered(reply, 'completed');
-        return build(feature, input, reply, stage, writeArtifact, 'completed');
+        try {
+          return build(feature, input, reply, stage, writeArtifact, 'completed');
+        } catch (error) {
+          // What Gemini answered stays as judged; a file that could not be checked or saved can be fetched again.
+          if (error instanceof DirectError && error.code !== 'INVALID_RESPONSE') throw error;
+          throw undownloaded(reply, 'completed');
+        }
       });
     } catch (error) {
       if (error?.remoteState === 'unknown') uncertain.add(id);

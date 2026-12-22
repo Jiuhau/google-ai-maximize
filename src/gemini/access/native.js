@@ -104,7 +104,7 @@ function media(name, input, result, artifacts, refs) {
 
 function learning(input, result) {
   const { kind, questions, pages, cards } = result;
-  check(kind === input.operation);
+  check(input.operation === 'get' || kind === input.operation);
   if (kind === 'storybook') {
     check(list(pages) && unique(pages, 'index') && pages.every(row => Number.isSafeInteger(row.index) && text(row.text))
       && (!input.pageCount || pages.length === input.pageCount));

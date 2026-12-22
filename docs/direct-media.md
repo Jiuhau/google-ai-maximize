@@ -24,7 +24,7 @@
 node src/accounts-cli.js accept personal gemini.image generate --record <记录编号>
 ```
 
-`get` 只读回读本绑定自己创建的会话，额度用完时仍可用。
+`get` 只读回读本绑定自己创建的会话，额度用完时仍可用。图片和学习内容的 `get` 随生成操作一起开放，不用单独 `accept`。
 
 ## 一次调用的流程
 
@@ -37,6 +37,12 @@ node src/accounts-cli.js accept personal gemini.image generate --record <记录�
 回复中途断开时，worker 返回 `pending` 和会话编号，Node 间隔一段时间用只读回读确认，最多 6 次，不重发。仍不明确时任务失败、`remoteState=unknown`，账号保持未决。回复完整但没有文件（例如拒绝生成）时，免费再读一次，仍没有则任务失败、`remoteState=completed`，账号不阻塞。
 
 画布和幻灯片交付前检查是否完整：回复或画布带未完成标记、HTML 没有 `</html>`、片段断在标签或脚本里、JSON 解析不了、代码围栏没闭合，都算不完整。这时同样免费再读一次，仍不完整就以 `INCOMPLETE_DELIVERABLE` 失败（`remoteState=completed`），额度已经用掉，不自动重发。Python 等其他代码和文档只能靠标记和围栏判断。
+
+## 生成成功、取件失败
+
+生成已经完成，只是下载、解析或保存文件出错时（图片、画布、幻灯片、学习内容），先免费回读两次。仍拿不到则任务失败、`remoteState=completed`，错误说明额度已用掉、不要重发，并给出 ID（`imageId`、`canvasId`、`presentationId`、`learningId`，任务的 `progress` 里也有）。用这个 ID 执行 `get` 重新取件。取到之前清理命令不会删这个对话。音乐和视频照旧以 `interrupted` 结束，用 `musicId`、`videoId` 回读。
+
+请求发出之后的任何意外错误都按 `remoteState=unknown` 处理，不会报成没提交。
 
 ## 没有成品时的说明
 

@@ -10,7 +10,7 @@ import media
 
 NAME = "gemini.learning"
 OPERATIONS = ("storybook", "quiz", "flashcards")
-READS = ()
+READS = ("get",)
 # A three page book took 77 s; longer books draw every page in the same reply.
 TIMEOUT = 300
 STORY_GEM = "storybook"
@@ -22,7 +22,7 @@ def default_model(models):
 
 
 def meta(data):
-    return dict(story=data["operation"] == "storybook")
+    return dict(story=data["operation"] == "storybook", kind=data["operation"])
 
 
 def chat_options(data):
@@ -38,7 +38,7 @@ def prompt(data):
 
 
 async def illustrations(ctx, turn):
-    """(image id, file) pairs of the reply. A lost picture drops all of them, never the turn."""
+    """(image id, file) pairs of the reply. A failed download fails the fetch, to be read back."""
     client = ctx.client
     for frame in reversed(turn.frames):
         pictures = client._parse_candidate(frame, turn.cid, turn.rid, turn.rcid)[3]
@@ -47,18 +47,15 @@ async def illustrations(ctx, turn):
     else:
         return []
     found = []
-    try:
-        with media.downloading(client):
-            for index, picture in enumerate(pictures[:MAX_IMAGES], 1):
-                number = re.search(r"/(\d+)$", picture.image_id or "")
-                if not number:
-                    return []
-                url = picture.url if "=" in urlsplit(picture.url).path else picture.url + "=s1024-rj"
-                data = await media.download(client, url)
-                name = f"page-{index}.{media.image_extension(data)}"
-                found.append((number.group(1), media.write_file(ctx.stage, name, data)))
-    except Exception:
-        return []
+    with media.downloading(client):
+        for index, picture in enumerate(pictures[:MAX_IMAGES], 1):
+            number = re.search(r"/(\d+)$", picture.image_id or "")
+            if not number:
+                return []
+            url = picture.url if "=" in urlsplit(picture.url).path else picture.url + "=s1024-rj"
+            data = await media.download(client, url)
+            name = f"page-{index}.{media.image_extension(data)}"
+            found.append((number.group(1), media.write_file(ctx.stage, name, data)))
     return found
 
 
@@ -69,4 +66,6 @@ async def collect(ctx, turn, meta):
         return None
     reply = media.write_file(ctx.stage, "reply.txt", text.encode("utf-8"))
     pictures = await illustrations(ctx, turn) if meta["story"] else []
-    return dict(files=[reply, *(file for _, file in pictures)], images=[number for number, _ in pictures])
+    # Records made before reads were offered carry no kind.
+    kind = meta.get("kind") or ("storybook" if meta["story"] else "flashcards" if '"cards"' in text else "quiz")
+    return dict(files=[reply, *(file for _, file in pictures)], images=[number for number, _ in pictures], kind=kind)

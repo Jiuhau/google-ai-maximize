@@ -2,14 +2,16 @@ import { randomUUID } from 'node:crypto';
 import { failure } from './conversations.js';
 import { nativeResult, validateEnvelope } from './native.js';
 
-const keys = {
+export const keys = {
   'gemini.research': 'researchId', 'gemini.canvas': 'canvasId', 'gemini.slides': 'presentationId',
   'gemini.learning': 'learningId', 'gemini.agent': 'agentId', 'gemini.schedule': 'scheduleId',
   'gemini.music': 'musicId', 'gemini.video': 'videoId',
-  'gemini.podcast': 'podcastId',
+  'gemini.podcast': 'podcastId', 'gemini.image': 'imageId',
 };
 // Only direct accounts give music and video a remote identity that can be read back.
-const anonymous = (name, row) => (name === 'gemini.music' || name === 'gemini.video') && row.externalId === undefined;
+// An image is an object only while it is being fetched again with `get`.
+const anonymous = (name, row, input) => name === 'gemini.image' ? input.operation !== 'get'
+  : (name === 'gemini.music' || name === 'gemini.video') && row.externalId === undefined;
 const valid = value => typeof value === 'string' && value.trim() && !/[\p{Cc}]/u.test(value);
 const missing = () => failure(404, 'Gemini object unavailable');
 const conflict = () => failure(409, 'Gemini object version or state changed');
@@ -164,7 +166,7 @@ export function objects(db) {
       validateEnvelope(account, input, undefined, row);
       const data = nativeResult(name, input, row, artifacts, refs);
       // Only research-based (direct) podcasts are objects that can be read back.
-      if (keys[name] && !anonymous(name, row) && (name !== 'gemini.podcast' || row.sourceResearch === true)) {
+      if (keys[name] && !anonymous(name, row, input) && (name !== 'gemini.podcast' || row.sourceResearch === true)) {
         Object.assign(data, record(account, name, input, prior, row, data, taskId));
       }
       return data;
@@ -194,6 +196,17 @@ export function objects(db) {
     return output;
   }
 
+  // A finished generation whose files never arrived: keep just enough for `get` to fetch them.
+  function reserve(account, name, conversation, refs, taskId) {
+    const row = db.prepare('SELECT id FROM objects WHERE accountId=? AND tool=? AND externalId=?')
+      .get(account.id, name, conversation);
+    if (row) return row.id;
+    const id = randomUUID();
+    db.prepare('INSERT INTO objects VALUES (?,?,?,?,?)').run(id, account.id, name, conversation,
+      JSON.stringify({ externalConversationId: conversation, refs, taskId, undelivered: true }));
+    return id;
+  }
+
   // The research an unresolved submission belongs to, if its conversation is known.
   function submitted(accountId, name, taskId) {
     const row = db.prepare("SELECT id FROM objects WHERE accountId=? AND tool=? AND json_extract(metadata,'$.taskId')=?")
@@ -201,5 +214,5 @@ export function objects(db) {
     return row && lookup(name, { [keys[name]]: row.id }, accountId);
   }
 
-  return { lookup, source, finish, submitted };
+  return { lookup, source, finish, submitted, reserve };
 }

@@ -50,6 +50,7 @@ const messages = {
   INVALID_FILE: 'Only one TXT (64 KiB), PDF or PNG (4 MiB) local file is supported.',
   TURN_MISMATCH: 'Direct Gemini conversation turn changed.',
   RATE_LIMITED: 'Direct Gemini rate limited.',
+  DOWNLOAD_FAILED: 'Direct Gemini generated the result, but fetching the files failed; quota was used.',
   UNUSABLE_REPLY: 'Direct Gemini replied but the result is unusable; quota was used.',
   WORKER_ERROR: 'Direct Gemini worker failed.',
   WORKER_TIMEOUT: 'Direct Gemini worker interrupted or timed out.',

@@ -148,7 +148,7 @@ def staging(path):
 def write_file(stage, name, data, limit=MAX_FILE):
     if not FILE_NAME.fullmatch(name) or not data or len(data) > limit:
         raise ValueError("Invalid artifact")
-    with (stage / name).open("xb") as stream:
+    with (stage / name).open("wb") as stream:  # a later read-back may rewrite it
         stream.write(data)
     return dict(name=name, sizeBytes=len(data), sha256=hashlib.sha256(data).hexdigest())
 
@@ -333,7 +333,7 @@ async def read(feature, ctx, record):
     if getattr(feature, "DEFERRED", False):
         if not row:
             return dict(state="unknown", externalConversationId=cid)
-        payload = await feature.collect(ctx, Turn(cid, row[0], row[1], [row[2]]), record["meta"])
+        payload = await fetch(feature, ctx, Turn(cid, row[0], row[1], [row[2]]), record["meta"])
         return dict(externalConversationId=cid, turnId=row[1], **payload)
     if not row:
         if record["stage"] == "pending":
@@ -343,7 +343,8 @@ async def read(feature, ctx, record):
     turn = Turn(cid, rid, rcid, [candidate])
     result = await deliver(feature, ctx, turn, record)
     if record["stage"] == "pending":
-        if result["state"] in ("failed", "incomplete") and get_nested_value(candidate, [8, 0]) != 2:
+        marker = get_nested_value(candidate, [8, 0])
+        if result["state"] in ("failed", "incomplete") and marker != 2 or result["state"] == "downloadFailed" and marker == 1:
             return dict(state="pending", externalConversationId=cid)
         ctx.state["chats"].setdefault(cid, [cid, rid, rcid, *([None] * 6), ""])
         settle(ctx.state, record)
@@ -351,9 +352,20 @@ async def read(feature, ctx, record):
     return result
 
 
+async def fetch(feature, ctx, turn, meta):
+    """`feature.collect` on a reply that already exists. Whatever goes wrong while fetching or
+    storing its files, the generation happened: say so, so that it is read back, never resent."""
+    try:
+        return await feature.collect(ctx, turn, meta)
+    except (Failure, ValueError) as exc:  # fixed messages from the media layer, no addresses
+        return dict(state="downloadFailed", notice=f"成品已生成，下载失败：{exc}"[:500])
+    except Exception:  # transport errors may carry signed URLs; keep them out
+        return dict(state="downloadFailed", notice="成品已生成，下载连接失败")
+
+
 async def deliver(feature, ctx, turn, record):
     base = dict(externalConversationId=turn.cid, turnId=turn.rcid)
-    payload = await feature.collect(ctx, turn, record["meta"]) if turn.frames else None
+    payload = await fetch(feature, ctx, turn, record["meta"]) if turn.frames else None
     if payload is None:
         notice = turn.text(ctx.client) if turn.frames else ""
         return dict(base, state="failed", **({"notice": notice[:2000]} if notice else {}))

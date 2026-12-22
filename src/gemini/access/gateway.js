@@ -9,6 +9,7 @@ import { requiresConsent, consumeConsent } from '../consent.js';
 import { materials, outputs, references } from './materials.js';
 import { followMedia, nextLook } from './media-follow.js';
 import { renderKeys } from '../direct/registry.js';
+import { keys } from './objects.js';
 import { longrunFollows } from '../longrun/registry.js';
 import { compare, rank } from './selection.js';
 import { toolLimitMs, toolLimitReached } from '../direct/limits.js';
@@ -528,7 +529,8 @@ export function createAccess(home, provider, definitions, {
       const key = renderKeys[name];
       context.onProgress?.({ [key]: result[key], externalConversationId: result.externalConversationId,
         mediaState: result.mediaState, checkedAt: new Date().toISOString() });
-      throw Object.assign(failure(503, '结果未定，还没有拿到文件：' + (result.notice
+      const paid = result.mediaState === 'downloadFailed' ? '成片已生成（额度已用掉），只是下载失败。' : '';
+      throw Object.assign(failure(503, paid + '结果未定，还没有拿到文件：' + (result.notice
         ?? '稍后用 ' + key + ' 执行 get 回读，不要重发。') + key + '=' + result[key], 'unknown'), { unsettled: true });
     }
     return result;
@@ -549,7 +551,7 @@ export function createAccess(home, provider, definitions, {
     return account ? follow(account, result, { ...context, signal }) : result;
   }
 
-  async function dispatch(name, raw, { signal, accountId, writeArtifact, taskId, assertEnabled }) {
+  async function dispatch(name, raw, { signal, accountId, writeArtifact, taskId, assertEnabled, onProgress }) {
     checkOpen(signal);
     const input = validate(name, raw);
     const account = read().accounts.find(a => a.id === accountId);
@@ -660,6 +662,14 @@ export function createAccess(home, provider, definitions, {
         // The turn finished but produced nothing to deliver: a known outcome, so no reconciliation.
         if (error?.remoteState === 'completed') {
           history.clear(account);
+          if (error.code === 'DOWNLOAD_FAILED') {
+            const key = keys[name];
+            const id = history.reserve(account, name, error.conversation, refs, taskId);
+            onProgress?.({ [key]: id, externalConversationId: error.conversation });
+            throw failure(503, '成品已在 Gemini 生成（额度已用掉），但取件失败，不要重发。稍后用 ' + key
+              + ' 执行 get 重新取件（不消耗额度）：' + key + '=' + id
+              + (error.detail ? '（' + error.detail + '）' : ''), 'completed');
+          }
           if (error.code === 'TASKS_NOT_CONNECTED') {
             history.limit(account.id, tasksMark, Date.now() + tasksMarkMs);
             throw failure(503, tasksHint([account.id], connected(name, input.operation)), 'completed');

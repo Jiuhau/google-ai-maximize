@@ -230,6 +230,8 @@ export function planCleanup(home, selector = {}, options) {
     // The service's own record of research and agent tasks holds the last state it read.
     if (['gemini.research', 'gemini.agent'].includes(object.tool)) note(cid, object.tool, '', object.meta.state);
   }
+  const undelivered = new Set(objects.filter(object => object.meta.undelivered)
+    .map(object => object.meta.externalConversationId));
   const unfinished = new Set([...open].filter(([key]) => !closed.has(key)).map(([, cid]) => cid));
 
   function judge(found) {
@@ -247,6 +249,7 @@ export function planCleanup(home, selector = {}, options) {
     if (busy.has(found.id)) return skip('还有任务在用这个对话');
     if (unresolved.has(found.id)) return skip('有结果未决的请求，先核对');
     if (openSchedules.has(found.id)) return skip('对话里的定时任务还没删除');
+    if (undelivered.has(found.id)) return skip('成品还没取到本机，先用 get 回读');
     if (unfinished.has(found.id)) return skip('长任务还没有最终结果，先用 get 回读');
     return { status: 'deletable', attempted: Boolean(removal) };
   }
