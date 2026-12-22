@@ -1,5 +1,11 @@
 import { setTimeout as delay } from 'node:timers/promises';
 
+// How long to wait before the next look: short at first, then a sixth of the time waited so far,
+// up to `pollMs`. A result that takes 40 s is picked up within seconds, a long one costs few reads.
+export function nextLook(begun, pollMs) {
+  return Math.min(pollMs, Math.max(5000, (Date.now() - begun) / 6));
+}
+
 // Music, video, podcasts and agent tasks finish on Google's side after the request. Wait for
 // them with free reads of the one object, holding neither the account queue nor a worker in between.
 // Media ends as completed or failed; with `active`, any other state of `field` ends the wait.
@@ -21,7 +27,8 @@ export async function followMedia(started, key, { read, describe, onProgress, re
   progress();
   releaseAccount?.();
   while (Date.now() - begun < waitMs) {
-    await delay(pollMs, null, { signal });
+    // Anything unusual is counted in looks, so those keep their full spacing.
+    await delay(failures || lost || gone ? pollMs : nextLook(begun, pollMs), null, { signal });
     try {
       latest = await read();
       failures = 0;

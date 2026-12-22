@@ -157,7 +157,8 @@ export function createLongrun(home, { run, probe, authorize, DirectError, runnin
       const said = reply.notice;
       // Creation often never replies. The scheduled list is what tells.
       for (let attempt = 1; reply.state === 'pending' && attempt <= settleAttempts; attempt++) {
-        await delay(settleDelayMs, null, { signal });
+        // Gemini's reply usually means the task is already listed, so the first look is immediate.
+        if (attempt > 1 || !said) await delay(settleDelayMs, null, { signal });
         try {
           reply = await call({ operation: 'finish', requestId: input.requestId, final: attempt === settleAttempts });
         } catch (error) {

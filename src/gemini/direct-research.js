@@ -42,7 +42,7 @@ export function createResearch(home, { run, probe, authorize, DirectError, diagn
   async function settle(account, id, signal, pendingState) {
     let latest;
     for (let attempt = 0; attempt < 6; attempt++) {
-      await delay(settleDelayMs, null, { signal });
+      await delay(attempt ? settleDelayMs : Math.min(settleDelayMs, 3000), null, { signal });
       try { latest = await read(account, id, signal); } catch (error) {
         if (signal?.aborted) throw error;
         continue;

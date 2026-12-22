@@ -7,6 +7,7 @@ NAME = "gemini.music"
 OPERATIONS = ("song", "instrumental")
 READS = ("get",)
 TIMEOUT = av.TIMEOUT
+HOLD = av.HOLD
 DEFERRED = True
 VOCALS = {"song": (2, 27), "instrumental": (1, 26)}  # vocal code, web tool chip
 

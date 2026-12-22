@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, isAbsolute } from 'node:path';
 import { createDirectProvider, directDiagnostic } from '../src/gemini/direct.js';
@@ -77,7 +77,7 @@ async function fixture(t, mode = 'ok', timeoutMs = 5000, { clock, onSpawn } = {}
             remoteState:'notStarted',retryable:false}});
           if (mode === 'unknown') return emit({ok:false,error:{code:'RATE_LIMITED', message:'private-sensitive-marker',
             remoteState:'unknown',retryable:false}});
-          emit({ok:true,result:{text:'回复',externalConversationId:'conversation-1',turnId:'turn-2',
+          emit({timing:{sent:12,done:34,note:'private-sensitive-marker'},ok:true,result:{text:'回复',externalConversationId:'conversation-1',turnId:'turn-2',
             model:request.input.model, extra:'private-sensitive-marker'}});
         });
       `], options);
@@ -101,6 +101,12 @@ test('routes direct probe and dispatch through real JSON subprocesses, saves rec
   assert.deepEqual(result, { text: '回复', externalConversationId: 'conversation-1', turnId: 'turn-2', model: 'Auto' });
   assert.equal(sends, 1);
   assert.equal(launches(), 2);
+  const log = (await readFile(join(home, 'logs', 'timing.jsonl'), 'utf8')).trim();
+  const [checked, sent] = log.split('\n').map(line => JSON.parse(line));
+  assert.deepEqual([checked.action, checked.stages], ['probe', {}]);
+  assert.deepEqual([sent.accountId, sent.action, sent.operation, sent.stages], [account.id, 'chat', 'new', { sent: 12, done: 34 }]);
+  assert.ok(Number.isInteger(sent.totalMs));
+  assert.doesNotMatch(log, /private-sensitive-marker|你好|回复|conversation-1/);
   assert.equal(createReceipt(home, 'task-1').read().externalConversationId, 'conversation-1');
   await assert.rejects(provider.execute(account, 'gemini.chat', input, { taskId: 'task-1', beforeSend() {} }),
     { code: 'DUPLICATE_SUBMISSION', remoteState: 'unknown' });

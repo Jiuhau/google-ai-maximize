@@ -7,6 +7,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -39,6 +40,22 @@ class Response:
         pass
 
 
+class OpenResponse(Response):
+    """A reply whose connection Google keeps open after the last frame."""
+
+    def __init__(self, text):
+        super().__init__(text)
+        self.astream_task = asyncio.ensure_future(asyncio.sleep(3600))
+
+    async def aiter_content(self):
+        yield self.text.encode()
+        await asyncio.sleep(3600)
+
+    async def aclose(self):
+        if self.astream_task:  # as in curl_cffi: waits for the server to finish
+            await self.astream_task
+
+
 def candidate(n):
     return [f"rc_{n}", [f"回答 {n}"], *([None] * 6), [2]]
 
@@ -49,9 +66,15 @@ class Wire:
         self.posts = []
         self.calls = []
         self.events = []
+        self.streamed = Response
+        self.stalled = set()  # answers never come on the first connection
+        self.fresh = lambda: False
 
     async def request(self, method, url, **kwargs):
         self.calls.append(url)
+        key = (kwargs.get("params") or {}).get("rpcids") or url
+        if key in self.stalled and not self.fresh():
+            await asyncio.sleep(3600)
         assert kwargs["allow_redirects"] is False
         if url == Endpoint.INIT:
             return Response("" if self.mode == "expired" else '"SNlM0e":"fixture"')
@@ -97,8 +120,10 @@ class Wire:
         body[1] = ["c_test", f"r_{n}", None, "opaque"]
         body[4] = [candidate(n)]
         body[25] = f"context-{n}"
+        if self.mode == "unfinished":
+            body[4], body[25] = [[*candidate(n)[:8], [1]]], None
         frame = json.dumps([["wrb.fr", None, json.dumps(body)]])
-        return Response(f"{len(frame)+1}\n{frame}")
+        return self.streamed(f"{len(frame)+1}\n{frame}")
 
     async def observe(self, client):
         # Interface fixture for the independently delivered quota module.
@@ -129,6 +154,78 @@ class DirectTests(unittest.TestCase):
                 observe_usage=self.wire.observe)))
         self.state = self.enroll("alpha")
         self.new = dict(operation="new", prompt="测试", requestId="one")
+
+    def test_a_finished_reply_does_not_wait_for_the_connection_to_close(self):
+        import sdk_bridge
+        self.enterContext(patch.object(sdk_bridge, "TAIL", .05))
+        self.wire.streamed = OpenResponse
+        started = time.monotonic()
+        first = self.call(self.new)
+        self.assertEqual(first["result"]["text"], "回答 1")
+        second = self.call(dict(operation="continue", prompt="继续", requestId="two",
+                                externalConversationId="c_test", expectedTurnId="rc_1"))
+        self.assertEqual(second["result"]["text"], "回答 2")
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertEqual(len(self.wire.posts), 2)
+        self.assertIsNone(Vault("alpha").load()["pending"])
+
+    def test_a_time_limit_does_not_wait_for_the_connection_either(self):
+        import sdk_bridge
+        self.enterContext(patch.object(sdk_bridge, "TIMEOUT", .3))
+        self.wire.streamed, self.wire.mode = OpenResponse, "unfinished"
+        started = time.monotonic()
+        reply = self.call(self.new)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual((reply["error"]["code"], reply["error"]["remoteState"]), ("UNCERTAIN", "unknown"))
+        self.assertTrue(Vault("alpha").load()["pending"])
+
+    def test_stage_times_are_reported_without_content(self):
+        timing = self.call(self.new)["timing"]
+        self.assertEqual(list(timing), ["signedIn", "sent", "opened", "firstData", "lastData", "conversation",
+                                        "answer", "finished", "done"])
+        self.assertTrue(all(type(value) is int for value in timing.values()))
+        self.assertEqual(list(self.call(dict(self.new, requestId="one"))["timing"]), ["done"])
+
+    def test_an_unfinished_reply_is_not_left(self):
+        import sdk_bridge
+        client = types.SimpleNamespace(candidates={"rc_old": candidate(0)}, parsed_at=5)
+        chat = types.SimpleNamespace(cid="c_test", metadata=[None] * 9 + ["context-0"])
+
+        async def check():
+            deadline = sdk_bridge.reply_deadline(client, chat)
+            self.assertIsNone(deadline())
+            chat.metadata[9] = "context-1"
+            self.assertIsNone(deadline())  # only the previous turn is finished
+            client.candidates["rc_1"] = [*candidate(1)[:8], [1]]
+            self.assertIsNone(deadline())
+            client.candidates["rc_1"] = candidate(1)
+            self.assertEqual(deadline(), 5 + sdk_bridge.TAIL)
+            chat.metadata[9] = "context-0"
+            self.assertIsNone(deadline())  # finished but not saved
+
+        asyncio.run(check())
+
+    def test_a_stalled_read_is_repeated_on_a_fresh_connection(self):
+        import sdk_bridge
+        from curl_cffi import CurlOpt
+        sessions = []
+        original = sdk_bridge.BoundSession.__init__
+
+        def init(session, *args, **kwargs):
+            original(session, *args, **kwargs)
+            sessions.append(session)
+
+        self.enterContext(patch.object(sdk_bridge.BoundSession, "__init__", init))
+        self.enterContext(patch.object(sdk_bridge, "STALL_INIT", .05))
+        self.enterContext(patch.dict(sdk_bridge.STALL, {GRPC.GET_USAGE_INFO: .05}))
+        self.wire.fresh = lambda: bool(sessions[-1].curl_options.get(CurlOpt.FRESH_CONNECT))
+        for key in (Endpoint.INIT, GRPC.GET_USAGE_INFO):
+            self.wire.stalled = {key}
+            self.wire.calls.clear()
+            result = self.call()
+            self.assertTrue(result["ok"], key)
+            self.assertEqual(len(result["result"]["windows"]), 2)
+            self.assertEqual(self.wire.calls.count(Endpoint.INIT), 2 if key == Endpoint.INIT else 1)
 
     def enroll(self, alias):
         vault = Vault(alias)
