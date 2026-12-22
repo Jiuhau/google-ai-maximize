@@ -42,6 +42,9 @@ export const directOperations = Object.freeze({
 });
 export const directIdentity = z.string().regex(/^[a-f0-9]{64}$/);
 
+// Only code-shaped values may reach a task error; anything else could carry private text.
+const errorCode = value => typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(value) ? value : undefined;
+
 export function directProbeReason(error) {
   switch (error?.code) {
     case 'LOGIN_REQUIRED': return 'LOGIN_REQUIRED: 专用会话缺失或已失效，请运行 direct-check.cmd --login 重新登录。';
@@ -65,8 +68,10 @@ export function directProbeReason(error) {
     case 'INVALID_RESPONSE': return 'SDK probe returned invalid evidence';
     case 'NO_DELIVERABLE': return 'NO_DELIVERABLE: Gemini 的回复里没有成品（拒答或事后撤回），账号不受影响。';
     case 'TOOL_LIMIT': return 'TOOL_LIMIT: 这个账号的这个工具已达 Gemini 当日上限，24 小时内的新请求改用其他账号。本次不重发。';
+    case 'INVALID_REQUEST': return 'INVALID_REQUEST: 直连账号不支持请求里的某个参数或参数组合。请只保留必填参数，其余要求写进提示词。';
     case 'UNUSABLE_REPLY': return 'Gemini replied but the result is unusable; quota was used';
-    default: return 'SDK account probe failed. Check existing dedicated SDK session configuration.';
+    default: return (errorCode(error?.reportedCode) ?? errorCode(error?.code) ?? 'UNKNOWN_ERROR')
+      + ': 直连请求失败，没有对应的说明，请按错误码排查。';
   }
 }
 
