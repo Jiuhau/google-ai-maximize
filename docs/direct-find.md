@@ -25,11 +25,18 @@ node src/main.js tool gemini.analyze on
 - 正文引用：答案里的一段话对应一组网页，进 `sources` 和 `citations`。
 - 没有正文引用时，取搜索步骤浏览过的网页进 `sources`，`citations` 为空。这些链接不能对应到答案里的具体说法。
 
-来源缺失或无法对应到正文时仍返回回答，并标记 `groundingUnavailable: true`。`language`、`domains`、日期范围和 `maxSources` 都写进消息里要求，Google 不保证遵守，结果另按下面处理；`sourceRefs` 不支持。
+有浏览过的网页、但无法对应到正文时仍返回回答，并标记 `groundingUnavailable: true`。`language`、`domains`、日期范围和 `maxSources` 都写进消息里要求，Google 不保证遵守，结果另按下面处理；`sourceRefs` 不支持。
 
 - `sources` 只保留能确认满足条件的链接：给了 `domains` 只留这些网站（含子域名）；`maxSources` 限制列出的链接总数，有引用的优先。
 - 不满足或无法核对的链接放在 `unverifiedSources`。直连来源没有发布日期，带 `dateFrom` / `dateTo` 时链接全部在这里。
 - 有链接因条件被移出时标记 `groundingUnavailable: true`。
+
+没有搜到东西的回复不算成功，任务失败，错误里附 Gemini 原话的前 200 字：
+
+- `SEARCH_UNANSWERED`：回复里一个网页都没有；或者没有引用，并且 Gemini 自己说搜索工具不可用、次数用尽。额度可能已经用掉，账号不受影响，服务不会自动重发。
+- `TOOL_LIMIT`：一个网页都没有，并且 Gemini 明说已到使用上限。该账号的搜索避开 24 小时，新请求改用其他账号。
+
+单次回复能调用搜索的次数有限，和当日上限是两回事。2026-12-22 一次限定网站的搜索回答「工具调用次数已用尽」，但带回了浏览过的网页，同一账号 7 分钟后搜索正常。所以有网页时不按当日上限处理，限定网站、日期或来源数量时也会在消息里要求搜一两次就作答。
 
 ## 等待与中断
 

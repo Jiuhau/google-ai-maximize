@@ -10,7 +10,7 @@ import { acceptanceBinding, directProbeReason } from '../src/gemini/access/accou
 import { createAccess } from '../src/gemini/access/gateway.js';
 import { importAsset, readLocalFile } from '../src/gemini/assets.js';
 import { definitions } from '../src/gemini/contracts.js';
-import { analysisResult, searchResult } from '../src/gemini/direct-find.js';
+import { analysisResult, searchFailure, searchPrompt, searchResult } from '../src/gemini/direct-find.js';
 import { createDirectProvider, DirectError } from '../src/gemini/direct.js';
 import { createStore } from '../src/store.js';
 import { createTasks } from '../src/tasks.js';
@@ -128,10 +128,60 @@ test('search returns web-shaped sources and repeats of one request send nothing'
 });
 
 test('an answer without verifiable sources is delivered and marked', async t => {
-  const f = fixture(t, { text: '没有来源的回答' });
+  const f = fixture(t, { text: '只有浏览列表的回答', sources: cited.sources });
   const task = await f.run('gemini.search', { operation: 'search', query: 'q', requestId: 'search-2' });
   assert.deepEqual([task.status, task.result.sources, task.result.citations, task.result.groundingUnavailable],
-    ['succeeded', [], [], true]);
+    ['succeeded', cited.sources, [], true]);
+});
+
+// The real reply of 2026-12-22: pages were visited, then the reply ran out of tool calls.
+const exhausted = '目前我无法使用搜索工具联网查询 `nobelprize.org` 上的最新信息（当前工具调用次数已用尽），因此无法核实并回答 **2026 年诺贝尔物理学奖得主**。';
+
+test('a reply that could not search fails the task and leaves the account usable', async t => {
+  const f = fixture(t, { text: exhausted, sources: cited.sources });
+  const input = { operation: 'search', query: 'q', requestId: 'unanswered-1', domains: ['a.example'], maxSources: 2 };
+  const task = await f.run('gemini.search', input);
+  assert.deepEqual([task.status, task.remoteState], ['failed', 'completed'], JSON.stringify(task));
+  assert.match(task.error, /SEARCH_UNANSWERED[\s\S]*额度可能已经用掉[\s\S]*工具调用次数已用尽/);
+  assert.equal((await f.run('gemini.search', input)).id, task.id);
+  assert.equal(f.sends().length, 1);
+  f.update(cited);
+  const next = await f.run('gemini.search', { operation: 'search', query: 'q', requestId: 'unanswered-2' });
+  assert.equal(next.status, 'succeeded', JSON.stringify(next));
+});
+
+test('a daily limit without any page makes later searches avoid the account', async t => {
+  const f = fixture(t, { text: '抱歉，已达到工具调用次数上限，请明天再试。' });
+  const task = await f.run('gemini.search', { operation: 'search', query: 'q', requestId: 'daily-1' });
+  assert.deepEqual([task.status, task.remoteState], ['failed', 'completed'], JSON.stringify(task));
+  assert.match(task.error, /TOOL_LIMIT/);
+  f.update(cited);
+  await assert.rejects(f.run('gemini.search', { operation: 'search', query: 'q', requestId: 'daily-2' }), /TOOL_LIMIT/);
+  assert.equal(f.sends().length, 1);
+});
+
+test('only replies that did not search are refused', () => {
+  const pages = cited.sources;
+  const check = (text, sources = [], citations = []) => searchFailure({ text }, { sources, citations });
+  assert.equal(check(exhausted, pages), 'SEARCH_UNANSWERED');
+  assert.equal(check(exhausted), 'SEARCH_UNANSWERED');
+  assert.equal(check('没有来源的回答'), 'SEARCH_UNANSWERED');
+  assert.equal(check("I'm currently unable to browse the web.", pages), 'SEARCH_UNANSWERED');
+  assert.equal(check('今天的搜索次数已用尽。'), 'TOOL_LIMIT');
+  assert.equal(check("You've reached your daily limit."), 'TOOL_LIMIT');
+  // A question about limits, answered from memory, says nothing about this account.
+  assert.equal(check('Gemini has a daily limit of 100 prompts.'), 'SEARCH_UNANSWERED');
+  for (const text of ['免费版的每日上限是 5 次，次日重置。', '这款手机无法联网时可以重启。', 'The daily limit is 100 prompts.']) {
+    assert.equal(check(text, pages), undefined, text);
+  }
+  assert.equal(check(exhausted, pages, cited.citations), undefined);
+});
+
+test('filters come with a rule to stop searching, plain questions do not', () => {
+  for (const filter of [{ domains: ['a.example'] }, { maxSources: 2 }, { dateFrom: '2026-01-01' }]) {
+    assert.match(searchPrompt('q', filter), /搜索一两次就够[\s\S]*\n\nq$/);
+  }
+  assert.doesNotMatch(searchPrompt('q', { language: 'zh-CN' }), /一两次/);
 });
 
 const many = {
