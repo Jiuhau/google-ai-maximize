@@ -7,6 +7,8 @@ import { BrowserError, chatId } from './browser/session.js';
 import { createReceipt } from './browser/receipt.js';
 import { directAlias, directIdentity } from './access/accounts.js';
 import { createResearch, research, researchOperations } from './direct-research.js';
+import { createMedia } from './direct/media.js';
+import { directFeatures, featureOperations } from './direct/registry.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const worker = join(root, 'direct', 'worker.py');
@@ -40,6 +42,7 @@ const messages = {
   INVALID_RESPONSE: 'Invalid direct Gemini worker response.',
   NOT_AUTHORIZED: 'Direct Gemini authorization unavailable.',
   DUPLICATE_SUBMISSION: 'Direct Gemini submission needs reconciliation.',
+  NO_DELIVERABLE: 'Gemini replied without the requested file.',
 };
 
 export class DirectError extends BrowserError {
@@ -102,6 +105,9 @@ function snapshot(value, account) {
       ...(Array.isArray(value.capabilities[research]) && {
         [research]: researchOperations.filter(op => value.capabilities[research].includes(op)),
       }),
+      ...Object.fromEntries(Object.entries(featureOperations)
+        .filter(([name]) => Array.isArray(value.capabilities[name]))
+        .map(([name, ops]) => [name, ops.filter(op => value.capabilities[name].includes(op))])),
     },
     windows: windows.map(({ kind, remainingPercent, resetAt }) => ({
       kind, remainingPercent, ...(resetAt !== undefined && { resetAt }),
@@ -143,6 +149,9 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
   const observations = new Map();
   const deepResearch = createResearch(home, { run, probe, DirectError, diagnostic: directDiagnostic, settleDelayMs,
     authorize: (report, model, op) => authorize(report, model, op, research) });
+
+  const media = createMedia(home, { run, probe, DirectError, settleDelayMs, authorize,
+    running: runningAccounts, uncertain: uncertainAccounts, observations });
 
   function run(request, callerSignal, beforeWrite) {
     // Reading a research conversation submits nothing, like a probe.
@@ -335,6 +344,10 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
   }
 
   function execute(account, name, input, options) {
+    if (Object.hasOwn(directFeatures, name)) {
+      accountId(account);
+      return media.execute(account, directFeatures[name], input, options);
+    }
     return (name === research ? executeResearch : executeChat)(account, name, input, options);
   }
 

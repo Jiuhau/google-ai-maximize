@@ -1,6 +1,6 @@
 # Gemini Apps 直连（Windows 本机自用）
 
-`gemini-webapi` 2.1.1 是独立安装的第三方依赖，沿用其 AGPL v3 许可。这里没有打包上游源码。Node 24 服务为每次调用启动一个 Python 3.13 进程，工作目录用项目根目录。支持文本新聊、续聊和[深度调研](direct-research.md)。不使用付费 API、浏览器会话导入或匿名模式。
+`gemini-webapi` 2.1.1 是独立安装的第三方依赖，沿用其 AGPL v3 许可。这里没有打包上游源码。Node 24 服务为每次调用启动一个 Python 3.13 进程，工作目录用项目根目录。支持文本新聊、续聊、[深度调研](direct-research.md)和[图片、画布、幻灯片](direct-media.md)。不使用付费 API、浏览器会话导入或匿名模式。
 
 ## 独立环境
 

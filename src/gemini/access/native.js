@@ -166,10 +166,14 @@ export function nativeResult(name, input, result, artifacts, refs) {
       return pick(result, 'kind content');
     case 'gemini.slides': {
       const { slides } = result;
-      check(artifacts.some(file => [formats.pdf, formats.pptx].includes(file.mimeType)));
+      // Direct generation has no PPTX/PDF export request; it delivers the canvas source, and
+      // a different page count is reported as delivered rather than blocking the account.
+      const source = result.canvasSource === true;
+      const accepted = source ? ['text/html', 'text/markdown', 'application/json'] : [formats.pdf, formats.pptx];
+      check(artifacts.some(file => accepted.includes(file.mimeType)));
       check(list(slides) && unique(slides, 'slideId') && unique(slides, 'index')
         && slides.every(s => text(s.slideId) && Number.isSafeInteger(s.index) && text(s.title))
-        && (!input.slideCount || slides.length === input.slideCount));
+        && (source || !input.slideCount || slides.length === input.slideCount));
       return { slides: slides.map(row => pick(row, 'slideId index title')) };
     }
     case 'gemini.learning': return learning(input, result);
