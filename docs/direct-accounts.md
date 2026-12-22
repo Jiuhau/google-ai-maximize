@@ -21,4 +21,6 @@ For initial personal verification, stop the local service and run `node direct/v
 
 Only chat new/continue and research run/followUp/status/get are implemented for this transport (see [deep research](direct-research.md)). Research status/get remain available with an exhausted quota because they submit nothing. Automated generation requires a matching bound identity, explicit operation acceptance, an enabled account, fresh positive five-hour and weekly quota evidence, a supported model and explicit evidence that paid fallback is disabled. Missing quota is unknown; a paid fallback switch is reported separately from the balance. If SDK quota is unavailable, the account remains registered and can be probed without consumption. There is no automatic generation in that state.
 
+Music and video generation are also implemented for this transport; see [direct music and video](direct-av.md).
+
 The direct adapter is loaded on demand. Existing browser accounts retain their original routing. If the independent SDK adapter or worker is missing, diagnostics report unavailability. Replacing the dedicated login with a different identity invalidates its binding.
