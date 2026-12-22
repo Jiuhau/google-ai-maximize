@@ -72,7 +72,7 @@ export function createAccess(home, provider, definitions, {
   researchPollMs = 60_000, researchWaitMs = 30 * 60_000,
   mediaPollMs = 15_000, mediaWaitMs = 10 * 60_000, longPollMs = 20_000, longWaitMs,
   // How long a listing waits for an account it has no answer for yet. The tool list limit stays
-  // inside the bridge's 5 s first discovery; a probe normally takes 1-2 s.
+  // inside the bridge's 5 s first discovery; a live probe takes about 2-4 s.
   listWaitMs = 4_000, describeWaitMs = 15_000,
 } = {}) {
   let direct;
