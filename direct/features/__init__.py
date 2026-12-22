@@ -7,7 +7,7 @@ carries no deliverable. Optional: `accepts(data)`, `chat_options(data)` and `DEF
 Contract: docs/direct-media.md.
 """
 
-from features import canvas, image, music, slides, video
+from features import canvas, image, learning, music, slides, video
 
 ACTIONS = {
     "image": image,
@@ -15,6 +15,7 @@ ACTIONS = {
     "slides": slides,
     "music": music,
     "video": video,
+    "learning": learning,
 }
 
 

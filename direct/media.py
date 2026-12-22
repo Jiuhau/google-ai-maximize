@@ -259,7 +259,7 @@ async def submit(feature, ctx):
     if name != "Auto" and name not in ctx.models:
         raise Failure("MODEL_UNAVAILABLE", "Model unavailable for this account.")
     model = ctx.models[name] if name != "Auto" else feature.default_model(ctx.models)
-    chat = client.start_chat(model=model)
+    chat = client.start_chat(model=model, **getattr(feature, "chat_options", lambda data: {})(data))
     seen = track_conversation(chat)
     deferred = getattr(feature, "DEFERRED", False)
     key = digest(data["requestId"])

@@ -28,7 +28,7 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
   }
 
   function collect(reply, stage, state, limit) {
-    if (!Array.isArray(reply.files) || !reply.files.length || reply.files.length > 8) {
+    if (!Array.isArray(reply.files) || !reply.files.length || reply.files.length > 24) {
       throw new DirectError('INVALID_RESPONSE', state);
     }
     return reply.files.map(({ name, sizeBytes, sha256 }) => {
@@ -47,7 +47,7 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
   // `state` is what an unusable reply means for the account: 'completed' once the
   // generation is over, 'notStarted' for a free read.
   function build(feature, input, reply, stage, writeArtifact, state) {
-    const invalid = () => new DirectError('INVALID_RESPONSE', state);
+    const invalid = (code = 'INVALID_RESPONSE') => new DirectError(code, state);
     if (!chatId(reply.externalConversationId) || !chatId(reply.turnId)) throw invalid();
     // Rendered audio and video outgrow the ordinary file limit.
     const files = collect(reply, stage, state, feature.deferred ? maxMediaBytes : maxFile);

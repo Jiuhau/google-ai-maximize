@@ -3,11 +3,12 @@
 // modules must stay free of imports from the access layer. Contract: docs/direct-media.md.
 import canvas from './canvas.js';
 import image from './image.js';
+import learning from './learning.js';
 import music from './music.js';
 import slides from './slides.js';
 import video from './video.js';
 
-export const directFeatures = Object.freeze(Object.fromEntries([image, canvas, slides, music, video]
+export const directFeatures = Object.freeze(Object.fromEntries([image, canvas, slides, music, video, learning]
   .map(feature => [feature.name, feature])));
 
 export const featureOperations = Object.freeze(Object.fromEntries(Object.values(directFeatures)

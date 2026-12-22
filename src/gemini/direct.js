@@ -42,6 +42,7 @@ const messages = {
   INVALID_FILE: 'Only one TXT (64 KiB), PDF or PNG (4 MiB) local file is supported.',
   TURN_MISMATCH: 'Direct Gemini conversation turn changed.',
   RATE_LIMITED: 'Direct Gemini rate limited.',
+  UNUSABLE_REPLY: 'Direct Gemini replied but the result is unusable; quota was used.',
   WORKER_ERROR: 'Direct Gemini worker failed.',
   WORKER_TIMEOUT: 'Direct Gemini worker interrupted or timed out.',
   INVALID_RESPONSE: 'Invalid direct Gemini worker response.',
@@ -159,8 +160,9 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
     // Reading a research conversation submits nothing, like a probe.
     const submits = request.action !== 'probe' && request.input.operation !== 'read';
     // Conversation turns wait up to 240 s for a silent reply, see direct/sdk_bridge.py.
-    const budget = timeoutMs ?? (['chat', 'search', 'analyze'].includes(request.action) && submits ? 420000
-      : submits ? 360000 : 180000);
+    // A storybook draws every page in one reply, then downloads the illustrations.
+    const budget = timeoutMs ?? (request.input?.operation === 'storybook' ? 600000
+      : ['chat', 'search', 'analyze'].includes(request.action) && submits ? 420000 : submits ? 360000 : 180000);
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(budget),
       ...(callerSignal ? [callerSignal] : [])]);
     let sent = false;

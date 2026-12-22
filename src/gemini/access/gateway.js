@@ -445,7 +445,8 @@ export function createAccess(home, provider, definitions, {
         // The turn finished but produced nothing to deliver: a known outcome, so no reconciliation.
         if (error?.remoteState === 'completed') {
           history.clear(account);
-          throw failure(503, 'Gemini replied without a deliverable. Do not assume quota was not used.', 'completed');
+          throw failure(503, error.code === 'UNUSABLE_REPLY' ? diagnostic
+            : 'Gemini replied without a deliverable. Do not assume quota was not used.', 'completed');
         }
         throw failure(503, diagnostic ? 'Gemini submission needs reconciliation. ' + diagnostic
           : 'Gemini submission needs reconciliation', 'unknown');

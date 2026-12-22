@@ -162,8 +162,14 @@ class AskTests(unittest.TestCase):
 
         with patch.object(GeminiClient, "generate_content", record):
             self.search()
-            self.analyze("two")
-        self.assertEqual(seen[0], (180, 180, 180))
+            state = self.saved()  # the fixture names every new conversation alike
+            state.update(pending=None, chats={}, requests={})
+            Vault("alpha").save(state)
+            reply = worker.process(dict(action="chat", accountId="alpha", expectedIdentity=self.state["identity"],
+                                        input=dict(operation="new", prompt="今天的新闻", requestId="chat")))
+        # Plain chat shares the policy: a question that needs the web must not be cut off at 90 s.
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(seen, [(180, 180, 180)] * 2)
 
     def test_search_without_sources_still_answers(self):
         self.wire.cited = False
