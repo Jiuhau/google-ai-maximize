@@ -56,6 +56,7 @@ const messages = {
   NOT_AUTHORIZED: 'Direct Gemini authorization unavailable.',
   DUPLICATE_SUBMISSION: 'Direct Gemini submission needs reconciliation.',
   NO_DELIVERABLE: 'Gemini replied without the requested file.',
+  INCOMPLETE_DELIVERABLE: 'Gemini delivered an incomplete file; quota was used.',
   TOOL_LIMIT: 'Gemini refused this tool: daily usage limit reached.',
   WRITE_REJECTED: 'Gemini did not apply the change.',
   TASKS_NOT_CONNECTED: 'Google Tasks is not connected to Gemini. No task was created.',

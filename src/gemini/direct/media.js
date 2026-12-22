@@ -14,6 +14,9 @@ import { toolLimitReached } from './limits.js';
 const maxFile = 20 * 1024 * 1024;
 const fileName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/;
 const inputTypes = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
+// How a finished reply without a usable file is reported.
+const missing = reply => reply.state === 'incomplete' ? 'INCOMPLETE_DELIVERABLE'
+  : toolLimitReached(reply.notice) ? 'TOOL_LIMIT' : 'NO_DELIVERABLE';
 const renderStates = ['generating', 'completed', 'failed', 'unknown', 'downloadFailed'];
 
 // The per-call directory a worker writes into, removed once the files are collected.
@@ -99,7 +102,8 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
         // Reading a rendered result settles nothing, so a lost submission stays blocked.
         if (feature.deferred) return rendered(feature, input, reply, stage, writeArtifact, 'notStarted');
         if (reply.state !== 'done') {
-          throw new DirectError(reply.state === 'pending' ? 'WORKER_TIMEOUT' : 'NO_DELIVERABLE');
+          throw new DirectError(reply.state === 'pending' ? 'WORKER_TIMEOUT'
+            : reply.state === 'incomplete' ? missing(reply) : 'NO_DELIVERABLE');
         }
         uncertain.delete(id);
         return build(feature, input, reply, stage, writeArtifact, 'notStarted');
@@ -148,8 +152,9 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
           return rendered(feature, input, reply, stage, writeArtifact, 'unknown', 'generating');
         }
         // An interrupted reply is settled by reading the conversation, never by resending.
-        // A finished reply without a file gets one more free look (a download may have failed).
-        const attempts = reply.state === 'pending' ? settleAttempts : reply.state === 'failed' ? 1 : 0;
+        // A finished reply without a whole file gets one more free look (a download may have
+        // failed, or the stream may have carried less than the stored conversation).
+        const attempts = reply.state === 'pending' ? settleAttempts : ['failed', 'incomplete'].includes(reply.state) ? 1 : 0;
         for (let attempt = 0; attempt < attempts; attempt++) {
           await delay(settleDelayMs, null, { signal });
           let latest;
@@ -163,7 +168,7 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
         }
         if (reply.state === 'pending') throw new DirectError('WORKER_TIMEOUT', 'unknown');
         if (reply.state !== 'done') {
-          throw new DirectError(toolLimitReached(reply.notice) ? 'TOOL_LIMIT' : 'NO_DELIVERABLE', 'completed');
+          throw new DirectError(missing(reply), 'completed');
         }
         return build(feature, input, reply, stage, writeArtifact, 'completed');
       });

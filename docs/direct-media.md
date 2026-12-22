@@ -34,6 +34,8 @@ node src/accounts-cli.js accept personal gemini.image generate --record <记录�
 
 回复中途断开时，worker 返回 `pending` 和会话编号，Node 间隔一段时间用只读回读确认，最多 6 次，不重发。仍不明确时任务失败、`remoteState=unknown`，账号保持未决。回复完整但没有文件（例如拒绝生成）时，免费再读一次，仍没有则任务失败、`remoteState=completed`，账号不阻塞。
 
+画布和幻灯片交付前检查是否完整：回复或画布带未完成标记、HTML 没有 `</html>`、片段断在标签或脚本里、JSON 解析不了、代码围栏没闭合，都算不完整。这时同样免费再读一次，仍不完整就以 `INCOMPLETE_DELIVERABLE` 失败（`remoteState=completed`），额度已经用掉，不自动重发。Python 等其他代码和文档只能靠标记和围栏判断。
+
 ## 接入新工具
 
 每个工具两个文件加两行登记。
@@ -73,6 +75,8 @@ Node 侧 `result({input, reply, files, write, invalid})`：`files` 是已核对�
 画布工具模式和画布内容位置取自 [ntthanh2603/gemini-web-to-api](https://github.com/ntthanh2603/gemini-web-to-api) `@766a3e5` 的 `gemini_canvas.go`。`Auto` 模型下画布和幻灯片固定带一个 Flash 模型头，工具模式需要它。Google 改版后这部分可能失效，表现为任务失败且没有文件。
 
 演示文稿在公开项目里没有记录，以下是 2026-12-22 实测所得：画布条目类型为 15，第 4 位正文为空，第 19 位是两份 HTML（第一份不带脚本，第二份带查看器脚本），每页是 `class="slide-container"` 的块。取第一份交付。
+
+同一条回复里可能有几份画布：Gemini 写到一半放弃，再另起一份重写（2026-12-22 实测，`candidate[30]` 按先后排列，废稿第 34 位为 False，完成的为 True）。取最新的完整一份；最新的被截断时，只退回同一语言的较早完整版。`kind=app` 优先取网页。
 
 ## 真实验证
 
