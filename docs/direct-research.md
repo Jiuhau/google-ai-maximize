@@ -1,6 +1,6 @@
 # 直连深度调研
 
-`gemini.research` 在 `transport=gemini-webapi` 账号上走 SDK。一次 `run` 会发送主题、取得计划、自动确认、等报告出来，然后返回正文。最多发送两条消息，消耗订阅的调研额度。`model` 为 Auto 时两条都带网页默认的「自动」模式标识，和深度研究工具编号一起发（账号没有该模式时的退回规则见[直连媒体层](direct-media.md)）。网页版的 `plan`、`revisePlan`、`confirmPlan`、`cancel`、`export` 没有直连实现，原有本地确认要求不变。
+`gemini.research` 在 `transport=gemini-webapi` 账号上走 SDK。一次 `run` 会发送主题、取得计划、自动确认、等报告出来，然后返回正文。最多发送两条消息，消耗订阅的调研额度。`model` 为 Auto 时两条都只带深度研究工具编号，不带模式标识。网页版会带「自动」模式，但直连照做后，2026-12-23 在一个 Ultra 账号上实测，确认消息被分给轻量模型并回套话拒绝，调研没有启动，所以保持不带。网页版的 `plan`、`revisePlan`、`confirmPlan`、`cancel`、`export` 没有直连实现，原有本地确认要求不变。
 
 ## 操作
 
