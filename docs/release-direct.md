@@ -62,7 +62,7 @@
    `tools` 里两个账号都应有可用操作。`$env:GAM_HOME` 沿用第 3 步的值。
 
 5. 切换客户端脚本：`.\scripts\autostart\switch-bridge.ps1 -Mode on`
-6. 按下一节给其余客户端补登记。
+6. 按下一节给其余客户端补登记，账号总登记一并补上。
 7. 按「冒烟清单」逐端验证。
 
 建提醒是可选项，不影响开通：账号要先关联 Google Tasks，由账号本人决定，命令是 `node src\accounts-cli.js tasks-connect <账号>`（授权范围见 [账号说明](accounts.md)）。`ultra` 已于 2026-12-22 关联，`personal` 未关联。
@@ -90,6 +90,20 @@ python -B bin\mcp-sync.py --plan --json @targets    # 应无改动
 ```
 
 新开的会话才会加载。
+
+### 账号总登记
+
+`%USERPROFILE%\.agents\agents-registry.json` 里各账号声明的 `access.mcp` 要跟着补 `google_ai_maximize`，否则中控台「AI 接入」页报 MCP 缺失。上面 5 个目标对应 Claude 各账号、Antigravity 两个号（共用配置，两个都补）和 Kimi；Codex 原来就有。
+
+先备份这个文件。只用登记命令改，账号 id 用 `list` 查。`access` 只合并一层，`mcp` 要给完整列表（原列表加上本项）。在 PowerShell 7 或 Git Bash 里执行，Windows PowerShell 5.1 会吞掉 JSON 里的引号。
+
+```powershell
+cd "$env:USERPROFILE\.agents"
+node bin\agents-registry.mjs list
+node bin\agents-registry.mjs update <账号 id> --data '{"access":{"mcp":["<原有各项>","google_ai_maximize"]}}'
+python -B bin\agent-check.py access      # 这几个账号的 MCP 不应有缺失
+python -B maintenance\ai-lint.py         # 应返回 0
+```
 
 ### 取结果
 
@@ -124,3 +138,5 @@ cd <仓库>
 它删除计划任务、停掉守护脚本和它起的服务、把 `bridge.mjs` 还原。数据目录不动。已开着的会话要重连 MCP。
 
 还原脚本后，新增登记的客户端指向的也是旧的回显脚本。要把它们的登记一并撤掉：在 `servers.json` 那 5 个目标里，把 `google_ai_maximize` 从 `servers` 移到 `remove`（写成 `"google_ai_maximize": {}`），`codex.global` 去掉 `tool_timeout_sec`，再预演、应用一次。`mcp-sync.py --rollback <批次>` 按整个文件核对，Claude 的配置常被客户端自己改写，可能拒绝回滚，所以用上面的办法。
+
+撤掉客户端登记时，账号总登记里补的 `google_ai_maximize` 也一起撤：同样用 `update` 给出去掉本项的 `mcp` 列表（Claude、Antigravity、Kimi 各账号；Codex 保留），再跑一次接入检查和 `ai-lint.py`。
