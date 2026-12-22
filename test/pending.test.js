@@ -101,7 +101,9 @@ function fixture(t, ids = ['alpha'], remote = {}) {
   }
   // Moves a submission, and optionally the last complete look without a trace, into the past.
   function age(id, minutes, absentMinutes) {
-    store.save({ ...store.get(id), createdAt: new Date(Date.now() - minutes * 60_000).toISOString() });
+    const receipt = join(home, 'gemini-receipts', createHash('sha256').update(id).digest('hex') + '.json');
+    writeFileSync(receipt, JSON.stringify({ ...JSON.parse(readFileSync(receipt, 'utf8')),
+      attemptedAt: new Date(Date.now() - minutes * 60_000).toISOString() }));
     if (absentMinutes === undefined) return;
     const db = new DatabaseSync(join(home, 'gemini.sqlite'));
     db.prepare('UPDATE pendingChecks SET absentAt = ? WHERE taskId = ?').run(Date.now() - absentMinutes * 60_000, id);
@@ -176,6 +178,8 @@ test('no trace releases the account only after two complete looks, long enough a
   const lost = await f.run('gemini.canvas', canvas);
   const check = async () => (await f.tasks.checkPending(lost.id)).outcome;
   assert.equal(await check(), 'pending');
+  // Time spent queueing before the send does not count.
+  f.store.save({ ...f.store.get(lost.id), createdAt: new Date(Date.now() - 3600_000).toISOString() });
   f.age(lost.id, 10, 9);
   assert.equal(await check(), 'pending', 'too early');
   f.age(lost.id, 20);

@@ -719,6 +719,7 @@ export function createAccess(home, provider, definitions, {
 
   // Google finished the request and delivered nothing usable: a known outcome.
   function emptyHanded(account, name, input, error, diagnostic) {
+    if (error.explanation) return failure(503, error.explanation, 'completed');
     if (error.code === 'TASKS_NOT_CONNECTED') {
       history.limit(account.id, tasksMark, Date.now() + tasksMarkMs);
       return failure(503, tasksHint([account.id], connected(name, input.operation)), 'completed');
@@ -762,7 +763,7 @@ export function createAccess(home, provider, definitions, {
       };
       const service = await adapter(account);
       const files = outputs(writeArtifact);
-      let previous, origin, reply;
+      let previous, origin, reply, receipt;
       try {
         previous = history.unresolved(account, name) ?? history.lookup(name, input, account.id);
         const source = podcastSource(name, input, account.id);
@@ -774,7 +775,6 @@ export function createAccess(home, provider, definitions, {
           assets = await materials(home, account, input, previous?.refs, name);
           origin = history.source(account.id, input, assets.digests);
         } catch { /* Only file analysis needs its input again; the rest is known without it. */ }
-        let receipt;
         try { receipt = createReceipt(home, taskId).read(); } catch { /* The task's own time bounds the search. */ }
         reply = await service.reconcile(structuredClone(account), name, request, {
           signal: shutdown.signal, writeArtifact: files.write, attemptedAt: Date.parse(receipt?.attemptedAt ?? task.createdAt),
@@ -794,7 +794,8 @@ export function createAccess(home, provider, definitions, {
       if (outcome === 'unsent' || outcome === 'absent') {
         const now = Date.now();
         const since = history.pending(account.id).absentAt;
-        const sentAt = Date.parse(task.createdAt);
+        // Counted from the send itself: the task may have queued for a long time before it.
+        const sentAt = Date.parse(receipt?.attemptedAt ?? task.updatedAt);
         if (outcome === 'absent' && !complete) return waiting('还没找到这次提交，但最近的对话没能全部核对完。');
         if (outcome === 'absent' && !(now - sentAt >= absentAfterMs && since && now - since >= absentGapMs)) {
           return waiting('Google 那边还没有这次提交的记录，过一会儿再核对一次才能下结论。', now - sentAt >= absentAfterMs ? since ?? now : null);
@@ -819,6 +820,12 @@ export function createAccess(home, provider, definitions, {
       unblock(account);
       try {
         noteLimit(name, input.operation, result, account.id);
+        // Only the live run may send the second message, on fresh evidence. It is over.
+        if (name === research && input.operation === 'run' && result.researchState === 'awaitingConfirmation') {
+          onProgress?.({ researchId: result.researchId, externalConversationId: result.externalConversationId,
+            researchState: result.researchState, planText: result.planText, checkedAt: new Date().toISOString() });
+          throw failure(503, '只生成了调研计划，调研没有开始，服务也不会替你继续。可以到 Gemini 网页的这个对话里点开始，或用新的 requestId 重新发起。', 'completed');
+        }
         const open = unfinished.find(([field, value]) => result[field] === value);
         if (open) {
           const [field, value, key] = open;

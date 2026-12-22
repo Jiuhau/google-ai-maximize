@@ -61,7 +61,7 @@ export function directProbeReason(error) {
     case 'ERR_MODULE_NOT_FOUND': return 'SDK worker or dependency unavailable';
     case 'WORKER_TIMEOUT': return 'WORKER_TIMEOUT: 账号检查超时，没有提交任何内容，稍后会自动再查。';
     case 'AMBIGUOUS': return 'AMBIGUOUS: 找到不止一个相同内容的对话，分不清哪个是这次提交。';
-    case 'LOOKALIKE': return 'LOOKALIKE: 提交的同一时刻有一个内容对不上的新对话，不能断定没有提交，需要人工核对。';
+    case 'LOOKALIKE': return 'LOOKALIKE: 提交的同一时刻有一个对不上的新对话或新提醒，不能断定没有提交，需要人工核对。';
     case 'QUOTA_UNKNOWN': return 'SDK quota evidence unavailable or expired';
     case 'QUOTA_EXHAUSTED': return 'SDK quota exhausted';
     case 'PAID_FALLBACK_UNKNOWN': return 'SDK paid fallback is unknown';

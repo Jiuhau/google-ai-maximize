@@ -15,6 +15,7 @@ from curl_cffi.requests import AsyncSession
 from gemini_webapi.constants import Endpoint, GRPC
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import reconcile
 import sdk_bridge
 import test_worker
 import worker
@@ -75,6 +76,7 @@ class ReconcileTests(Fixture):
         with self.vault.locked():
             state = self.vault.load()
             state["pending"] = digest("lost")
+            state["podcasts"] = {"r_audio": dict(cid="c_research")}
             state["chats"]["c_own"] = ["c_own", "r", "rc", *([None] * 6), ""]
             self.vault.save(state)
 
@@ -153,6 +155,37 @@ class ReconcileTests(Fixture):
         found = self.look(request=dict(requestId="two"))["result"]
         self.assertEqual((found["outcome"], found["reply"]["state"]), ("done", "failed"))
         self.assertIsNone(self.pending())
+
+    def test_the_same_words_sent_moments_earlier_are_not_the_answer(self):
+        self.wire.chats = {"c_own": (self.sent, [("继续", self.sent - 20, test_worker.candidate(1))])}
+        request = dict(operation="continue", prompt="继续", expectedTurnId="rc_1")
+        look = lambda: self.look("chat", request, externalConversationId="c_own")["result"]
+        self.assertEqual(look(), dict(outcome="absent", complete=True))
+        self.assertEqual(self.pending(), digest("lost"))
+        self.wire.chats["c_own"][1].insert(0, ("继续", self.sent + 1, test_worker.candidate(2)))
+        self.assertEqual(look()["reply"]["turnId"], "rc_2")
+
+    def test_a_reminder_at_another_time_is_reported_never_taken_for_missing(self):
+        when = dict(date=[2026, 12, 30], time=[9, 0], timeZone="Asia/Shanghai", epoch=1798592400)
+        task = ["t-1", "喝水", None, None, None, None, "America/New_York", "p", None, 1, None, "c_task", None, [1798639200]]
+        def prepare(**fields):
+            with self.vault.locked():
+                state = self.vault.load()
+                state["pending"] = digest("lost")
+                state["scheduleCreate"] = dict(key=digest("lost"), before=[], when=when, **fields)
+                self.vault.save(state)
+        async def listing(client):
+            return [task]
+        with patch.object(reconcile.schedule, "listing", listing):
+            prepare()
+            self.assertEqual(self.look("schedule")["error"]["code"], "LOOKALIKE")
+            self.assertEqual(self.pending(), digest("lost"))
+            prepare(cid="c_task")
+            self.assertEqual(self.look("schedule")["result"], dict(outcome="done", reply=dict(state="mistimed")))
+            self.assertIsNone(self.pending())
+            task[6], task[13] = when["timeZone"], [when["epoch"]]
+            prepare()
+            self.assertEqual(self.look("schedule")["result"]["reply"]["taskState"], "active")
 
     def test_release_is_local_and_only_a_person_clears_an_older_marker(self):
         def release(request_id, **fields):

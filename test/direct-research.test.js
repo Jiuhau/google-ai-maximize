@@ -44,6 +44,7 @@ const script = `
     }
     if (op === 'chat') return emit({ text: '补充回答', externalConversationId: 'c_research', turnId: 'rc_3', model: 'Auto' });
     if (op === 'plan') {
+      if (remote.mode === 'plan lost') return fail('UNCERTAIN', 'unknown');
       if (remote.mode === 'planning') return emit({ ...base, researchState: 'planning' });
       if (remote.mode === 'refuse') return emit({ ...base, turnId: 'rc_1', researchState: 'failed', notice: '请补充范围' });
       return emit({ ...base, ...plan, turnId: 'rc_1', researchState: 'awaitingConfirmation' });
@@ -55,7 +56,10 @@ const script = `
     const reconciling = request.action === 'reconcile';
     const turn = { ...base, ...plan, turnId: count('confirm') ? 'rc_2' : 'rc_1' };
     if (remote.failReads) return fail('ACCOUNT_BUSY', 'notStarted');
-    if (!count('confirm')) return emit({ ...turn, researchState: 'awaitingConfirmation' });
+    if (!count('confirm')) {
+      const waiting = { ...turn, researchState: 'awaitingConfirmation' };
+      return emit(reconciling ? { outcome: 'done', reply: waiting } : waiting);
+    }
     if (remote.running === true || count('read') < remote.running) return emit({ ...turn, researchState: 'researching' });
     const reply = { ...turn, researchState: 'completed', reportText: '# 报告\\n第一项更新。 [cite: 1]',
       sources: [{ sourceId: '1', title: '来源', url: 'https://a.example/1' }],
@@ -237,6 +241,20 @@ test('a confirmation unresolved at shutdown unblocks the account through a later
   assert.equal(tasks.getTask(id).result.researchState, 'completed');
   assert.deepEqual(await access.prepare('gemini.chat', { operation: 'new', prompt: 'x', requestId: 'n' }), { accountId: 'alpha' });
   assert.equal(f.sends().length, 2);
+});
+
+test('a plan found after its reply was lost is not passed off as research, nor confirmed', async t => {
+  const f = fixture(t, { mode: 'plan lost' });
+  const { tasks } = f.boot();
+  const { id } = await settled(tasks, (await tasks.submit(name, input)).id);
+  await tasks.checkPending(id);
+  const task = tasks.getTask(id);
+  assert.equal(task.status, 'failed');
+  assert.equal(task.remoteState, 'completed');
+  assert.match(task.error, /调研没有开始/);
+  assert.ok(task.progress.researchId);
+  assert.deepEqual(tasks.pendingSubmissions(), []);
+  assert.deepEqual(f.sends().map(r => r.op), ['plan']);
 });
 
 test('quota or billing changes after planning stop before the confirmation', async t => {

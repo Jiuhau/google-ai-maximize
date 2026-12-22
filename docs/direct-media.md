@@ -34,7 +34,7 @@ node src/accounts-cli.js accept personal gemini.image generate --record <记录�
 4. 回复到手后先结清未决标记，再取文件写进临时目录。一行 JSON 只回传文件名、大小和摘要。
 5. Node 核对后交给任务产物目录，删除临时目录。
 
-回复中途断开时，worker 返回 `pending` 和会话编号，Node 间隔一段时间用只读回读确认，最多 6 次，不重发。仍不明确时任务失败、`remoteState=unknown`，账号保持未决。回复完整但没有文件（例如拒绝生成）时，免费再读一次，仍没有则任务失败、`remoteState=completed`，账号不阻塞。
+回复中途断开时，worker 返回 `pending` 和会话编号，Node 间隔一段时间用只读回读确认，最多 6 次，不重发。仍不明确时任务失败、`remoteState=unknown`，账号保持未决，由后台[自动核对](accounts.md#未决提交)。回复完整但没有文件（例如拒绝生成）时，免费再读一次，仍没有则任务失败、`remoteState=completed`，账号不阻塞。
 
 画布和幻灯片交付前检查是否完整：回复或画布带未完成标记、HTML 没有 `</html>`、片段断在标签或脚本里、JSON 解析不了、代码围栏没闭合，都算不完整。这时同样免费再读一次，仍不完整就以 `INCOMPLETE_DELIVERABLE` 失败（`remoteState=completed`），额度已经用掉，不自动重发。Python 等其他代码和文档只能靠标记和围栏判断。
 
@@ -96,6 +96,6 @@ Node 侧 `result({input, reply, files, write, invalid})`：`files` 是已核对�
 
 ## 限制
 
-三项与聊天共用账号的未决标记。生成结果长时间无法确认时账号保持未决，直连没有自动对账（调研除外），需要本人核对后处理。
+三项与聊天共用账号的未决标记。生成结果长时间无法确认时账号保持未决，由后台[自动核对](accounts.md#未决提交)。
 
 离线测试为 `direct/test_media.py`（实装 SDK 加模拟的 Google）和 `test/direct-media.test.js`（网关、任务、回读和中断）。

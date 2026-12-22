@@ -78,8 +78,14 @@ export function createLongrun(home, { run, probe, authorize, DirectError, runnin
     const request = input.operation === 'create' ? { operation: 'create', requestId: input.requestId }
       : input.operation === 'update' && !input.changes.timing
         ? { operation: 'update', requestId: input.requestId, externalId: input.externalId, title: input.changes.title, prompt: input.changes.prompt }
-        : scheduleRequest(input);
-    return request && { action: 'schedule', request, parse: reply => scheduleResult(reply, DirectError, 'completed', input) };
+        : scheduleRequest(input, undefined, { past: true });
+    return request && { action: 'schedule', request, parse(reply) {
+      if (reply.state === 'mistimed') {
+        throw Object.assign(new DirectError('NO_DELIVERABLE', 'completed'), {
+          explanation: '提醒已经建出来了，但时间或时区和要求的不一样，服务没有改动它。请用 list 查看后改时间或删除，不要重发。' });
+      }
+      return scheduleResult(reply, DirectError, 'completed', input);
+    } };
   }
 
   async function execute(account, name, input, { signal, taskId, beforeSend, writeArtifact } = {}) {

@@ -39,7 +39,7 @@ $py = Join-Path (Get-Location) 'direct\.venv\Scripts\python.exe'
 
 SDK 公共入口使用 `GeminiClient.init/list_models/start_chat`、`ChatSession.read_history/send_message` 和 `close`。2.1.1 的默认初始化还会读取近期聊天，生成装饰器默认最多重试五次。版本相关限制集中在 SDK 适配层，保留只读身份检查，禁用生成重试、重定向和断流后猜测最新回答。升级前须复核这些行为并重跑传输测试。
 
-一轮回复已存入会话且标为完成后，最多再等 3 秒就断开，不等 Google 关连接。到了时限同样直接断开。首页、账号状态、用量和会话读取这几种只读请求，若久无回应（4–12 秒）会换新连接再问一次；生成和任何修改都不会重发。
+一轮回复已存入会话且标为完成后，最多再等 3 秒就断开，不等 Google 关连接。到了时限同样直接断开。首页、账号状态、用量和会话读取这几种只读请求，若久无回应（4–12 秒）会换新连接再问一次；生成和任何修改都不会重发。发送前的登录、额度检查和准备合计最多 90 秒（单独探测 60 秒），超时按未开始处理。
 
 每个工作进程的分段耗时记在 `GAM_HOME\logs\timing.jsonl`，只有时间、账号别名、操作和各段毫秒数，没有问答内容，超过 1 MB 换新文件并保留一份旧的。各段依次为 `signedIn`（登录就绪）、`sent`（发出）、`opened`（Google 开始回应）、`firstData`、`conversation`（拿到会话 ID）、`answer`、`finished`（回答完成）、`left`（主动断开）、`done`。`stalled` 表示有只读请求卡住并换了连接。
 

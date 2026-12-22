@@ -132,11 +132,21 @@ async def locate(ctx, data, sent, settled):
         complete = complete and len(found) <= READS
         cids = [cid for cid, _ in found[:READS]]
     hits, near = [], False
+    # A continued conversation: what stood there before the message is not its answer, even if the
+    # same words were sent moments earlier.
+    expected = ctx.data.get("expectedTurnId")
+    asked = set(state.get("podcasts", {})) if not settled else set()
     for cid in cids:
-        turns = await turns_of(ctx.client, cid)
-        if not turns and age < 2 * OVER:
+        stored = turns = await turns_of(ctx.client, cid)
+        older = next((i for i, turn in enumerate(turns) if expected and at(turn, 3, 0, 0, 0) == expected), None)
+        if older is not None:
+            turns = turns[:older]
+        elif expected:
+            complete = False
+        turns = [turn for turn in turns if at(turn, 0, 1) not in asked]
+        if not stored and age < 2 * OVER:
             complete = False  # Google stores a turn only once it is over
-        if len(turns) == TURNS and (at(turns[-1], 4, 0) or 0) >= since:
+        if older is None and len(stored) == TURNS and (at(stored[-1], 4, 0) or 0) >= since:
             complete = False
         for turn in turns:
             stamp = at(turn, 4, 0) or since
@@ -158,7 +168,11 @@ async def created_schedule(ctx, record):
     if record.get("cid"):
         tasks = [task for task in tasks if at(task, 11) == record["cid"]]
     else:
-        tasks = [task for task in tasks if at(task, 13, 0) == record["when"]["epoch"]]
+        # Google may have used another time zone, which only the live request corrects.
+        timed = [task for task in tasks if at(task, 13, 0) == record["when"]["epoch"]]
+        if tasks and not timed:
+            raise Failure("LOOKALIKE", "A new scheduled task has another time.")
+        tasks = timed
     if len(tasks) > 1:
         raise Failure("AMBIGUOUS", "Several scheduled tasks match.")
     return tasks[0] if tasks else None
@@ -196,6 +210,8 @@ async def run(ctx, data, now):
             return dict(outcome="absent", complete=True)
         view = schedule.project(task)
         del state["scheduleCreate"]
+        if not schedule.matches(task, pending["when"]):
+            return finish(dict(state="mistimed"))
         return finish(dict(view, state="done", taskState=view["state"]))
 
     if action == "research" and record:

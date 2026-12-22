@@ -277,6 +277,13 @@ test('schedule writes need local consent, and an ignored write is not reported a
   assert.equal(ignored.remoteState, 'completed');
 });
 
+test('a time that has gone by can still be recognised, but not requested', () => {
+  const past = { operation: 'update', requestId: 'r', externalId: 't', expectedVersionId: 'v',
+    changes: { timing: { timeZone: 'Asia/Shanghai', mode: 'once', runAt: '2020-01-01T09:00:00+08:00' } } };
+  assert.equal(scheduleRequest(past), undefined);
+  assert.deepEqual(scheduleRequest(past, undefined, { past: true }).when.date, [2020, 1, 1]);
+});
+
 test('a creation that never shows up stays unresolved and is not resent', async t => {
   const f = fixture(t, { never: true });
   const create = requestId => f.approve('gemini.schedule', { operation: 'create', accountId: 'alpha', requestId,

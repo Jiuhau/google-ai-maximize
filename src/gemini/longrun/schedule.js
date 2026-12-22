@@ -15,21 +15,22 @@ export function zoned(epoch, timeZone) {
 }
 
 // Only one-off tasks: recurring encodings are unverified and therefore refused.
-function when(timing) {
+function when(timing, past) {
   const match = timing?.mode === 'once' && local.exec(timing.runAt);
   if (!match) return;
   const epoch = Date.parse(timing.runAt) / 1000;
-  if (!Number.isSafeInteger(epoch) || epoch * 1000 <= Date.now() + 60_000) return;
+  if (!Number.isSafeInteger(epoch) || (!past && epoch * 1000 <= Date.now() + 60_000)) return;
   const [, year, month, day, hour, minute] = match.map(Number);
   return { date: [year, month, day], time: [hour, minute], timeZone: timing.timeZone, epoch };
 }
 
 // Worker fields of a change, or undefined when the request cannot be honoured exactly.
-export function scheduleRequest(input, currentTiming) {
+// `past` also takes a time that has gone by, to recognise a request sent before it.
+export function scheduleRequest(input, currentTiming, { past = false } = {}) {
   const { operation, requestId } = input;
   const bound = { operation, requestId, externalId: input.externalId, expectedVersionId: input.expectedVersionId };
   if (operation === 'create') {
-    const at = when(input.timing);
+    const at = when(input.timing, past);
     if (input.kind !== 'chat' || !at || input.sourceRefs?.length || input.allowedDomains?.length
         || input.constraints !== undefined) return;
     return { operation, requestId, prompt: input.prompt, when: at, ...(input.title && { title: input.title }) };
@@ -39,7 +40,7 @@ export function scheduleRequest(input, currentTiming) {
   if (sourceRefs || allowedDomains || constraints !== undefined) return;
   // Without a new time the worker values are resolved from the current task first.
   if (!timing && !currentTiming) return { ...bound, title, prompt };
-  const at = when(timing ?? currentTiming);
+  const at = when(timing ?? currentTiming, past);
   return at && { ...bound, when: at, ...(title && { title }), ...(prompt && { prompt }) };
 }
 

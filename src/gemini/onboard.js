@@ -97,7 +97,7 @@ function historyReason(home, account) {
       return 'Account binding conflicts with local history.';
     }
     if (db.prepare('SELECT 1 FROM pending WHERE accountId = ?').get(account.id)) {
-      return 'Previous submission needs reconciliation.';
+      return '这个账号有一次提交结果不明，先不能用于新的生成。运行 node src/main.js pending 查看和处理。';
     }
   } finally {
     db.close();
