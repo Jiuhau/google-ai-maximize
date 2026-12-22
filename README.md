@@ -1,126 +1,206 @@
 # Google AI Maximize
 
-面向 Google AI 订阅用户的 Windows 本地常驻服务，旨在通过统一的命令行和 MCP 接口使用 Google AI 能力。
+在 Windows 本机管理 Gemini Apps 账号、额度和任务。命令行、HTTP、MCP 共用同一份记录和开关。**新安装默认只有本地回显 `test.echo` 可调用。** 要查当前账号能做什么，运行 `node src/main.js tools --available`，再看对应操作。
 
-**当前是框架首版。** 仅提供用于验证任务流程的 `test.echo` 测试工具，尚未接入任何实际 Google AI 产品。运行测试工具无需 Google 账号或订阅。
+13 项 Gemini 工具已接入统一的任务与账号管理框架，各项已有受限的网页操作实现。所有 Gemini 操作仍待真实账号逐项验收，公开代码不附带已放行账号。网页执行依赖用户授权的 BrowserSkill 访问 Gemini Apps；独立 Gemini SDK 直连已接入文本新建、同一会话续聊、[深度调研](docs/direct-research.md)、[联网搜索和文件分析](docs/direct-find.md)、[图片、画布、幻灯片](docs/direct-media.md)、[音乐与视频](docs/direct-av.md)和[学习工具](docs/direct-learning.md)，需完成专用登录、账号和费用资格验收。反重力额度、付费 API 和匿名网关均不作为替代执行入口。
 
-## 快速开始
+## 本机 Gemini SDK 直连
 
-需要 Windows、Git 和 Node.js 24.14 或以上版本。在 PowerShell 中执行：
+本轮仅供 Windows 本机个人使用，未发布。独立的 Gemini-API 2.1.1（AGPL-3.0）通过 Python 3.13 子进程调用，Node 24 的任务、账号、额度和操作开关沿用原框架。实际支持 `gemini.chat` 的 `new` 和 `continue`，逻辑模型为 Auto，无需开启网页控制。
+
+在该项目目录安装依赖（已安装可跳过）。
 
 ```powershell
-git clone https://github.com/Jiuhau/google-ai-maximize.git
-cd google-ai-maximize
+npm ci
+uv sync --frozen --project direct --python 3.13
+```
+
+双击 `direct-check.cmd` 查看专用登录、5 小时与每周余额、额外扣费状态。终端自动检查用 `.\direct-check.cmd --check`，结束后立即返回。检查不登记账号、安装依赖、启用工具或发送消息。
+
+Google 请求使用项目自有代理 `GAM_PROXY`（未设置时沿用 `HTTPS_PROXY`，都没有则直连）；`direct-check.cmd` 在未设置 `GAM_PROXY` 时默认 `http://127.0.0.1:7897`（本机 Clash），只作用于 Google 请求，专用浏览器用同一代理（`--proxy-server`，不带账号密码，系统代理关闭时也能登录），连接专用浏览器的本机调试端口不走代理。
+
+首次登录在本机交互终端运行 `.\direct-check.cmd --login`。输入 YES 确认后，服务使用本机 Chrome（未安装时使用 Edge）打开自己的专用浏览器目录。本人登录 Gemini，关闭该专用窗口后回到终端按回车。程序随后无界面启动同一目录，使用仅绑定本机回环地址的随机调试端口读取 SDK 所需会话，关闭浏览器，只读核对认证状态及模型，成功后通过当前 Windows 用户 DPAPI 加密保存。此过程无需复制凭据或发送消息。
+
+默认账号别名为 `personal`，快捷入口使用隔离数据目录 `%LOCALAPPDATA%\Google AI Maximize Direct`，优先采用已设置的绝对 `GAM_HOME`。专用浏览器数据在该目录的 `direct\browser-profiles\personal\data`。服务、账号管理、登录、检查及验收须使用同一 Windows 用户和同一目录。会话失效时直接使用专用目录无界面重新获取（Chrome 的设备绑定会话需要整套 `__Secure-*` 会话 cookie，仅 1PSID/1PSIDTS 会被 Google 重定向到登录页，所以保存并发送整套，不保存 `_ga` 等无关项；不再依赖 SDK 单独轮换 1PSIDTS）。旧格式（只有两项）的保存会在下次使用时自动重取；仍失效则报告 `LOGIN_REQUIRED`，请重新执行登录命令。若会话身份改变，使用新别名重新登记，以保护既有会话和未决请求。
+
+本人已有专用授权且只读检查通过后，在对应服务停止时运行 `.\direct-check.cmd --verify`（同等命令为 `node direct/verify.mjs personal`）。只在交互式终端明确确认后，使用固定的随机数字提示最多发送两轮，期间每轮重新核对专用绑定、余额和费用。两轮回答匹配时返回记录编号，记录保存在本机私有目录；中途失败也保留已有证据，首次发送后任一窗口耗尽即停止。重复尝试会停止，需要本人核对。该命令不登记或启用账号。
+
+旧服务占用默认目录时可以保留它运行，新建隔离目录。以下连续示例在同一 PowerShell 中使用同一目录。先完成专用登录及只读检查。两轮分别记录发送前和发送后全新额度证据、时间、费用及回答匹配情况，观察到剩余量减少仍需独立核实扣量。获得独立验收证据并核实后再运行后续账号管理命令（替换记录编号，已登记账号跳过 direct-add）。服务锁不允许同一目录同时启动两个服务或验收。
+
+```powershell
+$env:GAM_HOME = Join-Path $env:LOCALAPPDATA 'Google AI Maximize Direct'
+.\direct-check.cmd --login
+.\direct-check.cmd --check
+.\direct-check.cmd --verify
+node src/accounts-cli.js direct-add personal
+node src/accounts-cli.js accept personal gemini.chat new --record "<记录编号>"
+node src/accounts-cli.js accept personal gemini.chat continue --record "<记录编号>"
+node src/accounts-cli.js enable personal
+npm start
+```
+
+新服务启动后，从另一个 PowerShell 先设置相同的 GAM_HOME，再用 node src/main.js pool gemini on 和 node src/main.js tool gemini.chat on 开启工具。双窗口均有正余量且额外扣费明确关闭才允许自动生成。费用未知也会阻止发送。账号操作详见 [直连账号管理](docs/direct-accounts.md)，登录与本地保护见 [SDK 说明](docs/direct-sdk.md)。长期运行（登录自启、AI 客户端接入、回退）见 [正式开通](docs/release-direct.md)。
+
+已通过隔离 CLI → Node → Python → 实装 SDK 两轮续聊及重复请求联测，HTTP 末端由脱敏 Wire 响应，执行了真实 SDK 的协议和 DPAPI。真实本机检查返回缺专用登录；尚无真实订阅额度或生成验收。复现隔离验证使用 `node direct/e2e.mjs`。
+
+## 首次使用前的准备
+
+有些工具依赖账号在 Gemini 里先连接对应的 Google 应用。这一步由本人在网页里确认，本项目只负责打开页面和说明，不会代为同意。
+
+| 工具 | 需要的已连接应用 |
+| --- | --- |
+| `gemini.schedule` 新建（计划任务 / 提醒） | Google Tasks |
+
+每个账号分别关联。这一步可选，在项目目录运行：
+
+```powershell
+node src/accounts-cli.js tasks-connect <账号>
+```
+
+命令用该账号的专用浏览器打开两页：一页说明要点哪里、授权范围是什么，一页是 Gemini 的 Google Tasks 连接页。你做完（或决定不关联）后关掉整个浏览器窗口，命令无界面再读一次这个页面核验，不向 Gemini 发消息。确认已关联时自动清除「未连接 Tasks」记录。服务运行中也能用；服务正在用这个账号时会提示稍后再试。目录与服务一致：未设置 `GAM_HOME` 时用专用登录的默认目录 `%LOCALAPPDATA%\Google AI Maximize Direct`；代理同专用登录，未设置 `GAM_PROXY` 时用 `http://127.0.0.1:7897`。
+
+手动做法：登录 [gemini.google.com](https://gemini.google.com)，点左侧「自定义」→「关联应用」→「Google Workspace」，在应用列表里选「Google Tasks」，点「关联」（直达页：<https://gemini.google.com/customize/connectors/connector_google_tasks>）。名称按 2026-12-22 的中文界面记录。
+
+**关联前请看清授权范围。** 点「关联」弹出的是「要将 Google Workspace 关联到 Gemini 吗？」：授权的是整套 Google Workspace（邮件、云端硬盘、日历、文档、Keep、Tasks 等），框里不能只勾 Tasks；正文写明会共享邮件、文件、活动、位置等信息，会经人工审核，可能用于改进和训练模型。是否关联由你自己决定。不关联也能用其他工具，只是这个账号建不了提醒。
+
+没打开时，建任务会失败并报 `TASKS_NOT_CONNECTED`：任务没有建出来，已用掉的额度不退。服务记住这个账号，再指定它新建会直接返回同样的提示（列出可用的其他账号），不向 Gemini 发请求。自己在网页里关联的，运行 `node src/accounts-cli.js tasks-reset <账号>`（不用停服务）；不重置则 24 小时后自动再试。
+
+## 1. 先在本机跑通任务
+
+需要 Windows、Node.js 24.14+ 和本项目源码。在项目目录打开 PowerShell。建议首次试用单独的数据目录，避免复用已有账号和任务。下例目录应为空，两个终端须使用同一路径。
+
+```powershell
+$env:GAM_HOME = Join-Path $env:LOCALAPPDATA 'Google AI Maximize Trial'
 npm ci
 npm start
 ```
 
-服务仅监听本机 `127.0.0.1`。启动成功后会显示 MCP 地址和连接文件路径。保持该终端运行（按 Ctrl+C 停止服务），再打开一个 PowerShell 终端，进入克隆的项目目录，执行：
+看到本机地址后保持终端运行，按 Ctrl+C 可停止。另开一个 PowerShell，在同一项目目录执行以下命令。
 
 ```powershell
+$env:GAM_HOME = Join-Path $env:LOCALAPPDATA 'Google AI Maximize Trial'
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 node src/main.js status
-node src/main.js tools
+node src/main.js tools --available
+'{"text":"你好","writeFile":true}' | node src/main.js run test.echo -
+node src/main.js list
+node src/main.js get "<上一步返回的任务 id>"
 ```
 
-`status` 输出中的 `mcpUrl` 和 `connectionFile` 分别是 MCP 服务地址和连接信息文件路径。
+若仍在排队，稍后再查。成功时 `result.text` 返回“你好”，`result.artifact` 给出本地文件路径。全程无需 Google 账号。
 
-## 提交任务
+## 2. 登记账号、检查额度及开启服务
 
-`test.echo` 接受 JSON 对象：
+账号管理命令使用与服务相同的 `GAM_HOME`。先正常停止该数据目录下的服务。在目标浏览器中由账号本人登录 Gemini Apps，并安装、连接已授权的 BrowserSkill CLI 和扩展。用 `bsk browsers` 确认可用浏览器及唯一标签。
 
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| `text` | string | 必填，要返回的文本 |
-| `delayMs` | number | 可选，延迟时间，范围 0–60000 毫秒 |
-| `writeFile` | boolean | 可选，是否生成文件 |
-| `requestId` | string | 可选，幂等键，重复提交同一请求时用于避免重复创建任务 |
+```powershell
+node src/accounts-cli.js add demo --browser "<唯一浏览器标签>"
+node src/accounts-cli.js check demo
+node src/accounts-cli.js list
+```
 
-使用 UTF-8 标准输入提交：
+将 `demo` 换成自定的本地别名。若目标 Gemini 地址含 `/u/数字/`，在 add 命令末尾加上 `--profile` 和该实际数字；其他情况省略。add 自动绑定账号身份，新账号默认关闭、验收白名单为空，无需手工复制身份摘要。check 只读探测，list 列出本地登记和优先顺序。账号绑定失败、登录失效或权限拒绝时，先检查实际账号和正常授权。详见[本地账号管理](docs/onboard.md)。
+
+check 的主要结果包括 5 小时及每周用量窗口（`remainingPercent` 为剩余百分比，`usedPercent` 为已用百分比）、可得的刷新时间、`quotaState`、`paidFallbackState` 和不可用原因 `reason`。费用状态必须为 `disabled`，两个适用窗口必须有可核实的正余量。费用状态 `enabled` 表示可额外收费，`unknown` 表示无法确认，此时保留已核实的用量读数，调用保持关闭。只读检查中的 `available` 是账号资格，最终可用性还需服务实时检查（`runtimeAvailability: "unknown"`）。详见[只读探测及费用判定](docs/browser.md)。
+
+独立只读 probe 在已合法核准双窗口数据、随后模式读取被拒绝时，仅在非绑定模式保留脱敏的历史额度观测，模型为空并返回非零状态。该诊断不能用于绑定或调用，权限拒绝后停止检查；账号管理和服务继续拒绝不完整探测。详见[独立检查边界](docs/browser.md)。
+
+仅在对应操作已逐项核实实际原生功能、账号身份、独立 Apps 扣量、适用专项额度和无额外收费后，才使用本地命令登记该操作。离线测试、用量观测和开关均不能代替实测验收。check 展示实现、网页入口、当前资格、登记来源与可调用候选。accept 需要真人在终端确认独立验收记录，revoke 撤销具体操作。[账号配置字段与未决提交](docs/accounts.md)
+
+```powershell
+node src/accounts-cli.js accept demo gemini.chat new --record "<独立验收记录编号>"
+node src/accounts-cli.js enable demo
+node src/accounts-cli.js disable demo
+node src/accounts-cli.js prioritize demo
+node src/accounts-cli.js revoke demo gemini.chat new
+```
+
+enable/disable 控制账号资格；prioritize 将该账号移至首位。未指定账号的新任务优先用快重置且还有余量的账号，其次选剩余额度最多的（相同时靠前者优先，[完整规则](docs/accounts.md)），接单后固定所属账号；更换绑定使用新别名。完成账号管理后重新启动服务，另一个相同数据目录的终端可以管理池和工具开关。
+
+```powershell
+node src/main.js pool gemini on
+node src/main.js tool gemini.chat on
+node src/main.js tools
+node src/main.js tools --available
+```
+
+`tools` 展示全部工具及当前 `reason`、`effective`；`tools --available` 只展示实时可调用的工具及开放操作。遇到 Probe pending 稍后重查。将 on 改为 off 可关池或单项工具，历史和单项偏好会保留。开关仅管理本机接单，云端收费设置及已提交任务需由账号本人在 Gemini 核查。
+
+## 3. 准备素材和一次性授权
+
+**素材只在本机导入。** 使用已登记账号别名（下例为 demo）和数据目录外的文件，单个文件最多 20 MiB。也可按成功任务的文件名导入同账号成品。两种方式选一种。
+
+```powershell
+node src/assets-cli.js import demo "<本机资料文件路径>"
+node src/assets-cli.js import-task demo "<Gemini 任务 id>" "<原始成品文件名>"
+```
+
+保存返回的 `ref`。只有明确支持素材的操作才把它放进 `inputRefs`，不能传本机路径、任意网址或大段 Base64。导入成功只说明本地存储和检查通过。详见[素材格式和归属限制](docs/assets.md)及[浏览器文件传输](docs/transfer.md)。
+
+**需要人工批准时**，先核对实际目标、账号、来源、计划全文、版本和影响。以下以确认调研计划为例，仅说明授权步骤。只有对应操作已开放且获得真实计划后才使用。替换占位值，在交互式 PowerShell 中运行。
 
 ```powershell
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-'{"text":"你好","delayMs":1000,"writeFile":true}' | node src/main.js run test.echo -
-```
-
-也可直接传入 JSON（PowerShell 7.3 或以上版本）：
-
-```powershell
-node src/main.js run test.echo '{"text":"hello"}'
-```
-
-提交后立即返回任务信息，其中包含 `id` 和 `status`。复制返回的任务 ID，替换以下命令中的示例值：
-
-```powershell
-$id = '任务ID'
-node src/main.js get $id
-node src/main.js list
-node src/main.js cancel $id
-```
-
-`get` 查询任务详情，`list` 列出任务，`cancel` 请求取消任务。测试任务成功后，`result.text` 包含输入文本；启用 `writeFile` 时，`result.artifact` 包含生成的文件路径。
-
-## 工具开关
-
-工具支持额度池和单项两级开关。测试工具归属 `test` 池。
-
-```powershell
-node src/main.js pool test off
-node src/main.js pool test on
-node src/main.js tool test.echo off
-node src/main.js tool test.echo on
-node src/main.js tools
-```
-
-- 两级开关均在服务重启后保留。
-- 关闭额度池会禁用池内所有工具，包括之后加入该池的新工具，同时保留各工具自身的开关偏好。
-- 禁用工具后，CLI 和 MCP 均拒绝该工具的新调用，已接受的任务继续执行，历史任务仍可查询。MCP 客户端需要重新获取工具列表以看到变化。
-
-## 接入 MCP 客户端
-
-服务使用 Streamable HTTP，MCP 端点为 `/mcp`。
-
-连接信息存于 `GAM_HOME` 下的 `connection.json`，默认目录为 `%LOCALAPPDATA%\Google AI Maximize`。该文件包含 `url` 和 `token`。数据目录应是本机当前用户可信、可写的目录，不与其他用户共享。任务历史保存在该目录下的 SQLite 数据库中，包含任务输入、结果及错误信息，生成的成品保存在 `artifacts` 下。
-
-在同一台电脑上读取连接信息：
-
-```powershell
-$gamDir = if ($env:GAM_HOME) {
-    $env:GAM_HOME
-} else {
-    Join-Path $env:LOCALAPPDATA 'Google AI Maximize'
+$proposal = @{
+  accountId = 'demo'
+  name = 'gemini.research'
+  input = @{
+    accountId = 'demo'
+    operation = 'confirmPlan'
+    requestId = [guid]::NewGuid().ToString()
+    researchId = '<本地研究 ID>'
+    planId = '<本地计划 ID>'
+    expectedVersionId = '<刚核对的版本>'
+  }
 }
-$conn = Get-Content -Raw (Join-Path $gamDir 'connection.json') | ConvertFrom-Json
-$mcpUrl = $conn.url.TrimEnd('/') + '/mcp'
+$proposal | ConvertTo-Json -Depth 5 -Compress | node src/consent-cli.js
 ```
 
-在支持 Streamable HTTP 的 MCP 客户端中配置：
+本人读完终端显示的完整参数后，按提示键入随机确认短语。只签发一次性批准，不自动执行。该例将返回的 `confirmationId` 加入原 `input`，其余字段、账号、版本及请求键保持不变。批准有效期 5 分钟。改变参数须重新核对和批准。模型文本、待办 ID 不能代替确认。授权也不能开放尚未接入的操作。详见[授权范围与限制](docs/consent.md)。
 
-- 服务 URL 使用 `$mcpUrl`（也可通过 `node src/main.js status` 的 `mcpUrl` 查看）。
-- HTTP 请求头 `Authorization` 设置为 `Bearer <token>`，其中 `<token>` 替换为 `$conn.token`。
+## 4. 查看 13 项能力
 
-每次启动使用随机端口和新的令牌。服务重启后应重新读取连接信息并更新客户端配置。连接令牌仅供本机使用，请勿外传或提交到仓库。
+工具名在 CLI 中使用 `gemini.` 前缀，操作通过 JSON 的 `operation` 字段选择。下表列出目前已经编写并接入的受限执行路径。**13 项均尚未通过真实账号验收**，具体模式、控件、文件和独立扣量实测通过后才可按操作开放。请求必须匹配该操作的实际支持范围，无法核验时会拒绝。统一接入及可用性检查见[号池接入说明](docs/pool-connect.md)。
 
-通过 MCP 调用工具会返回任务信息，可使用任务资源 URI `tasks:///<id>` 读取任务详情。
-
-## 扩展工具
-
-参考 `src/tools/echo.js`，在 `src/tools/` 下为每项能力创建独立模块，导出工具对象。
-
-| 字段 | 用途 |
+| 能力 | 已实现的操作及限制 |
 | --- | --- |
-| `name` | 唯一工具名，CLI 和 MCP 均使用它调用工具 |
-| `pool` | 共享额度池 ID，池开关同时控制同池的全部工具 |
-| `group` | 功能分组 ID，用于组织工具 |
-| `description` | 工具用途说明，MCP 客户端可以读取 |
-| `inputSchema` | Zod 对象结构，声明并校验工具输入。若支持幂等请求，可声明可选的字符串 `requestId` |
-| `execute(input, { signal, writeArtifact })` | 异步执行能力并返回可 JSON 序列化的结果，抛出错误表示任务失败 |
+| 对话 `chat` | `new`、`continue`，原生新建和续聊，保存会话及轮次。自定义标题和语言未支持。[说明](docs/chat-troubleshooting.md) |
+| 联网查询 `search` | `search`，要求原生来源及行内引用对应。未支持日期、域名、来源数量及云端来源筛选。 |
+| 深度调研 `research` | `plan`、`revisePlan`、`confirmPlan`、`status`、`get`、`cancel`、`export`，人工审阅计划、版本校验及当前报告 Markdown 导出。自动启动、附件、云端来源、历史版本和 PDF/DOCX 导出未支持。[说明](docs/research.md) |
+| 文件分析 `analyze` | `analyze`、`followUp`，单份 TXT/PDF/PNG，续问需重新明确授权同一附件；TXT 引用回核原文，PDF/PNG 定位由模型报告。多附件、云端来源和全文覆盖未支持。[搜索与分析](docs/find.md) |
+| 图片 `image` | `generate`、`edit`、`blend`，单张 PNG；编辑及融合上传已登记 PNG。遮罩、数量、尺寸、多历史版本及其他格式未支持。 |
+| 视频 `video` | `generate`，可选 PNG 参考，回收 MP4 并检查基本容器及轨道；编辑、GIF、自定义时长和分辨率未支持，待验真实播放。 |
+| 音乐 `music` | `song`、`instrumental`，原生模式，回收 PCM WAV。歌词、语言、风格、时长及其它格式未支持。 |
+| 播客 `podcast` | `generate`，专用 Audio Overview 入口，TXT 素材和 PCM WAV。多文档、云端来源、语言、时长、风格、文稿未支持。[媒体四项说明](docs/media.md) |
+| 画布 `canvas` | `create`、`get`，原生文档或源码及对象版本，保存原文。编辑、版本列表、运行、部署及分享未支持。 |
+| 幻灯片 `slides` | `create`、`get`、`export`，原生对象和独立页面，已有 PDF 下载。修改、版本列表、PPTX 及指定页编辑未支持。 |
+| 学习 `learning` | `storybook`、`quiz`、`flashcards`，故事图、单选或判断及双面卡片，需原生对象。原生评分和翻卡交互尚待验收。[工作室三项说明](docs/studio.md) |
+| 多步任务 `agent` | `status`，指定已绑定 Task 线程只读状态；持续 Agent 会话中的各次运行无法独立绑定。启动、确认动作、补充输入、获取详情和取消未支持。 |
+| 云端计划 `schedule` | `list`，已识别原生列表记录及状态，覆盖范围不完整，类型、时区和运行时间可能未知。新增、详情、历史、更新、启停和删除未支持。[任务与计划](docs/automation.md) |
 
-在 `src/main.js` 的 `serve()` 中导入新增模块，将工具对象加入传给 `createStore()` 的工具数组。重启后 CLI 和 MCP 就能使用该工具，无需分别实现接口。工具名称与额度池 ID 应保持稳定，开关偏好通过这些 ID 持久保存；功能分组可按业务用途划分。
+对于需要既有 Task 的 `agent.status`，先正常停止服务，确认对应账号已启用且该操作已验收，然后从本人选择的原生 Task 线程地址取得实际线程 ID，在本机终端绑定。
 
-执行过程中应在耗时操作前后检查 `signal.throwIfAborted()`，并将 `signal` 传给支持取消的 API，例如 `fetch()`。生成文本成品时，使用 `await writeArtifact('result.txt', text)`，传入单个文件名与 UTF-8 文本，函数将返回该任务目录中的文件路径。将路径放入结果对象供用户查询。
+```powershell
+Read-Host 'Task thread ID' | node src/agent-bind-cli.js demo
+```
 
-开发完成后运行 `npm test`，再启动服务，通过 `node src/main.js tools` 检查注册情况，使用 `node src/main.js run <工具名> <JSON>` 提交并用 `get` 查询结果。
+只读取所选账号的侧栏任务链接及可见状态；成功返回本地 `agentId`，后续调用传入该 ID，重复绑定复用原 ID。[绑定条件及限制](docs/automation.md#显式绑定已有对象)
 
-## 许可证
+本地接口目前仅支持鉴权查询指定回环服务的模型目录、搜索工具声明与已有响应的离线解析。诊断结果不证明实际发送身份、Apps 独立额度、原生对象或禁额外收费；可提交生成的本地操作数为 0。不得把目录发现或独立用量观测当成执行资格。[本地诊断范围](docs/local-provider.md)
 
-[MIT](LICENSE)
+## 5. 接入本机客户端和处理失败
+
+建议先用本机回显确认服务，再接 MCP。Codex 等 stdio 客户端使用下列配置示意，把参数换成项目内转接器的绝对路径。客户端和服务须使用同一个 `GAM_HOME`。没有设置时默认使用 `%LOCALAPPDATA%\Google AI Maximize`。
+
+```toml
+[mcp_servers.google_ai_maximize]
+command = "node"
+args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
+```
+
+- stdio 客户端先调用 `test_echo`。转接器自动读取本机连接信息，工具变化时通知支持刷新的客户端，否则重新连接。直接使用 Streamable HTTP 时从 `status` 取本机 `/mcp` 地址，使用连接文件中的本次令牌作 Bearer 认证，工具名保留点号。重启后端口和令牌会变。详见[客户端接入说明](docs/stdio.md)。
+- 调用后用 `tasks:///<id>` 或 `node src/main.js get "<任务 id>"` 查询。新请求使用唯一 `requestId`，重复同一请求沿用原键。聊天续聊传回本地 `conversationId`，将上次的 `turnId` 填入 `expectedTurnId`。绑定后不换号。详见[任务参数和状态](docs/runtime.md)。
+- `node src/main.js cancel "<任务 id>"` 请求本地取消。远端状态为 `unknown` 或提示需要核对时，不换号、不换请求键重发。保留数据库和回执。针对未决聊天，停服后可用 `node src/reconcile-cli.js "<任务 id>"` 只读核对匹配的原生回复，成功仅返回 `{"confirmed":true}`，不会补写回复或解除账号锁。详见[只读回执核对](docs/reconcile.md)，并按[停服核对步骤](docs/accounts.md#离线核对未决提交)确认后再释放。
+- 数据目录仅授权本机可信用户访问，放在仓库外。账号绑定、连接令牌、任务内容、授权记录、素材、成品和回执均不要提交或分享。无需填写密码或 Cookie。
+
+开发验证使用 `npm test`，测试中的临时数据和模拟页面不能作为真实账号验收依据。项目采用 [MIT 许可证](LICENSE)。

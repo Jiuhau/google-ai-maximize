@@ -1,0 +1,143 @@
+import { createHash, randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { objects } from './objects.js';
+import { analysis, validateEnvelope } from './native.js';
+
+export function failure(statusCode, message, remoteState = 'notStarted') {
+  return Object.assign(new Error(message), { statusCode, remoteState });
+}
+
+function fingerprint(account) {
+  return createHash('sha256').update(account.identity).digest('hex');
+}
+
+function valid(value) {
+  return typeof value === 'string' && value.trim().length > 0 && !value.includes('\0');
+}
+
+export function conversations(home) {
+  const db = new DatabaseSync(path.join(home, 'gemini.sqlite'));
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS owners (
+      accountId TEXT PRIMARY KEY, fingerprint TEXT NOT NULL UNIQUE
+    );
+    CREATE TABLE IF NOT EXISTS conversations (
+      id TEXT PRIMARY KEY, accountId TEXT NOT NULL REFERENCES owners(accountId),
+      externalId TEXT NOT NULL, turnId TEXT NOT NULL, UNIQUE(accountId, externalId)
+    );
+    CREATE TABLE IF NOT EXISTS pending (
+      accountId TEXT PRIMARY KEY REFERENCES owners(accountId), taskId TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS analyses (
+      id TEXT PRIMARY KEY REFERENCES conversations(id), refs TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS limits (
+      accountId TEXT NOT NULL, tool TEXT NOT NULL, until INTEGER NOT NULL, PRIMARY KEY (accountId, tool)
+    );
+  `);
+  const business = objects(db);
+
+  function blocked(account) {
+    const owner = db.prepare('SELECT * FROM owners WHERE accountId = ? OR fingerprint = ?')
+      .get(account.id, fingerprint(account));
+    if (owner && (owner.accountId !== account.id || owner.fingerprint !== fingerprint(account))) {
+      return 'Account binding changed';
+    }
+    if (db.prepare('SELECT 1 FROM pending WHERE accountId = ?').get(account.id)) {
+      return 'Previous submission needs reconciliation';
+    }
+  }
+
+  function lookup(name, input, accountId = input.accountId) {
+    if (!input.conversationId) return business.lookup(name, input, accountId);
+    const row = db.prepare('SELECT * FROM conversations LEFT JOIN analyses USING(id) WHERE id = ?').get(input.conversationId);
+    if (!row || (accountId !== undefined && accountId !== row.accountId)
+        || (name === 'gemini.analyze') !== (row.refs !== null)) {
+      throw failure(404, 'Conversation unavailable');
+    }
+    if (row.turnId !== input.expectedTurnId) throw failure(409, 'Conversation turn changed');
+    row.refs = JSON.parse(row.refs ?? '[]');
+    return row;
+  }
+
+  function bind(account) {
+    db.prepare('INSERT INTO owners VALUES (?, ?) ON CONFLICT(accountId) DO NOTHING')
+      .run(account.id, fingerprint(account));
+  }
+
+  // Persist uncertainty before crossing the provider boundary, including on process exit.
+  function begin(account, taskId) {
+    if (!valid(taskId)) throw failure(400, 'Missing or invalid task ID');
+    db.prepare('INSERT INTO pending VALUES (?, ?)').run(account.id, taskId);
+  }
+
+  function clear(account) {
+    db.prepare('DELETE FROM pending WHERE accountId = ?').run(account.id);
+  }
+
+  function saveConversation({ account, previous, expectedModel, result, name, input, refs }) {
+    const { externalConversationId, turnId, text, model } = result ?? {};
+    if (![externalConversationId, turnId, model, text].every(valid)
+        || (expectedModel && model !== expectedModel) || result.artifacts?.length
+        || (result.parentTurnId !== undefined && result.parentTurnId !== (previous?.turnId ?? null))
+        || (previous && (previous.externalId !== externalConversationId || previous.turnId === turnId))) {
+      throw failure(503, 'Invalid Gemini reply', 'unknown');
+    }
+    const conversationId = previous?.id ?? randomUUID();
+    if (previous) {
+      const update = db.prepare('UPDATE conversations SET turnId = ? WHERE id = ? AND accountId = ? AND turnId = ?');
+      if (update.run(turnId, conversationId, account.id, previous.turnId).changes !== 1) {
+        throw failure(409, 'Conversation turn changed', 'unknown');
+      }
+    } else {
+      db.prepare('INSERT INTO conversations VALUES (?, ?, ?, ?)')
+        .run(conversationId, account.id, externalConversationId, turnId);
+    }
+    const data = { conversationId, externalConversationId, turnId, parentTurnId: previous?.turnId ?? null, text, model };
+    if (name === 'gemini.analyze') {
+      Object.assign(data, analysis(input, result, refs));
+      db.prepare('INSERT INTO analyses VALUES (?,?) ON CONFLICT(id) DO UPDATE SET refs=excluded.refs')
+        .run(conversationId, JSON.stringify(refs));
+    }
+    return data;
+  }
+
+  function finish(context) {
+    const { name, account, input, expectedModel, result, readOnly, keepPending } = context;
+    validateEnvelope(account, input, expectedModel, result);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const output = ['gemini.chat', 'gemini.analyze'].includes(name)
+        ? saveConversation(context) : business.finish(context);
+      if (!readOnly && !keepPending) clear(account);
+      db.exec('COMMIT');
+      return output;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  // A tool Google refused for the day, per account. Survives a restart.
+  function limit(accountId, tool, until) {
+    db.prepare('INSERT INTO limits VALUES (?,?,?) ON CONFLICT(accountId,tool) DO UPDATE SET until=excluded.until')
+      .run(accountId, tool, until);
+  }
+
+  function limitedUntil(accountId, tool) {
+    const row = db.prepare('SELECT until FROM limits WHERE accountId = ? AND tool = ?').get(accountId, tool);
+    return row?.until > Date.now() ? row.until : undefined;
+  }
+
+  function unlimit(accountId, tool) {
+    db.prepare('DELETE FROM limits WHERE accountId = ? AND tool = ?').run(accountId, tool);
+  }
+
+  function unresolved(account, name) {
+    const row = db.prepare('SELECT taskId FROM pending WHERE accountId = ?').get(account.id);
+    return row && business.submitted(account.id, name, row.taskId);
+  }
+
+  return { blocked, unresolved, lookup, bind, begin, clear, finish, limit, limitedUntil, unlimit, source: business.source, close: () => db.close() };
+}

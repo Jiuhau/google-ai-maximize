@@ -102,7 +102,7 @@ export function createHandler({ store, tasks, mcp, token }) {
       if (method === 'GET' && path === '/status') {
         result = { status: 'ok' };
       } else if (method === 'GET' && path === '/tools') {
-        result = await store.describe();
+        result = await tasks.describe();
       } else if (method === 'PUT' && preference) {
         const body = await readJson(req);
         requireObject(body);
@@ -110,10 +110,12 @@ export function createHandler({ store, tasks, mcp, token }) {
         const kind = preference[1] === 'pools' ? 'pool' : 'tool';
         const id = decodeId(preference[2]);
         const available = await store.describe();
-        if (!(kind === 'pool' ? available.pools : available.tools).some(item => item.id === id)) {
+        const current = (kind === 'pool' ? available.pools : available.tools).find(item => item.id === id);
+        if (!current) {
           throw new HttpError(404, `${kind} not found`);
         }
-        result = await store.setEnabled(kind, id, body.enabled);
+        if (current.enabled !== body.enabled) tasks.setEnabled(kind, id, body.enabled);
+        result = await tasks.describe();
       } else if (method === 'POST' && path === '/tasks') {
         const body = await readJson(req);
         requireObject(body);
@@ -123,14 +125,8 @@ export function createHandler({ store, tasks, mcp, token }) {
         try {
           result = await tasks.submit(body.tool, body.input);
         } catch (error) {
-          const messages = {
-            400: 'Invalid tool input',
-            404: 'Tool unavailable',
-            409: 'Conflicting request ID',
-            503: 'Service unavailable',
-          };
-          if (Object.hasOwn(messages, error?.statusCode)) {
-            throw new HttpError(Number(error.statusCode), messages[error.statusCode]);
+          if (Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 600) {
+            throw new HttpError(error.statusCode, error.message);
           }
           throw error;
         }

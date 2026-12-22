@@ -1,0 +1,20 @@
+// Gemini limits some tools per day, separately from the two account quota windows.
+
+// Google gives no machine-readable reset time with the refusal.
+export const toolLimitMs = 24 * 60 * 60_000;
+
+// Only explicit usage-limit wording. Apply it to replies that delivered nothing:
+// an ordinary answer may well talk about limits.
+const patterns = [
+  /reached (?:your|the) [\w -]{0,30}limit|daily limit|limit (?:will )?resets?/i,
+  /工具调用(?:次数)?[^。！？\n]{0,10}(?:上限|限额|限制)/,
+  /(?:今天|今日|每日|当日)[^。！？\n]{0,24}(?:上限|限额|次数(?:已经?)?用完)/,
+  /(?:调用|使用|生成|请求)(?:次数)?[^。！？\n]{0,4}(?:已经?)?(?:达到?|超出|超过)[^。！？\n]{0,8}(?:上限|限额)/,
+  /(?:调用|使用|生成|请求)次数[^。！？\n]{0,6}(?:上限|限额|用完)/,
+  /(?:达到|超出|超过)[^。！？\n]{0,8}(?:使用|调用|生成)(?:次数)?(?:上限|限额)/,
+  /(?:上限|限额)[^。！？\n]{0,16}(?:重置|明天再)/,
+];
+
+export function toolLimitReached(text) {
+  return typeof text === 'string' && patterns.some(pattern => pattern.test(text));
+}

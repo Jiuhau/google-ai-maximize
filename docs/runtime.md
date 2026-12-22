@@ -1,0 +1,38 @@
+# 工具契约与任务运行
+
+## 发现工具
+
+下表按分组列出候选工具的名称，统一带 `gemini.` 前缀。每个候选都定义了操作和参数校验。当前账号准入层只处理聊天，任何真实操作都须独立验收。
+
+| 分组 | 候选名称 |
+| --- | --- |
+| 对话调研 | `chat`、`search`、`research`、`analyze` |
+| 创作 | `image`、`video`、`music`、`podcast`、`canvas`、`slides` |
+| 学习 | `learning` |
+| 任务 | `agent`、`schedule` |
+
+`GET /tools` 与 CLI 的 `tools` 返回管理清单。调用前先看 `tools --available` 或 MCP 的 `tools/list`，后者还会给出可用操作的输入结构。账号探测尚未结束时可能只返回部分工具。服务会在受理和实际执行时重新检查资格。
+
+## 聊天参数
+
+只有在清单出现对应操作后才能使用。两种操作均接受可选的 `accountId` 和 `model`。显式指定的模型必须得到账号探测结果支持。暂不接受 `title` 和 `language`。
+
+| `operation` | 必填字段 |
+| --- | --- |
+| `new` | `requestId`、`prompt` |
+| `continue` | `requestId`、`prompt`、上次结果的 `conversationId` 和以 `turnId` 填写的 `expectedTurnId` |
+
+服务用本地会话 ID 核对所属账号和上次轮次。续聊不要传入远端 ID。新请求使用新的非空 `requestId`，最多 128 个字符。同一数据目录内的请求键跨工具共享，只有重试同一请求时才复用。重试时省略账号沿用原绑定，指定其他账号、工具或不同参数会冲突。
+
+## 任务与恢复
+
+受理成功返回任务 `id`。用 CLI 的 `get <id>`、HTTP 的 `GET /tasks/<id>` 或 MCP 资源 `tasks:///<id>` 查询。任务 ID、请求键和会话 ID 各有用途，不能互换。
+
+- `queued` 和 `running` 分别表示已排队、正在执行。`succeeded` 时读取 `result`，`failed` 时检查 `error`。
+- `cancel <id>` 可以取消尚未执行的任务。已经开始的账号任务在本地中断时可显示 `interrupted` 和 `remoteState: unknown`，此时远端结果仍需核实。
+- 服务重启会将未完成的任务标为中断，不自动重发。存在未决提交的账号会暂停新提交。处理方法见[账号与未决提交](accounts.md)。
+- 成品写入接口接受 UTF-8 文本和二进制数据。当前 MCP 仅提供任务详情资源，未提供通用素材上传、云端成品下载或远端取消确认接口。
+
+## 离线验证
+
+安装依赖后运行 `npm test`。测试使用临时数据目录、回环地址和模拟响应，覆盖输入结构、账号与额度、开关、任务防重、异常恢复，以及 [stdio 转接](stdio.md)。真实账号的操作权限、费用和计量归属需要单独核验。

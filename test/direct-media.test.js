@@ -1,0 +1,229 @@
+import { describe, mock, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { acceptanceBinding, assess } from '../src/gemini/access/accounts.js';
+import { createAccess } from '../src/gemini/access/gateway.js';
+import { importAsset } from '../src/gemini/assets.js';
+import { definitions } from '../src/gemini/contracts.js';
+import { createDirectProvider } from '../src/gemini/direct.js';
+import { imageInfo } from '../src/gemini/direct/image.js';
+import { featureOperations } from '../src/gemini/direct/registry.js';
+import { createStore } from '../src/store.js';
+import { createTasks } from '../src/tasks.js';
+
+// Quota evidence lives for seconds and a loaded machine can spend longer than that
+// between the probe and the send. Freeze the wall clock (this file has its own
+// process) so evidence never expires here; expiry is covered in direct-transport.
+const frozen = Date.now();
+mock.method(Date, 'now', () => frozen);
+
+const identity = 'b'.repeat(64);
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+// A worker with real pipes that writes artifacts into the staging directory it is given.
+const script = `
+  const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+  const home = process.env.GAM_HOME, logFile = path.join(home, 'log.jsonl');
+  let raw = '';
+  process.stdin.on('data', d => raw += d).on('end', () => {
+    const request = JSON.parse(raw);
+    const remote = JSON.parse(fs.readFileSync(path.join(home, 'remote.json'), 'utf8'));
+    const emit = result => process.stdout.write(JSON.stringify({ ok: true, result }) + '\\n');
+    if (request.action === 'probe') {
+      const now = remote.now;
+      return emit({ identity: '${identity}', authenticated: true, model: 'Auto',
+        capabilities: { 'gemini.chat': ['new', 'continue'], 'gemini.image': ['generate', 'edit', 'blend'],
+          'gemini.canvas': ['create', 'get'], 'gemini.slides': ['create', 'get'] },
+        windows: [{ kind: '5h', remainingPercent: remote.quota }, { kind: 'week', remainingPercent: 80 }],
+        paidFallbackDisabled: true, checkedAt: now, expiresAt: now + 10000 });
+    }
+    const input = request.input, op = input.operation;
+    const inputs = (input.files || []).map(name => fs.readFileSync(path.join(request.stagingDir, name)).toString('base64'));
+    fs.appendFileSync(logFile, JSON.stringify({ action: request.action, input, inputs }) + '\\n');
+    const reads = fs.readFileSync(logFile, 'utf8').split('\\n').filter(l => l.includes('"operation":"read"')).length;
+    const cid = op === 'read' ? input.externalConversationId : 'c_' + request.action + '_' + input.requestId;
+    const base = { externalConversationId: cid };
+    if (op !== 'read' && remote.mode === 'pending') return emit({ ...base, state: 'pending' });
+    if (op === 'read' && remote.mode === 'pending' && reads < remote.after) return emit({ ...base, state: 'pending' });
+    if (remote.mode === 'refuse') return emit({ ...base, state: 'failed', notice: '无法生成' });
+    if (remote.mode === 'limit') return emit({ ...base, state: 'failed', notice: '已达到工具调用次数上限。' });
+    const save = (name, bytes) => {
+      fs.writeFileSync(path.join(request.stagingDir, name), bytes);
+      return { name, sizeBytes: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
+    };
+    const done = { ...base, state: 'done', turnId: 'rc_1' };
+    if (request.action === 'image') return emit({ ...done, files: [save('image-1.png', Buffer.from('${png}', 'base64'))] });
+    if (request.action === 'canvas') return emit({ ...done, kind: 'code', requestedKind: 'app', language: 'html',
+      files: [save('canvas.html', Buffer.from('<button>0</button>'))] });
+    emit({ ...done, form: 'html', files: [save('slides.html', Buffer.from('<section><h1>起源</h1></section>'))],
+      slides: [{ slideId: 's1', index: 1, title: '起源' }, { slideId: 's2', index: 2, title: '冲煮' }] });
+  });
+`;
+
+function fixture(t, remote = {}) {
+  const home = mkdtempSync(join(tmpdir(), 'gam-direct-media-'));
+  const file = join(home, 'remote.json');
+  const control = { quota: 50, now: frozen, ...remote };
+  const update = fields => {
+    writeFileSync(file + '.new', JSON.stringify(Object.assign(control, fields)));
+    renameSync(file + '.new', file);
+  };
+  update({});
+  const log = () => existsSync(join(home, 'log.jsonl'))
+    ? readFileSync(join(home, 'log.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+  const account = { id: 'alpha', transport: 'gemini-webapi', identity, enabled: true, verified: {}, acceptance: {} };
+  for (const [name, ops] of Object.entries(featureOperations)) {
+    account.verified[name] = [...ops];
+    for (const op of ops) account.acceptance[name + '.' + op] = {
+      binding: acceptanceBinding(account, name, op), record: 'offline', confirmedAt: new Date(frozen).toISOString() };
+  }
+  writeFileSync(join(home, 'accounts.json'), JSON.stringify({ accounts: [account] }));
+  const direct = createDirectProvider(home, { settleDelayMs: 5,
+    spawnProcess: (python, args, options) => spawn(process.execPath, ['-e', script], options) });
+  const access = createAccess(home, { probe() { throw new Error('browser'); } }, definitions,
+    { loadDirect: async () => direct });
+  const store = createStore(join(home, 'tasks.sqlite'), access.tools);
+  const tasks = createTasks(store, home, access);
+  t.after(async () => {
+    tasks.close();
+    await access.close();
+    store.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  async function run(name, input) {
+    const { id } = await tasks.submit(name, input);
+    for (const deadline = performance.now() + 60000; performance.now() < deadline; await delay(10)) {
+      const task = tasks.getTask(id);
+      if (!['queued', 'running'].includes(task.status)) return task;
+    }
+    assert.fail('Task did not finish');
+  }
+  const sends = () => log().filter(row => row.input.operation !== 'read');
+  const staged = () => existsSync(join(home, 'direct', 'staging')) ? readdirSync(join(home, 'direct', 'staging')) : [];
+  return { home, account, run, log, sends, staged, update };
+}
+
+describe('direct media features', { concurrency: 3 }, () => {
+test('image generation delivers a measured file and cleans the staging directory', async t => {
+  const f = fixture(t);
+  const task = await f.run('gemini.image', { operation: 'generate', prompt: '橘猫', requestId: 'one' });
+  assert.equal(task.status, 'succeeded', task.error);
+  const [artifact] = task.result.artifacts;
+  assert.equal(artifact.mimeType, 'image/png');
+  assert.equal(readFileSync(artifact.path).toString('base64'), png);
+  assert.deepEqual([task.result.width, task.result.height, task.result.count], [1, 1, 1]);
+  assert.deepEqual(f.staged(), []);
+  assert.equal(f.sends().length, 1);
+});
+
+test('edit stages the imported asset for upload', async t => {
+  const f = fixture(t);
+  const source = mkdtempSync(join(tmpdir(), 'gam-media-source-'));
+  t.after(() => rmSync(source, { recursive: true, force: true }));
+  writeFileSync(join(source, 'cat.png'), Buffer.from(png, 'base64'));
+  const { ref } = await importAsset(f.home, 'alpha', join(source, 'cat.png'));
+  const task = await f.run('gemini.image', { operation: 'edit', imageRef: ref, prompt: '加帽子', requestId: 'one' });
+  assert.equal(task.status, 'succeeded', task.error);
+  assert.deepEqual(f.sends()[0].input.files, ['input-1.png']);
+  assert.deepEqual(f.sends()[0].inputs, [png]);
+  assert.deepEqual(f.staged(), []);
+});
+
+test('unsupported options never reach the worker', async t => {
+  const f = fixture(t);
+  const extras = [{ count: 2 }, { size: '1024x1024' }, { aspectRatio: '16:9' }];
+  for (const [index, extra] of extras.entries()) {
+    const task = await f.run('gemini.image', { operation: 'generate', prompt: 'x', requestId: 'r' + index, ...extra });
+    assert.deepEqual([task.status, task.remoteState], ['failed', 'notStarted']);
+  }
+  assert.equal(f.sends().length, 0);
+});
+
+test('canvas create keeps the requested kind and can be read back without quota', async t => {
+  const f = fixture(t);
+  const created = await f.run('gemini.canvas', { operation: 'create', kind: 'app', prompt: '计数器', requestId: 'one' });
+  assert.equal(created.status, 'succeeded', created.error);
+  const { canvasId, versionId, kind, content, artifacts } = created.result;
+  assert.deepEqual([kind, versionId, content], ['app', 'rc_1', '<button>0</button>']);
+  assert.equal(artifacts[0].mimeType, 'text/html');
+  f.update({ quota: 0 });
+  const read = await f.run('gemini.canvas', { operation: 'get', canvasId });
+  assert.equal(read.status, 'succeeded', read.error);
+  assert.equal(read.result.content, content);
+  assert.equal(read.result.canvasId, canvasId);
+  assert.equal(f.sends().length, 1);
+  await assert.rejects(f.run('gemini.canvas', { operation: 'create', kind: 'app', prompt: 'y', requestId: 'two' }));
+  assert.equal(f.sends().length, 1);
+});
+
+test('slides deliver the canvas source, even when the page count differs', async t => {
+  const f = fixture(t);
+  const created = await f.run('gemini.slides',
+    { operation: 'create', prompt: '咖啡入门', slideCount: 3, requestId: 'one' });
+  assert.equal(created.status, 'succeeded', created.error);
+  assert.deepEqual(created.result.slides.map(s => s.title), ['起源', '冲煮']);
+  assert.equal(created.result.artifacts[0].filename, 'slides.html');
+  assert.equal(f.sends()[0].input.slideCount, 3);
+  const read = await f.run('gemini.slides', { operation: 'get', presentationId: created.result.presentationId });
+  assert.equal(read.status, 'succeeded', read.error);
+  assert.equal(read.result.presentationId, created.result.presentationId);
+});
+
+test('an interrupted generation is settled by reading, not resending', async t => {
+  const f = fixture(t, { mode: 'pending', after: 3 });
+  const task = await f.run('gemini.image', { operation: 'generate', prompt: '橘猫', requestId: 'one' });
+  assert.equal(task.status, 'succeeded', task.error);
+  assert.equal(f.sends().length, 1);
+  assert.equal(f.log().length, 4);
+});
+
+test('a generation that never settles stays unknown and blocks the account', async t => {
+  const f = fixture(t, { mode: 'pending', after: 100 });
+  const task = await f.run('gemini.image', { operation: 'generate', prompt: '橘猫', requestId: 'one' });
+  assert.deepEqual([task.status, task.remoteState], ['failed', 'unknown']);
+  await assert.rejects(f.run('gemini.image', { operation: 'generate', prompt: '橘猫', requestId: 'two' }));
+  assert.equal(f.sends().length, 1);
+});
+
+test('a reply without a file fails that task without blocking the next one', async t => {
+  const f = fixture(t, { mode: 'refuse' });
+  const task = await f.run('gemini.image', { operation: 'generate', prompt: '橘猫', requestId: 'one' });
+  assert.deepEqual([task.status, task.remoteState], ['failed', 'completed']);
+  assert.equal(f.log().length, 2); // the send and one free second look
+  f.update({ mode: 'ok' });
+  const next = await f.run('gemini.image', { operation: 'generate', prompt: '橘猫', requestId: 'two' });
+  assert.equal(next.status, 'succeeded', next.error);
+});
+
+test('a daily tool limit reply stops new work for that tool only', async t => {
+  const f = fixture(t, { mode: 'limit' });
+  const task = await f.run('gemini.image', { operation: 'generate', prompt: '橘猫', requestId: 'one' });
+  assert.deepEqual([task.status, task.remoteState], ['failed', 'completed']);
+  assert.match(task.error, /TOOL_LIMIT/);
+  f.update({ mode: 'ok' });
+  await assert.rejects(f.run('gemini.image', { operation: 'generate', prompt: '橘猫', requestId: 'two' }), /TOOL_LIMIT/);
+  const other = await f.run('gemini.canvas', { operation: 'create', kind: 'app', prompt: '计数器', requestId: 'three' });
+  assert.equal(other.status, 'succeeded', other.error);
+});
+
+test('exhausted quota hides creation but keeps reading', () => {
+  const account = { id: 'alpha', transport: 'gemini-webapi', identity, enabled: true,
+    verified: Object.fromEntries(Object.entries(featureOperations).map(([name, ops]) => [name, [...ops]])) };
+  const now = Date.now();
+  const status = assess(account, { identity, authenticated: true, model: 'Auto', paidFallbackDisabled: true,
+    capabilities: account.verified, checkedAt: now, expiresAt: now + 10000,
+    windows: [{ kind: '5h', remainingPercent: 0 }, { kind: 'week', remainingPercent: 5 }] });
+  assert.deepEqual(status.supportedOperations, { 'gemini.canvas': ['get'], 'gemini.slides': ['get'],
+    'gemini.music': ['get'], 'gemini.video': ['get'] });
+});
+
+test('image dimensions come from the bytes', () => {
+  const jpeg = Buffer.from('ffd8ffe000104a46494600010100000100010000ffc0000b080002000301011100ffd9', 'hex');
+  assert.deepEqual(imageInfo(jpeg), { mimeType: 'image/jpeg', width: 3, height: 2 });
+  assert.equal(imageInfo(Buffer.from('not an image')), undefined);
+});
+});

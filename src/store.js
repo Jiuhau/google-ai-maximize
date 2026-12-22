@@ -18,7 +18,7 @@ export function createStore(filename, tools) {
   `);
 
   const poolIds = new Set(tools.map(tool => tool.pool));
-  const toolIds = new Set(tools.map(tool => tool.name));
+  const byName = new Map(tools.map(tool => [tool.name, tool]));
   const readPreference = db.prepare('SELECT enabled FROM preferences WHERE kind = ? AND id = ?');
   const writePreference = db.prepare(`
     INSERT INTO preferences (kind, id, enabled) VALUES (?, ?, ?)
@@ -34,12 +34,21 @@ export function createStore(filename, tools) {
   const listTasks = db.prepare('SELECT data FROM tasks ORDER BY createdAt DESC, rowid DESC');
   const interruptTasks = db.prepare(`
     UPDATE tasks
-    SET data = json_set(data, '$.status', 'interrupted', '$.updatedAt', ?)
+    SET data = json_set(
+      CASE WHEN json_extract(data, '$.accountId') IS NOT NULL
+        THEN json_set(data, '$.remoteState',
+          CASE json_extract(data, '$.status') WHEN 'queued' THEN 'notStarted' ELSE 'unknown' END)
+        ELSE data END,
+      '$.status', 'interrupted', '$.updatedAt', ?)
     WHERE json_extract(data, '$.status') IN ('queued', 'running')
   `);
 
   function isEnabled(kind, id) {
     return readPreference.get(kind, id)?.enabled !== 0;
+  }
+
+  function isToolEnabled(tool) {
+    return isEnabled('pool', tool.pool) && isEnabled('tool', tool.name);
   }
 
   function describe() {
@@ -65,7 +74,7 @@ export function createStore(filename, tools) {
     if (kind !== 'tool' && kind !== 'pool') {
       throw new Error(`Unknown preference kind: ${kind}`);
     }
-    const ids = kind === 'tool' ? toolIds : poolIds;
+    const ids = kind === 'tool' ? byName : poolIds;
     if (!ids.has(id)) {
       throw new Error(`Unknown ${kind}: ${id}`);
     }
@@ -76,8 +85,10 @@ export function createStore(filename, tools) {
   return {
     describe,
     setEnabled,
+    getTool: name => byName.get(name),
+    isToolEnabled,
     listTools() {
-      return tools.filter(tool => isEnabled('pool', tool.pool) && isEnabled('tool', tool.name));
+      return tools.filter(isToolEnabled);
     },
     save(task) {
       saveTask.run(task.id, task.requestId ?? null, task.createdAt, JSON.stringify(task));

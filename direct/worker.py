@@ -1,0 +1,280 @@
+"""JSON line worker. Run with the locked external interpreter, one request per process."""
+
+import asyncio
+import json
+import os
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import ask
+import features
+import longrun
+import media
+import research
+from vault import Failure, Vault, digest, valid
+
+
+def now():
+    return time.time_ns() // 1_000_000
+
+
+async def usage(client, sid):
+    try:
+        from quota import observe_usage
+        result = await observe_usage(client)
+        return {key: result[key] for key in (
+            "windows", "paidFallbackDisabled", "checkedAt", "expiresAt"
+        )}
+    except Exception:
+        checked = now()
+        return dict(windows=[], paidFallbackDisabled=None, checkedAt=checked,
+                    expiresAt=checked + 15_000, quotaUnavailable=True)
+    finally:
+        client.confirm(sid)
+
+
+def ready(sample):
+    instant = now()
+    try:
+        windows = sample["windows"]
+        if (sample["paidFallbackDisabled"] is not True
+                or not sample["checkedAt"] <= instant < sample["expiresAt"]
+                or len(windows) != 2 or {w["kind"] for w in windows} != {"5h", "week"}):
+            return False
+        for window in windows:
+            value = window["remainingPercent"]
+            if type(value) not in (int, float) or not 0 < value <= 100:
+                return False
+            if "resetAt" in window:
+                reset = datetime.fromisoformat(window["resetAt"])
+                if reset.tzinfo is None or reset.timestamp() * 1000 <= instant:
+                    return False
+        return True
+    except (KeyError, ValueError, TypeError, OverflowError, OSError):
+        return False
+
+
+def validate_chat(data, state):
+    bad = Failure("INVALID_REQUEST", "Invalid chat request.")
+    if not isinstance(data, dict) or not all(valid(data.get(k)) for k in ("prompt", "requestId")):
+        raise bad
+    if state["pending"]:
+        raise Failure("PENDING", "Prior submission is unresolved.", "unknown")
+    if digest(data["requestId"]) in state["requests"]:
+        raise Failure("DUPLICATE", "Request already submitted.", "unknown")
+    if data.get("operation") == "new":
+        if any(data.get(k) is not None for k in ("externalConversationId", "expectedTurnId")):
+            raise bad
+        return None
+    if data.get("operation") != "continue":
+        raise bad
+    cid, turn = data.get("externalConversationId"), data.get("expectedTurnId")
+    if not valid(cid) or not valid(turn):
+        raise bad
+    previous = state["chats"].get(cid)
+    if not previous or previous[0] != cid or previous[2] != turn:
+        raise Failure("TURN_MISMATCH", "Conversation or turn does not match this binding.")
+    return previous
+
+
+async def restore(client, previous, model):
+    chat = client.start_chat(metadata=previous, model=model)
+    if previous:
+        if chat.metadata != previous:
+            raise Failure("TURN_MISMATCH", "Could not restore native metadata.")
+        history = await chat.read_history(limit=1)
+        latest = history.turns[0] if history and history.turns else None
+        output = latest.model_output if latest and latest.role == "model" else None
+        if (not output or history.cid != chat.cid or output.metadata[:2] != previous[:2]
+                or output.rcid != chat.rcid):
+            raise Failure("TURN_MISMATCH", "Latest native turn could not be confirmed.")
+    return chat
+
+
+def check_binding(state, expected):
+    if not valid(expected) or expected != state["identity"]:
+        raise Failure("BINDING_CHANGED", "Account binding changed.")
+
+
+def select_model(name, models):
+    if not valid(name) or (name != "Auto" and name not in models):
+        raise Failure("MODEL_UNAVAILABLE", "Model unavailable for this account.")
+    return None if name == "Auto" else models[name]
+
+
+async def dispatch_gate(client, vault, state, expected, key, mark=lambda: None):
+    """Check quota now and return the callback that rechecks it right before the POST."""
+    sample = await usage(client, state["sid"])
+    quota_error = Failure("QUOTA_UNAVAILABLE", "Subscription usage or billing state not ready.")
+    if not ready(sample):
+        raise quota_error
+
+    def check():
+        current = vault.load()
+        check_binding(current, expected)
+        if current != state:
+            raise Failure("BINDING_CHANGED", "Account state changed.")
+        client.confirm(current["sid"])
+        if not ready(sample):
+            raise quota_error
+
+    async def refresh():
+        # An upload can outlast the 15 s snapshot. Observe again before generating.
+        nonlocal sample
+        sample = await usage(client, state["sid"])
+
+    def before_post():
+        # send_message can still perform a read before its POST. Recheck the
+        # actual binding and snapshot at the transport boundary, under lock.
+        check()
+        mark()
+        state["pending"] = key
+        vault.save(state)
+        before_post.started = True
+
+    before_post.started = False
+    before_post.check, before_post.refresh = check, refresh
+    return before_post
+
+
+async def submit(client, vault, state, data, previous, models, expected,
+                 *, attachment=None, extra=None):
+    """One conversation turn. `extra` marks search and analysis, which report precise causes."""
+    from sdk_bridge import IDLE, TIMEOUT, send_once
+
+    model = data.get("model", "Auto")
+    chat = await restore(client, previous, select_model(model, models))
+    key = digest(data["requestId"])
+    before_post = await dispatch_gate(client, vault, state, expected, key)
+
+    try:
+        output = await send_once(
+            client, chat, data["prompt"], before_post, timeout=TIMEOUT, idle=IDLE,
+            files=[attachment[1]] if attachment else None,
+            upload_name=attachment[0] if attachment else None, definite_refusal=bool(extra))
+        if not before_post.started:
+            raise ValueError
+        cid, rid, turn = chat.metadata[:3]
+        if (not all(valid(v) for v in (cid, rid, turn, output.text))
+                or output.metadata[:3] != [cid, rid, turn] or output.rcid != turn
+                or (previous and (cid != previous[0] or rid == previous[1] or turn == previous[2]))
+                or (not previous and cid in state["chats"])):
+            raise ValueError
+        state["chats"][cid] = chat.metadata
+        state["requests"][key] = True
+        state["pending"] = None
+        more = extra(state, cid, output, (client.candidates or {}).get(turn)) if extra else {}
+        vault.save(state)
+        return dict(text=output.text, externalConversationId=cid, turnId=turn, model=model, **more)
+    except (Exception, asyncio.CancelledError) as exc:
+        if not before_post.started:
+            raise
+        if extra and isinstance(exc, Failure) and exc.error["code"] == "QUOTA_EXHAUSTED":
+            state["requests"][key] = True
+            state["pending"] = None
+            vault.save(state)
+            raise
+        # Search and analysis name the cause; the outcome is just as unknown.
+        code = "REPLY_LOST" if extra else "UNCERTAIN"
+        raise Failure(code, "Generation outcome unknown. Do not resend.", "unknown") from None
+
+
+async def run(request):
+    if not isinstance(request, dict) or request.get("action") not in (
+            "probe", "chat", "research", "search", "analyze", *features.ACTIONS, *longrun.ACTIONS):
+        raise Failure("INVALID_REQUEST", "Unknown direct action.")
+    feature = features.ACTIONS.get(request["action"])
+    task = longrun.ACTIONS.get(request["action"])  # podcast, schedule, agent
+    vault = Vault(request.get("accountId"))
+    with vault.locked():
+        state = vault.load()
+        data = request.get("input")
+        expected = request.get("expectedIdentity")
+        if request["action"] != "probe":
+            check_binding(state, expected)
+            attachment = None
+            if task:
+                task.validate(data, state)
+                # Only the podcast writes a file; the others get no directory.
+                stage = media.staging(request.get("stagingDir")) if task is longrun.ACTIONS["podcast"] else None
+            elif feature:
+                previous = media.validate(feature, data, state)
+                stage = media.staging(request.get("stagingDir"))
+            elif request["action"] == "chat":
+                previous = validate_chat(data, state)
+            elif request["action"] == "research":
+                previous = research.validate(data, state)
+            elif request["action"] == "search":
+                previous = ask.validate_search(data, state, validate_chat)
+            else:
+                previous, attachment = ask.validate_analyze(data, state, validate_chat)
+            if data.get("accountId", request["accountId"]) != request["accountId"]:
+                raise Failure("BINDING_CHANGED", "Account alias mismatch.")
+        from sdk_bridge import authenticated_account
+        async with authenticated_account(vault, state) as client:
+            models = {m.model_name: m for m in client.list_models() if m.is_available and m.model_name}
+            if request["action"] == "probe":
+                sample = await usage(client, state["sid"])
+                return dict(identity=state["identity"], authenticated=True, model="Auto",
+                            models=list(models), capabilities={
+                                "gemini.chat": ["new", "continue"],
+                                "gemini.research": ["run", "followUp", "status", "get"],
+                                "gemini.search": ["search"],
+                                "gemini.analyze": ["analyze", "followUp"],
+                                **features.capabilities(), **longrun.capabilities(),
+                            }, **sample)
+            if task or feature:
+                context = media.Context(
+                    client, vault, state, data, models, expected, stage,
+                    lambda key, mark=lambda: None: dispatch_gate(
+                        client, vault, state, expected, key, mark))
+                return await (task.run(context) if task else media.run(feature, context, previous))
+            if request["action"] == "research":
+                if data["operation"] == "read":
+                    # Authentication may have replaced the state; address the live record.
+                    return await research.read(client, vault, state, data, state["research"][
+                        data["externalConversationId"]], now)
+                record = previous and state["research"][data["externalConversationId"]]
+                model = select_model(record["model"] if record else data.get("model", "Auto"), models)
+                return await research.submit(
+                    client, vault, state, data, record, model,
+                    lambda key, mark: dispatch_gate(client, vault, state, expected, key, mark), now)
+            options = {}
+            if request["action"] == "search":
+                options = dict(extra=ask.grounding)
+            elif request["action"] == "analyze":
+                options = dict(attachment=attachment[:2], extra=ask.remember(attachment[2]))
+            return await submit(client, vault, state, data, previous, models, expected, **options)
+
+
+def process(request):
+    try:
+        return {"ok": True, "result": asyncio.run(run(request), loop_factory=asyncio.SelectorEventLoop)}
+    except Failure as exc:
+        return {"ok": False, "error": exc.error}
+    except Exception:
+        return {"ok": False, "error": Failure("SDK_UNAVAILABLE", "SDK check failed.").error}
+
+
+def main():
+    # Suppress native and Python output before importing any third-party code.
+    out = os.dup(1)
+    with open(os.devnull, "wb") as sink:
+        os.dup2(sink.fileno(), 1)
+        os.dup2(sink.fileno(), 2)
+    try:
+        request = json.loads(sys.stdin.buffer.readline().decode("utf-8"))
+    except Exception:
+        request = None
+    reply = process(request)
+    with os.fdopen(out, "wb") as stream:
+        stream.write(json.dumps(reply, ensure_ascii=False, allow_nan=False).encode() + b"\n")
+
+
+if __name__ == "__main__":
+    main()

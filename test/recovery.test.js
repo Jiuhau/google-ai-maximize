@@ -47,6 +47,7 @@ async function stopService(service) {
 function request(connection, route, { method = 'GET', body, headers = {}, authenticated = true } = {}) {
   return new Promise((resolve, reject) => {
     const payload = body === undefined ? undefined : JSON.stringify(body);
+    const started = Date.now();
     const req = http.request(new URL(route, connection.url), {
       method,
       agent: false,
@@ -71,7 +72,7 @@ function request(connection, route, { method = 'GET', body, headers = {}, authen
         }
       });
     });
-    req.on('error', reject);
+    req.on('error', error => reject(new Error(`${method} ${route} failed after ${Date.now() - started} ms: ${error.message}`, { cause: error })));
     req.end(payload);
   });
 }

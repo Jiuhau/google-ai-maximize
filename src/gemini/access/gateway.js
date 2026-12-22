@@ -1,0 +1,607 @@
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { DatabaseSync } from 'node:sqlite';
+import { accountReader, activatesSchedule, assess, routes, unavailable, directProbeReason } from './accounts.js';
+import { conversations, failure } from './conversations.js';
+import { permissionDiagnostic } from '../browser/session.js';
+import { requiresConsent, consumeConsent } from '../consent.js';
+import { materials, outputs, references } from './materials.js';
+import { followMedia } from './media-follow.js';
+import { renderKeys } from '../direct/registry.js';
+import { longrunFollows } from '../longrun/registry.js';
+import { compare, rank } from './selection.js';
+import { toolLimitMs, toolLimitReached } from '../direct/limits.js';
+import { tasksHint, tasksMark, tasksMarkMs } from '../longrun/tasks-link.js';
+
+const displayBudget = 150;
+const research = 'gemini.research';
+const queries = new Set(['get', 'versions', 'status', 'list', 'history']);
+const states = ['mediaState', 'researchState', 'agentState', 'podcastState'];
+// Only creating needs Google Tasks; reading and changing existing tasks are left alone.
+const createsSchedule = (name, operation) => name === 'gemini.schedule' && operation === 'create';
+
+function scheduleGuard(home, name, input, previous, status) {
+  if (!activatesSchedule(name, input.operation)) return;
+  const tasks = (previous?.kind ?? input.kind) === 'tasks';
+  const dependency = tasks ? 'gemini.agent' : 'gemini.chat';
+  if (!status.supportedOperations[dependency]?.includes(tasks ? 'start' : 'new')) {
+    throw failure(403, 'Schedule dependency unavailable');
+  }
+  let db;
+  try {
+    db = new DatabaseSync(path.join(home, 'tasks.sqlite'), { readOnly: true });
+    if (db.prepare("SELECT 1 FROM preferences WHERE kind='tool' AND id=? AND enabled=0").get(dependency)) {
+      throw failure(403, 'Disabled');
+    }
+  } catch {
+    throw failure(403, 'Schedule dependency unavailable');
+  } finally {
+    db?.close();
+  }
+}
+
+function providerInput(input, previous, origin) {
+  const request = structuredClone(input);
+  if (previous?.turnId) request.externalConversationId = previous.externalId;
+  else {
+    if (previous?.externalId) request.externalId = previous.externalId;
+    if (previous?.externalConversationId) request.externalConversationId = previous.externalConversationId;
+    if (input.planId) request.planId = previous.externalPlanId;
+    if (previous?.cursor) request.cursor = previous.cursor;
+    if (origin?.externalId) request.externalId = origin.externalId;
+  }
+  return request;
+}
+
+function checkSwitch(assertEnabled) {
+  const enabled = assertEnabled?.();
+  if (enabled === false || enabled?.then) {
+    if (enabled?.then) Promise.resolve(enabled).catch(() => {});
+    throw failure(403, 'Gemini switch status unavailable');
+  }
+}
+
+// Reasons are constructed here or by assess(), which emits only fixed strings.
+function probePermissionReason(status) {
+  return status?.transport === 'gemini-webapi' ? status.reason
+    : status?.reason?.startsWith('BrowserSkill permission_denied') ? status.reason : undefined;
+}
+
+export function createAccess(home, provider, definitions, {
+  loadDirect = async () => (await import('../direct.js')).createDirectProvider(home),
+  researchPollMs = 60_000, researchWaitMs = 30 * 60_000,
+  mediaPollMs = 15_000, mediaWaitMs = 10 * 60_000, longPollMs = 20_000, longWaitMs,
+} = {}) {
+  let direct;
+  function adapter(account) {
+    return account.transport === 'gemini-webapi' ? (direct ??= Promise.resolve().then(loadDirect)) : provider;
+  }
+  const implemented = routes(definitions);
+  const read = accountReader(home, definitions);
+  const history = conversations(home);
+  const shutdown = new AbortController();
+  const tails = new Map();
+  const working = new Map();
+  const reconciled = new Map();
+  let cache = new WeakMap();
+  let closing;
+
+  function invalidate() {
+    // In-flight probes still settle on their original entries, outside the new cache.
+    cache = new WeakMap();
+  }
+
+  function checkOpen(signal) {
+    if (shutdown.signal.aborted || signal?.aborted) throw failure(503, 'Gemini operation stopped');
+  }
+
+  // The server holds the exclusive home lock. Serialize both probes and submissions
+  // by local account ID even if a new config was loaded while a call was running.
+  function enqueue(account, work) {
+    const id = account.id;
+    const next = (tails.get(id) ?? Promise.resolve()).then(work);
+    function release() {
+      if (tails.get(id) === tail) tails.delete(id);
+    }
+    const tail = next.then(release, release);
+    tails.set(id, tail);
+    return next;
+  }
+
+  function disabled(account) {
+    if (!account.enabled) return 'Disabled';
+    if (![...implemented].some(([name, ops]) => ops.some(op => account.verified[name]?.includes(op)))) {
+      return 'No verified operation implemented';
+    }
+  }
+
+  function checkCurrent(account, signal) {
+    checkOpen(signal);
+    if (!read().accounts.includes(account)) throw failure(503, 'Account configuration changed');
+  }
+
+  // Free, read-only and restricted to a conversation this service started itself.
+  async function readResearch(account, previous, signal) {
+    const { externalId, externalConversationId } = previous;
+    const verified = { ...account.verified, [research]: ['get'] };
+    return (await adapter(account)).execute({ ...structuredClone(account), verified }, research,
+      { operation: 'get', externalId, externalConversationId }, { signal });
+  }
+
+  function saveResearch(account, previous, result) {
+    return history.finish({ account, previous, name: research, result, refs: previous.refs ?? [],
+      input: { operation: 'get', researchId: previous.id }, outputs: outputs(), readOnly: true });
+  }
+
+  // A crash or lost reply while starting research leaves the account blocked. Its
+  // conversation shows what happened, so look there instead of asking for a resend.
+  async function reconcile(account, signal) {
+    if (account.transport !== 'gemini-webapi') return;
+    const previous = history.unresolved(account, research);
+    if (!previous || reconciled.get(account.id) > Date.now()) return;
+    reconciled.set(account.id, Date.now() + 60_000);
+    try {
+      const result = await readResearch(account, previous, signal);
+      if (['planning', 'unknown'].includes(result.researchState)) return;
+      saveResearch(account, previous, result);
+      history.clear(account);
+    } catch { /* Still unresolved; the account stays blocked. */ }
+  }
+
+  async function inspect(account, signal) {
+    checkCurrent(account, signal);
+    if (!disabled(account)) await reconcile(account, signal);
+    checkCurrent(account, signal);
+    const reason = disabled(account) ?? history.blocked(account);
+    if (reason) return unavailable(account, reason);
+    try {
+      const result = await (await adapter(account)).probe(structuredClone(account), { signal });
+      return assess(account, result, implemented);
+    } catch (error) {
+      return unavailable(account, account.transport === 'gemini-webapi'
+        ? directProbeReason(error)
+        : permissionDiagnostic(error) ?? 'Account probe failed');
+    }
+  }
+
+  function probe(account, fresh) {
+    const entry = cache.get(account);
+    if (entry?.pending) return entry.pending;
+    if (!fresh && entry?.until > Date.now()) return Promise.resolve(entry.status);
+
+    const next = {};
+    next.pending = enqueue(account, async () => {
+      const status = await inspect(account, shutdown.signal);
+      checkCurrent(account);
+      next.status = status;
+      next.until = status.expiresAt ? Date.parse(status.expiresAt) : Date.now() + 5000;
+      return status;
+    }).finally(() => { delete next.pending; });
+    cache.set(account, next);
+    return next.pending;
+  }
+
+  async function listing() {
+    checkOpen();
+    const config = read();
+    const accounts = config.accounts.map(account => unavailable(account, 'Probe pending'));
+    const ready = Promise.all(config.accounts.map(async (account, index) => {
+      try {
+        const reason = disabled(account);
+        if (reason) {
+          accounts[index] = unavailable(account, reason);
+          return;
+        }
+        const status = await probe(account, false);
+        if (cache.get(account)?.status === status) accounts[index] = status;
+      } catch {
+        accounts[index] = unavailable(account, 'Account unavailable');
+      }
+    }));
+    // One budget for the entire listing. Slow probes remain shared by later requests.
+    let timer;
+    await Promise.race([ready, new Promise(resolve => { timer = setTimeout(resolve, displayBudget); })]);
+    clearTimeout(timer);
+    checkOpen();
+    const visible = config.accounts.length && config !== read() ? [] : accounts.map((status, index) => {
+      const account = config.accounts[index];
+      if (status.expiresAt && (Date.parse(status.expiresAt) <= Date.now()
+          || cache.get(account)?.status !== status)) return unavailable(account, 'Refresh required');
+      return structuredClone(status);
+    });
+    const tools = definitions.map(({ name: id, operations }) => {
+      const available = operations.filter(op => visible.some(a => a.supportedOperations[id]?.includes(op)));
+      if (available.length) return { id, available: true, operations: available };
+      const reason = !implemented.has(id) ? 'Not implemented'
+        : config.reason ?? (visible.length ? 'No eligible account' : 'No accounts available');
+      return { id, available: false, operations: [], reason };
+    });
+    const probePending = config.accounts.some(account => cache.get(account)?.pending);
+    return { accounts: visible, tools, probePending };
+  }
+
+  async function describe() {
+    const { accounts, tools } = await listing();
+    return { accounts, tools };
+  }
+
+  function allowed(status, name, input) {
+    return status.supportedOperations[name]?.includes(input.operation)
+      && (input.model === undefined || status.model === input.model)
+      && Date.parse(status.expiresAt) > Date.now();
+  }
+
+  function validate(name, input) {
+    if (!implemented.get(name)?.includes(input?.operation)) throw failure(404, 'Operation unavailable');
+    const parsed = tools.find(tool => tool.name === name)?.inputSchema.safeParse(input);
+    if (!parsed?.success) throw failure(400, 'Invalid Gemini input');
+    if (parsed.data.sourceRefs?.length || parsed.data.changes?.sourceRefs !== undefined) {
+      throw failure(403, 'Connected source authorization unavailable');
+    }
+    if (Object.hasOwn(input, 'externalId') || Object.hasOwn(input, 'externalConversationId')
+        || Object.hasOwn(input, 'confirmed') || Object.values(parsed.data).some(v => typeof v === 'string' && v.includes('\0'))) {
+      throw failure(400, 'Invalid Gemini input');
+    }
+    return parsed.data;
+  }
+
+  // A direct podcast is made from one of this service's research reports, on that account.
+  function podcastSource(name, input, accountId) {
+    if (name !== 'gemini.podcast' || input.researchId === undefined) return;
+    return history.lookup(research, { operation: 'get', researchId: input.researchId }, accountId);
+  }
+
+  function connected(name, operation) {
+    return read().accounts.filter(a => a.verified[name]?.includes(operation) && !disabled(a)
+      && !history.limitedUntil(a.id, tasksMark)).map(a => a.id);
+  }
+
+  async function prepare(name, raw) {
+    checkOpen();
+    const input = validate(name, raw);
+    const previous = history.lookup(name, input);
+    const source = podcastSource(name, input, input.accountId);
+    const target = previous?.accountId ?? source?.accountId ?? input.accountId;
+    let diagnostic;
+    let denied;
+    const candidates = [];
+    const limited = [];
+    const unlinked = [];
+    for (const account of read().accounts) {
+      if (target !== undefined && target !== account.id) continue;
+      if (!account.verified[name]?.includes(input.operation) || disabled(account)) continue;
+      if (source && account.transport !== 'gemini-webapi') continue;
+      // New work avoids a tool at its daily limit. A named account or an existing object stays put.
+      const until = target === undefined && !queries.has(input.operation) && history.limitedUntil(account.id, name);
+      if (until) { limited.push(until); continue; }
+      // Even a named account: it would only spend quota and create nothing.
+      if (createsSchedule(name, input.operation) && history.limitedUntil(account.id, tasksMark)) {
+        unlinked.push(account.id);
+        continue;
+      }
+      try {
+        const assets = await materials(home, account, input, previous?.refs, name);
+        history.source(account.id, input, assets.digests);
+      } catch (error) {
+        if (target !== undefined || error?.statusCode !== 403) throw error;
+        denied = error;
+        continue;
+      }
+      checkCurrent(account);
+      candidates.push(account);
+    }
+    // Order: see selection.js. Accounts in the middle of a submission, or nearly empty
+    // ones, are only weighed when the free ones leave nothing better.
+    const eligible = [];
+    for (const busy of [false, true]) {
+      const probed = await Promise.all(candidates.filter(a => working.has(a.id) === busy).map(async account => {
+        const status = await probe(account, true);
+        checkCurrent(account);
+        return { account, status };
+      }));
+      diagnostic ??= probed.map(({ status }) => probePermissionReason(status)).find(Boolean);
+      eligible.push(...probed.filter(({ status }) => allowed(status, name, input))
+        .map(entry => ({ ...entry, busy, ...rank(entry.status) })));
+      if (eligible.some(entry => !entry.low)) break;
+    }
+    eligible.sort(compare);
+    let refused;
+    for (const { account, status } of eligible) {
+      try {
+        scheduleGuard(home, name, input, history.lookup(name, input, account.id), status);
+      } catch (error) {
+        refused ??= error;
+        continue;
+      }
+      history.bind(account);
+      return { accountId: account.id };
+    }
+    if (refused) throw refused;
+    if (unlinked.length) throw failure(503, tasksHint(unlinked, connected(name, input.operation)));
+    throw denied ?? failure(503, limited.length
+      ? 'TOOL_LIMIT: 可用账号的这个工具都已达 Gemini 当日上限，最早 ' + new Date(Math.min(...limited)).toISOString()
+        + ' 恢复。指定 accountId 可以强行再试。'
+      : diagnostic ?? 'No eligible Gemini account');
+  }
+
+  // Discovery can hide a tool before prepare() runs. Reuse its safe, current
+  // probe reason without initiating another browser operation.
+  function admissionDiagnostic(name, input) {
+    let target;
+    try { target = history.lookup(name, input)?.accountId ?? input.accountId; } catch { return; }
+    for (const account of read().accounts) {
+      if ((target !== undefined && target !== account.id) || disabled(account)
+          || !account.verified[name]?.includes(input.operation)) continue;
+      const entry = cache.get(account);
+      if (entry?.until > Date.now()) {
+        const diagnostic = probePermissionReason(entry.status);
+        if (diagnostic) return diagnostic;
+      }
+    }
+  }
+
+  // Research runs on Google's side for minutes. Hold neither the account queue nor a
+  // worker while waiting, and treat every failed look as temporary.
+  async function follow(account, started, { signal, onProgress, releaseAccount }) {
+    const { researchId, planId, planText, externalConversationId } = started;
+    const begun = Date.now();
+    let latest = started;
+    let failures = 0;
+    let quiet = 0;
+    const progress = () => onProgress?.({ researchId, externalConversationId, researchState: latest.researchState,
+      ...(planText && { planId, planText }), elapsedSeconds: Math.round((Date.now() - begun) / 1000),
+      checkedAt: new Date().toISOString() });
+    const pause = notice => ({ ...latest, notice: notice + ' 稍后用 researchId 执行 get 回读，不要重发。' });
+    progress();
+    releaseAccount?.();
+    while (Date.now() - begun < researchWaitMs) {
+      await delay(researchPollMs, null, { signal });
+      try {
+        latest = await enqueue(account, async () => {
+          checkOpen(signal);
+          const current = read().accounts.find(a => a.id === account.id && a.identity === account.identity);
+          if (!current?.enabled) throw failure(503, 'Bound Gemini account unavailable');
+          const previous = history.lookup(research, { operation: 'get', researchId }, account.id);
+          return saveResearch(current, previous, await readResearch(current, previous, signal));
+        });
+        failures = 0;
+      } catch (error) {
+        checkOpen(signal);
+        if (error?.code === 'LOGIN_REQUIRED') return pause(directProbeReason(error));
+        if (++failures >= 10) return pause('连续多次未能读取调研进度。');
+        continue;
+      }
+      progress();
+      if (['completed', 'failed', 'cancelled'].includes(latest.researchState)) return latest;
+      // A finished reply without a research document: allow it some time, then hand it back.
+      quiet = latest.researchState === 'researching' ? 0 : quiet + 1;
+      if (quiet >= 5) return pause('Gemini 已回复，但没有看到进行中的调研。');
+    }
+    return pause('调研仍在进行。');
+  }
+
+  // One free look at a direct object this service started: a music or video conversation,
+  // a podcast or an agent task. A finished file is saved with this task.
+  function readBack(account, name, key, id, { signal, writeArtifact }) {
+    return enqueue(account, async () => {
+      checkOpen(signal);
+      const current = read().accounts.find(a => a.id === account.id && a.identity === account.identity);
+      if (!current?.enabled) throw failure(503, 'Bound Gemini account unavailable');
+      const input = { operation: 'get', [key]: id };
+      const previous = history.lookup(name, input, account.id);
+      const files = outputs(writeArtifact);
+      const verified = { ...current.verified, [name]: ['get'] };
+      const result = await (await adapter(current)).execute({ ...structuredClone(current), verified }, name,
+        providerInput(input, previous), { signal, writeArtifact: files.write });
+      return history.finish({ account: current, previous, name, input, result, outputs: files,
+        refs: previous.refs ?? [], readOnly: true });
+    });
+  }
+
+  // What to wait for after a request that returned before Google finished, if anything.
+  function laterResult(name, operation, result, accountId) {
+    const find = () => read().accounts.find(a => a.id === accountId);
+    if (Object.hasOwn(renderKeys, name) && operation !== 'get' && result.mediaState === 'generating') {
+      const account = find();
+      return account && { account, key: renderKeys[name], pollMs: mediaPollMs, waitMs: mediaWaitMs };
+    }
+    const plan = longrunFollows[name];
+    if (plan?.operation !== operation || result[plan.field] !== plan.active) return;
+    const account = find();
+    // Web accounts report the same states and follow them in their own adapter.
+    if (account?.transport !== 'gemini-webapi') return;
+    const { key, field, active, waitMs, pending } = plan;
+    return { account, key, field, active, pending, failed: '连续多次未能读取进度。',
+      pollMs: longPollMs, waitMs: longWaitMs ?? waitMs };
+  }
+
+  // Some refusals only show up in the text of a result that delivered nothing.
+  function noteLimit(name, operation, result, accountId) {
+    if (!queries.has(operation) && states.some(field => result?.[field] === 'failed') && toolLimitReached(result.notice)) {
+      history.limit(accountId, name, Date.now() + toolLimitMs);
+    }
+    return result;
+  }
+
+  async function execute(name, raw, context) {
+    const result = noteLimit(name, raw.operation, await perform(name, raw, context), context.accountId);
+    // Google often gives up on an audio overview. That is a known outcome, so the task fails
+    // with the reason: nothing stays pending on the account and nothing is sent again.
+    if (name === 'gemini.podcast' && raw.operation === 'generate' && result.podcastState === 'failed') {
+      const said = result.notice ? '（Gemini 回复：' + result.notice.slice(0, 200) + '）' : '';
+      throw failure(503, 'Gemini 没能生成这份音频概览' + said
+        + '。没有音频文件，这次发起可能已计入用量；服务不会自动重发。', 'completed');
+    }
+    return result;
+  }
+
+  async function perform(name, raw, context) {
+    const result = await dispatch(name, raw, context);
+    const later = laterResult(name, raw.operation, result, context.accountId);
+    if (later) {
+      const { account, key, ...wait } = later;
+      const signal = context.signal ? AbortSignal.any([context.signal, shutdown.signal]) : shutdown.signal;
+      return followMedia(result, key, { ...context, signal, describe: directProbeReason, ...wait,
+        read: () => readBack(account, name, key, result[key], { ...context, signal }) });
+    }
+    if (name !== research || raw.operation !== 'run' || !['researching', 'unknown'].includes(result.researchState)) return result;
+    const account = read().accounts.find(a => a.id === context.accountId);
+    const signal = context.signal ? AbortSignal.any([context.signal, shutdown.signal]) : shutdown.signal;
+    return account ? follow(account, result, { ...context, signal }) : result;
+  }
+
+  async function dispatch(name, raw, { signal, accountId, writeArtifact, taskId, assertEnabled }) {
+    checkOpen(signal);
+    const input = validate(name, raw);
+    const account = read().accounts.find(a => a.id === accountId);
+    if (!account || (input.accountId !== undefined && input.accountId !== accountId)
+        || !account.verified[name]?.includes(input.operation) || disabled(account)) {
+      throw failure(503, 'Bound Gemini account unavailable');
+    }
+    const combined = signal ? AbortSignal.any([signal, shutdown.signal]) : shutdown.signal;
+    cache.delete(account);
+    working.set(account.id, (working.get(account.id) ?? 0) + 1);
+    const settled = () => {
+      const left = working.get(account.id) - 1;
+      if (left) working.set(account.id, left);
+      else working.delete(account.id);
+    };
+    return enqueue(account, async () => {
+      checkCurrent(account, combined);
+      let previous = history.lookup(name, input, account.id);
+      const source = podcastSource(name, input, account.id);
+      if (source && account.transport !== 'gemini-webapi') throw failure(503, 'Bound Gemini account unavailable');
+      const assets = await materials(home, account, input, previous?.refs, name);
+      const origin = history.source(account.id, input, assets.digests);
+      let status = await inspect(account, combined);
+      checkCurrent(account, combined);
+      if (!allowed(status, name, input)) throw failure(503, probePermissionReason(status) ?? 'Gemini eligibility changed');
+      scheduleGuard(home, name, input, previous, status);
+      checkSwitch(assertEnabled);
+      // Queued before an earlier creation found the account unconnected.
+      if (createsSchedule(name, input.operation) && history.limitedUntil(account.id, tasksMark)) {
+        throw failure(503, tasksHint([account.id], connected(name, input.operation)));
+      }
+      history.bind(account);
+      const readOnly = queries.has(input.operation);
+      const files = outputs(writeArtifact);
+      const refs = [...new Set([...previous?.refs ?? [], ...references(input)])];
+      const consentRequired = requiresConsent(name, input);
+      if (!readOnly) history.begin(account, taskId);
+      let confirmed = false;
+      if (consentRequired) {
+        try {
+          confirmed = consumeConsent(home, account.id, name, input) === true;
+        } catch { /* Missing, expired and consumed grants all fail closed. */ }
+        if (!confirmed) {
+          if (!readOnly) history.clear(account);
+          throw failure(403, 'Explicit local consent required or invalid');
+        }
+      }
+      // The provider may spend time preparing a request. Recheck synchronously
+      // immediately before sending, without treating our own pending row as a block.
+      let dispatched = false;
+      function beforePrepare() {
+        checkCurrent(account, combined);
+        if (!allowed(status, name, input)) throw failure(503, 'Gemini eligibility expired');
+        assets.verify();
+        scheduleGuard(home, name, input, previous, status);
+        checkSwitch(assertEnabled);
+      }
+      function beforeSend() {
+        if (dispatched) throw failure(409, 'Duplicate Gemini submission', 'unknown');
+        beforePrepare();
+        dispatched = true;
+      }
+      // One research run is two messages. The second gets its own fresh evidence.
+      let followed = false;
+      function beforeConfirm(report) {
+        if (!dispatched || followed) throw failure(409, 'Duplicate Gemini submission', 'unknown');
+        status = assess(account, report, implemented);
+        beforePrepare();
+        followed = true;
+      }
+      const finish = (result, keepPending) => history.finish({ account, previous, name, input, expectedModel: status.model,
+        result, outputs: files, refs, origin, readOnly, taskId, keepPending });
+      function checkpoint(result) {
+        const { researchId } = finish(result, true);
+        previous = history.lookup(name, { operation: 'get', researchId }, account.id);
+      }
+      async function readAsset(ref) {
+        checkCurrent(account, combined);
+        checkSwitch(assertEnabled);
+        const value = await assets.read(ref);
+        checkCurrent(account, combined);
+        checkSwitch(assertEnabled);
+        return value;
+      }
+      let response;
+      try {
+        const request = providerInput(input, previous, origin);
+        if (source) request.externalConversationId = source.externalConversationId;
+        response = await (await adapter(account)).execute(structuredClone(account), name, request,
+          { signal: combined, writeArtifact: files.write, readAsset, taskId, beforePrepare, beforeSend, beforeConfirm, checkpoint, confirmed });
+      } catch (error) {
+        const diagnostic = account.transport === 'gemini-webapi' ? directProbeReason(error) : permissionDiagnostic(error);
+        if (readOnly) throw failure(503, diagnostic ?? 'Gemini query failed');
+        // Google's own refusal after the send: later work for this tool goes elsewhere.
+        if (dispatched && ['QUOTA_EXHAUSTED', 'TOOL_LIMIT'].includes(error?.code)) {
+          history.limit(account.id, name, Date.now() + toolLimitMs);
+        }
+        if (error?.remoteState === 'notStarted') {
+          history.clear(account);
+          throw failure(503, diagnostic ? 'Gemini submission did not start. ' + diagnostic : 'Gemini submission did not start');
+        }
+        // The turn finished but produced nothing to deliver: a known outcome, so no reconciliation.
+        if (error?.remoteState === 'completed') {
+          history.clear(account);
+          if (error.code === 'TASKS_NOT_CONNECTED') {
+            history.limit(account.id, tasksMark, Date.now() + tasksMarkMs);
+            throw failure(503, tasksHint([account.id], connected(name, input.operation)), 'completed');
+          }
+          throw failure(503, ['UNUSABLE_REPLY', 'TOOL_LIMIT'].includes(error.code) ? diagnostic
+            : 'Gemini replied without a deliverable. Do not assume quota was not used.', 'completed');
+        }
+        throw failure(503, diagnostic ? 'Gemini submission needs reconciliation. ' + diagnostic
+          : 'Gemini submission needs reconciliation', 'unknown');
+      }
+      try {
+        if ((consentRequired || (account.transport === 'gemini-webapi' && !readOnly)) && !dispatched) throw failure(503, 'Missing dispatch check', 'unknown');
+        assets.verify();
+        return finish(response, false);
+      } catch {
+        if (readOnly) throw failure(503, 'Unconfirmed Gemini query result');
+        throw failure(503, 'Unconfirmed Gemini result requires reconciliation', 'unknown');
+      }
+    }).finally(settled);
+  }
+
+  function moduleFor({ name, group, description, schemaFor }, operations) {
+    return {
+      name, pool: 'gemini', group, description, inputSchema: schemaFor(operations),
+      execute: (input, context) => execute(name, input, context),
+    };
+  }
+
+  const tools = definitions.map(def => moduleFor(def, def.operations));
+
+  async function availableTools() {
+    const { tools: states, probePending } = await listing();
+    const available = states.flatMap((tool, i) => tool.available ? [moduleFor(definitions[i], tool.operations)] : []);
+    if (probePending) Object.defineProperty(available, 'probePending', { value: true });
+    return available;
+  }
+
+  function close() {
+    if (!closing) {
+      shutdown.abort();
+      closing = Promise.all(tails.values()).then(async () => {
+        history.close();
+        await Promise.allSettled([provider, direct].map(async pending => (await pending)?.close?.()));
+      });
+    }
+    return closing;
+  }
+
+  return { tools, describe, availableTools, prepare, admissionDiagnostic, invalidate, close };
+}

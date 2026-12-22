@@ -2,16 +2,26 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { once } from 'node:events';
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { runCli } from './cli.js';
+import { listenLoopback } from './listen.js';
 
-function writeConnection(home, connection) {
+async function writeConnection(home, connection) {
   const file = path.join(home, 'connection.json');
   const temporary = path.join(home, `connection-${randomBytes(8).toString('hex')}.tmp`);
   try {
     writeFileSync(temporary, JSON.stringify(connection) + '\n', { mode: 0o600, flag: 'wx' });
-    renameSync(temporary, file);
+    // Windows refuses to replace a file that a client is reading at that moment.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        renameSync(temporary, file);
+        break;
+      } catch (error) {
+        if (attempt >= 50 || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+        await delay(20);
+      }
+    }
   } finally {
     rmSync(temporary, { force: true });
   }
@@ -25,6 +35,8 @@ async function serve() {
     { createTasks },
     { createMcpHandler },
     { createHandler },
+    { createGemini },
+    { createProvider },
   ] = await Promise.all([
     import('node:sqlite'),
     import('./store.js'),
@@ -32,6 +44,8 @@ async function serve() {
     import('./tasks.js'),
     import('./mcp.js'),
     import('./http.js'),
+    import('./gemini/index.js'),
+    import('./gemini/provider.js'),
   ]);
   const home = path.resolve(process.env.GAM_HOME || path.join(
     process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
@@ -42,6 +56,7 @@ async function serve() {
   const lock = new DatabaseSync(path.join(home, 'instance-lock.sqlite'));
   let store;
   let tasks;
+  let gemini;
   let server;
   try {
     // SQLite releases this transaction even when the process terminates unexpectedly.
@@ -53,20 +68,20 @@ async function serve() {
       }
       throw error;
     }
-    store = createStore(path.join(home, 'tasks.sqlite'), [echoTool]);
+    gemini = createGemini(home, createProvider(home));
+    store = createStore(path.join(home, 'tasks.sqlite'), [echoTool, ...gemini.tools]);
     store.interrupt();
-    tasks = createTasks(store, home);
+    tasks = createTasks(store, home, gemini);
     const mcp = createMcpHandler({
-      listTools: store.listTools,
+      listTools: tasks.listTools,
       submit: tasks.submit,
       getTask: tasks.getTask,
     });
     const token = randomBytes(32).toString('hex');
     server = http.createServer(createHandler({ store, tasks, mcp, token }));
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
+    await listenLoopback(server);
     const url = `http://127.0.0.1:${server.address().port}`;
-    writeConnection(home, { url, token });
+    await writeConnection(home, { url, token });
     console.error('Google AI Maximize 已就绪。');
     console.error(`MCP 地址 ${url}/mcp`);
     console.error(`连接文件 ${path.join(home, 'connection.json')}`);
@@ -92,7 +107,12 @@ async function serve() {
     try {
       const closed = server?.listening ? new Promise((resolve) => server.close(resolve)) : undefined;
       try {
-        await tasks?.close();
+        try {
+          tasks?.close();
+        } finally {
+          // Abort probes awaited by in-flight requests before waiting for their sockets.
+          await gemini?.close();
+        }
       } finally {
         await closed;
       }
