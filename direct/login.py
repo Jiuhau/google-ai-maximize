@@ -69,6 +69,9 @@ def login():
         if not args.check:
             vault.save(state)
     print("专用 SDK 会话已通过只读认证。" if args.check else "专用登录成功，本地绑定已加密保存。")
+    if not args.check:
+        print("如需让 AI 建提醒，账号登记后运行 "
+              f"node src/accounts-cli.js tasks-connect {args.account} 关联 Google Tasks（可选）。")
 
 
 if __name__ == "__main__":

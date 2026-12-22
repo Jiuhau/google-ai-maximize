@@ -44,12 +44,21 @@
 
 ## 首次使用前的准备
 
-`gemini.schedule` 新建计划任务要求该账号的 Gemini 已连接 Google Tasks：本人登录 [gemini.google.com](https://gemini.google.com)，点左侧「自定义」→「关联应用」→「Google Workspace」，在应用列表里选「Google Tasks」，点「关联」（直达页：<https://gemini.google.com/customize/connectors/connector_google_tasks>）。名称按 2026-12-22 的中文界面记录。
+`gemini.schedule` 新建计划任务要求该账号的 Gemini 已连接 Google Tasks。这一步可选，由账号本人决定。在项目目录运行：
+
+```powershell
+node src/accounts-cli.js tasks-connect <账号>
+```
+
+命令用该账号的专用浏览器打开两页：一页说明要点哪里、授权范围是什么，一页是 Gemini 的 Google Tasks 连接页。你做完（或决定不关联）后关掉整个浏览器窗口，命令无界面再读一次这个页面核验，不向 Gemini 发消息。确认已关联时自动清除「未连接 Tasks」记录。服务运行中也能用；服务正在用这个账号时会提示稍后再试。目录与服务一致：未设置 `GAM_HOME` 时用专用登录的默认目录 `%LOCALAPPDATA%\Google AI Maximize Direct`；代理同专用登录，未设置 `GAM_PROXY` 时用 `http://127.0.0.1:7897`。
+
+手动做法：登录 [gemini.google.com](https://gemini.google.com)，点左侧「自定义」→「关联应用」→「Google Workspace」，在应用列表里选「Google Tasks」，点「关联」（直达页：<https://gemini.google.com/customize/connectors/connector_google_tasks>）。名称按 2026-12-22 的中文界面记录。
 
 **关联前请看清授权范围。** 点「关联」弹出的是「要将 Google Workspace 关联到 Gemini 吗？」：授权的是整套 Google Workspace（邮件、云端硬盘、日历、文档、Keep、Tasks 等），框里不能只勾 Tasks；正文写明会共享邮件、文件、活动、位置等信息，会经人工审核，可能用于改进和训练模型。是否关联由你自己决定。不关联也能用其他工具，只是这个账号建不了提醒。
 
 没连接时调用报 `TASKS_NOT_CONNECTED`（提示里写明账号和做法）：没有建出任务，已用掉的额度不退，当次请求不重发。服务记下该账号，之后指定它新建会直接返回同样的提示，并列出可用的其他账号，不向 Gemini 发请求。`gemini.schedule` 新建必须带 `accountId`，授权也按账号签发，所以服务不会替调用方换号。查询和改动已有任务不受影响。记录在下列任一情况清除：
 
+- `tasks-connect <账号>` 核验到已关联。
 - 运行 `node src/accounts-cli.js tasks-reset <账号>`（服务运行中即可）。
 - 记下 24 小时后自动失效，下一次新建照常发送。
 

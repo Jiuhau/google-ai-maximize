@@ -208,8 +208,14 @@ def session_cookies(cookies):
     return values["__Secure-1PSID"], values.get("__Secure-1PSIDTS", ""), expires, values
 
 
-async def collect(vault):
+async def collect(vault, url=None, read=None):
+    """Visit `url` headlessly in the account's own profile.
+
+    Returns the session cookies, or what `read(cdp, session)` makes of the page.
+    """
     from curl_cffi.requests import AsyncSession
+
+    url = url or GEMINI
 
     exe, profile = browser_profile(vault)
     require_closed(exe, profile)
@@ -219,7 +225,7 @@ async def collect(vault):
     try:
         process = launch(exe, profile, "--headless", "--remote-debugging-address=127.0.0.1",
                          "--remote-debugging-port=0", "--disable-background-networking", "about:blank")
-        async with asyncio.timeout(32):
+        async with asyncio.timeout(32 if read is None else 60):
             address = await endpoint(profile)
             owned = owned_processes(exe, profile)
             pids = {item.ProcessId for item in owned}
@@ -232,7 +238,7 @@ async def collect(vault):
                 async with local.ws_connect(address, timeout=5) as ws:
                     cdp = CDP(ws)
                     try:
-                        target = await cdp.call("Target.createTarget", {"url": GEMINI})
+                        target = await cdp.call("Target.createTarget", {"url": url})
                         attached = await cdp.call("Target.attachToTarget", {
                             "targetId": target["targetId"], "flatten": True})
                         session = attached["sessionId"]
@@ -241,12 +247,14 @@ async def collect(vault):
                                 page = await cdp.call("Runtime.evaluate", {
                                     "expression": "JSON.stringify([location.href,document.readyState])",
                                     "returnByValue": True}, session)
-                                url, ready = json.loads(page["result"]["value"])
-                                if urlsplit(url).hostname in (urlsplit(GEMINI).hostname, "accounts.google.com") and ready == "complete":
+                                href, ready = json.loads(page["result"]["value"])
+                                if urlsplit(href).hostname in (urlsplit(url).hostname, "accounts.google.com") and ready == "complete":
                                     break
                             except (KeyError, ValueError, Failure):
                                 pass
                             await asyncio.sleep(.4)
+                        if read is not None:
+                            return await read(cdp, session)
                         cookies = await cdp.call("Network.getCookies", {"urls": [GEMINI]}, session)
                         return session_cookies(cookies["cookies"])
                     finally:

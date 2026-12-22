@@ -1,7 +1,9 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { assess, acceptanceSchema, acceptanceBinding, effectiveVerified, directAlias, directOperations, directProbeReason } from './access/accounts.js';
 import { definitions } from './contracts.js';
@@ -253,18 +255,51 @@ function status(account, sample, blocked) {
   };
 }
 
+// The guided connection runs in the project's Python environment. Its messages go straight
+// to the terminal; the last output line is the verified state.
+function runConnect(home, id) {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const python = path.join(root, 'direct', '.venv', 'Scripts', 'python.exe');
+  if (!fs.existsSync(python)) fail('Python environment missing. Run: uv sync --frozen --project direct --python 3.13');
+  // The same proxy default as direct-check.cmd --login.
+  const env = { ...process.env, GAM_HOME: home, GAM_PROXY: process.env.GAM_PROXY || 'http://127.0.0.1:7897',
+    PYTHONUTF8: '1' };
+  return new Promise((resolve, reject) => {
+    const child = spawn(python, ['-I', path.join(root, 'direct', 'connect.py'), '--account', id],
+      { cwd: root, env, stdio: ['ignore', 'pipe', 'inherit'] });
+    let output = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', chunk => { output = (output + chunk).slice(-4096); });
+    child.on('error', reject);
+    child.on('close', code => {
+      let state;
+      try { state = JSON.parse(output.trim().split('\n').at(-1)).state; } catch { /* Reported below. */ }
+      if (code === 0 && ['connected', 'not-connected', 'signed-out', 'unknown'].includes(state)) resolve(state);
+      else reject(new OnboardError('Google Tasks connection did not finish.'));
+    });
+  });
+}
+
 // The service holds this same SQLite lock for its lifetime. Management commands
 // refuse concurrent writers and avoid overlapping a service-owned browser session.
-export async function manageAccounts(home, command, { open = openSession, inspect = inspectAccount, probeModes = probeNativeModes, directProvider, confirm, verificationProgress } = {}) {
+export async function manageAccounts(home, command, { open = openSession, inspect = inspectAccount, probeModes = probeNativeModes, directProvider, confirm, verificationProgress, connectTasks = runConnect } = {}) {
   const filename = path.join(home, 'accounts.json');
   if (command.action === 'list') return load(snapshot(filename)).accounts.map(localStatus);
-  // Only drops one local hint, so it works while the service runs.
-  if (command.action === 'tasks-reset') {
-    const { id } = command;
-    if (!load(snapshot(filename)).accounts.some(a => a.id === id)) fail('Account alias not found.');
+  // Neither writes the account list, so both work while the service runs.
+  if (['tasks-connect', 'tasks-reset'].includes(command.action)) {
+    const { action, id } = command;
+    const account = load(snapshot(filename)).accounts.find(a => a.id === id);
+    if (!account) fail('Account alias not found.');
+    let state = 'reset';
+    if (action === 'tasks-connect') {
+      if (account.transport !== 'gemini-webapi') fail('Only accounts with a dedicated SDK login can be connected here.');
+      state = await connectTasks(home, id);
+      // Keep avoiding the account unless the page showed it is connected.
+      if (state !== 'connected') return { id, googleTasks: state };
+    }
     const history = conversations(home);
     try { history.unlimit(id, tasksMark); } finally { history.close(); }
-    return { id, googleTasks: 'reset' };
+    return { id, googleTasks: state };
   }
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   const lockFile = path.join(home, 'instance-lock.sqlite');

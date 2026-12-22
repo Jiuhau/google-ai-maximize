@@ -16,22 +16,20 @@ export function tasksNotConnected(text) {
 export const tasksMark = 'google-tasks';
 export const tasksMarkMs = 24 * 60 * 60_000;
 
-// Page and labels as seen on the web on 2026-12-22. Connecting there grants all of Google
-// Workspace, so the hint says so and leaves the choice to the account owner.
-const tasksPage = 'https://gemini.google.com/customize/connectors/connector_google_tasks';
-
+// Connecting grants all of Google Workspace, so the hint says so and leaves the choice to
+// the account owner. The command opens the right page and explains it (direct/connect.py).
 export function tasksHint(ids, others = []) {
   const names = ids.join(', ');
+  const command = `node src/accounts-cli.js tasks-connect ${ids[0]}`;
   return `TASKS_NOT_CONNECTED: 账号 ${names} 的 Gemini 没有连接 Google Tasks，这次没有建出任务，已用掉的额度不退。`
-    + `请账号本人登录 Gemini 网页，在 自定义 → 关联应用 → Google Workspace → Google Tasks 点“关联”（${tasksPage} ）。`
-    + '这会授权整套 Google Workspace（邮件、云端硬盘、日历等，经人工审核、可能用于改进模型），是否关联由本人决定。'
-    + '关联后运行 node src/accounts-cli.js tasks-reset <账号> 再建（换新的 requestId）；不重置则 24 小时后自动再试。'
+    + `如要关联（可选），请账号本人在服务所在电脑的项目目录运行 ${command}，会打开专用浏览器和说明页。`
+    + '关联授权的是整套 Google Workspace（邮件、云端硬盘、日历等，经人工审核、可能用于改进模型），是否关联由本人决定。'
+    + '核验成功后换一个新的 requestId 再建。'
     + (others.length ? `现在可改用账号：${others.join(', ')}（需按该账号重新授权）。` : '') + '\n'
     + `Google Tasks is not connected to Gemini for account ${names}. No task was created, and any quota used is not refunded. `
-    + `The account owner can open ${tasksPage} and choose Connect (关联). `
-    + 'That consent covers all of Google Workspace (Gmail, Drive, Calendar and more), with human review and possible '
-    + 'use to improve models, so it is the owner\'s decision. '
-    + 'Then run: node src/accounts-cli.js tasks-reset <alias>, and create again with a new requestId; '
-    + 'without a reset the account is tried again after 24 hours.'
+    + `To connect it (optional), the account owner runs ${command} in the project folder on the service machine; `
+    + 'it opens the dedicated browser with an explanation. The consent covers all of Google Workspace (Gmail, Drive, '
+    + 'Calendar and more), with human review and possible use to improve models, so it is the owner\'s decision. '
+    + 'After it verifies the connection, create again with a new requestId.'
     + (others.length ? ` Accounts you can use now: ${others.join(', ')} (approve the request for that account).` : '');
 }
