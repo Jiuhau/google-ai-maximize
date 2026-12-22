@@ -200,9 +200,9 @@ test('podcast from a research report waits and delivers the audio file', async t
 test('podcast options that cannot be honoured never reach the worker', async t => {
   const f = fixture(t);
   const researchId = f.research();
-  const task = await f.run('gemini.podcast', { operation: 'generate', researchId, requestId: 'one', style: '轻松' });
-  assert.equal(task.status, 'failed');
-  assert.equal(task.remoteState, 'notStarted');
+  // Refused at admission, or by the adapter while a probe is pending.
+  await f.run('gemini.podcast', { operation: 'generate', researchId, requestId: 'one', style: '轻松' })
+    .then(task => assert.deepEqual([task.status, task.remoteState], ['failed', 'notStarted']), () => {});
   assert.deepEqual(f.sends(), []);
 });
 

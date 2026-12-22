@@ -1,5 +1,6 @@
 import { describe, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { z } from 'zod';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -51,6 +52,7 @@ const script = `
     if (op === 'read' && remote.mode === 'pending' && reads < remote.after) return emit({ ...base, state: 'pending' });
     if (remote.mode === 'refuse') return emit({ ...base, state: 'failed', notice: '无法生成' });
     if (remote.mode === 'limit') return emit({ ...base, state: 'failed', notice: '已达到工具调用次数上限。' });
+    if (remote.mode === 'incomplete' && !(op === 'read' && reads >= remote.after)) return emit({ ...base, state: 'incomplete', turnId: 'rc_1' });
     const save = (name, bytes) => {
       fs.writeFileSync(path.join(request.stagingDir, name), bytes);
       return { name, sizeBytes: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
@@ -104,7 +106,7 @@ function fixture(t, remote = {}) {
   }
   const sends = () => log().filter(row => row.input.operation !== 'read');
   const staged = () => existsSync(join(home, 'direct', 'staging')) ? readdirSync(join(home, 'direct', 'staging')) : [];
-  return { home, account, run, log, sends, staged, update };
+  return { home, account, run, log, sends, staged, update, listTools: () => access.availableTools() };
 }
 
 describe('direct media features', { concurrency: 3 }, () => {
@@ -137,10 +139,35 @@ test('unsupported options never reach the worker', async t => {
   const f = fixture(t);
   const extras = [{ count: 2 }, { size: '1024x1024' }, { aspectRatio: '16:9' }];
   for (const [index, extra] of extras.entries()) {
-    const task = await f.run('gemini.image', { operation: 'generate', prompt: 'x', requestId: 'r' + index, ...extra });
-    assert.deepEqual([task.status, task.remoteState], ['failed', 'notStarted']);
+    // Not in the published schema, so admission refuses it; with a probe pending the adapter does.
+    await f.run('gemini.image', { operation: 'generate', prompt: 'x', requestId: 'r' + index, ...extra })
+      .then(task => assert.deepEqual([task.status, task.remoteState], ['failed', 'notStarted']), () => {});
   }
   assert.equal(f.sends().length, 0);
+});
+
+test('the listed schema offers only what the subscription account takes', async t => {
+  const f = fixture(t);
+  await f.run('gemini.image', { operation: 'generate', prompt: 'x', requestId: 'list' });
+  const image = (await f.listTools()).find(tool => tool.name === 'gemini.image');
+  const { properties } = z.toJSONSchema(image.inputSchema, { io: 'input' });
+  assert.equal(properties.aspectRatio, undefined);
+  assert.equal(properties.maskRef, undefined);
+  assert.equal(properties.model.const, 'Auto');
+});
+
+test('canvas and slides take the advertised language as part of the request', async t => {
+  const f = fixture(t);
+  for (const [name, extra] of [['gemini.canvas', { kind: 'app' }], ['gemini.slides', {}]]) {
+    const task = await f.run(name, { operation: 'create', prompt: '计数器', language: 'ja-JP',
+      requestId: name.split('.')[1], ...extra });
+    assert.equal(task.status, 'succeeded', task.error);
+  }
+  assert.equal(f.sends().length, 2);
+  for (const { input } of f.sends()) {
+    assert.equal(input.prompt, '计数器\n使用语言：ja-JP。');
+    assert.equal(input.language, undefined);
+  }
 });
 
 test('canvas create keeps the requested kind and can be read back without quota', async t => {
@@ -197,6 +224,24 @@ test('a reply without a file fails that task without blocking the next one', asy
   f.update({ mode: 'ok' });
   const next = await f.run('gemini.image', { operation: 'generate', prompt: '橘猫', requestId: 'two' });
   assert.equal(next.status, 'succeeded', next.error);
+});
+
+test('an incomplete canvas fails with its own code after one free second look', async t => {
+  const f = fixture(t, { mode: 'incomplete' });
+  const create = requestId => f.run('gemini.canvas', { operation: 'create', kind: 'app', prompt: '番茄钟', requestId });
+  const task = await create('one');
+  assert.deepEqual([task.status, task.remoteState], ['failed', 'completed']);
+  assert.match(task.error, /INCOMPLETE_DELIVERABLE.*额度已经用掉/);
+  assert.equal(f.sends().length, 1);
+  assert.equal(f.log().length, 2);
+  f.update({ after: 2 }); // the stored conversation turns out to be whole
+  const next = await create('two');
+  assert.equal(next.status, 'succeeded', next.error);
+  assert.equal(f.sends().length, 2);
+  f.update({ after: 100 });
+  const read = await f.run('gemini.canvas', { operation: 'get', canvasId: next.result.canvasId });
+  assert.equal(read.status, 'failed');
+  assert.match(read.error, /INCOMPLETE_DELIVERABLE/);
 });
 
 test('a daily tool limit reply stops new work for that tool only', async t => {

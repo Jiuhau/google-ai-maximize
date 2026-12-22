@@ -21,6 +21,7 @@ MAX_INPUTS = 4
 FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,100}")
 MODEL_HEADER = "x-goog-ext-525001261-jspb"
 WEB_PAYLOAD_LENGTH = 99
+INCOMPLETE = {"state": "incomplete"}  # what `collect` returns for a deliverable that was cut off
 
 
 class StillRendering(ValueError):
@@ -338,7 +339,7 @@ async def read(feature, ctx, record):
     turn = Turn(cid, rid, rcid, [candidate])
     result = await deliver(feature, ctx, turn, record)
     if record["stage"] == "pending":
-        if result["state"] == "failed" and get_nested_value(candidate, [8, 0]) != 2:
+        if result["state"] in ("failed", "incomplete") and get_nested_value(candidate, [8, 0]) != 2:
             return dict(state="pending", externalConversationId=cid)
         ctx.state["chats"].setdefault(cid, [cid, rid, rcid, *([None] * 6), ""])
         settle(ctx.state, record)
@@ -352,7 +353,7 @@ async def deliver(feature, ctx, turn, record):
     if payload is None:
         notice = turn.text(ctx.client) if turn.frames else ""
         return dict(base, state="failed", **({"notice": notice[:2000]} if notice else {}))
-    return dict(base, state="done", **payload)
+    return {**base, "state": "done", **payload}
 
 
 async def run(feature, ctx, record):

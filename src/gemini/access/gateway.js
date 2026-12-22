@@ -580,7 +580,7 @@ export function createAccess(home, provider, definitions, {
             history.limit(account.id, tasksMark, Date.now() + tasksMarkMs);
             throw failure(503, tasksHint([account.id], connected(name, input.operation)), 'completed');
           }
-          throw failure(503, ['UNUSABLE_REPLY', 'TOOL_LIMIT'].includes(error.code) ? diagnostic
+          throw failure(503, ['UNUSABLE_REPLY', 'TOOL_LIMIT', 'INCOMPLETE_DELIVERABLE'].includes(error.code) ? diagnostic
             : 'Gemini replied without a deliverable. Do not assume quota was not used.', 'completed');
         }
         throw failure(503, diagnostic ? 'Gemini submission needs reconciliation. ' + diagnostic
@@ -597,18 +597,31 @@ export function createAccess(home, provider, definitions, {
     }).finally(settled);
   }
 
-  function moduleFor({ name, group, description, schemaFor }, operations) {
+  function moduleFor({ name, group, description, schemaFor }, operations, published) {
     return {
-      name, pool: 'gemini', group, description, inputSchema: schemaFor(operations),
+      name, pool: 'gemini', group, description, inputSchema: schemaFor(operations, published),
       execute: (input, context) => execute(name, input, context),
     };
   }
 
   const tools = definitions.map(def => moduleFor(def, def.operations));
 
+  // Which of the listed operations subscription accounts serve alone, or alongside others.
+  function served(accounts, id, operations) {
+    const direct = [];
+    const mixed = [];
+    for (const op of operations) {
+      const able = accounts.filter(a => a.supportedOperations[id]?.includes(op));
+      const count = able.filter(a => a.transport === 'gemini-webapi').length;
+      if (count) (count === able.length ? direct : mixed).push(op);
+    }
+    return { direct, mixed };
+  }
+
   async function availableTools() {
-    const { tools: states, probePending } = await listing(listWaitMs);
-    const available = states.flatMap((tool, i) => tool.available ? [moduleFor(definitions[i], tool.operations)] : []);
+    const { accounts, tools: states, probePending } = await listing(listWaitMs);
+    const available = states.flatMap((tool, i) => tool.available
+      ? [moduleFor(definitions[i], tool.operations, served(accounts, tool.id, tool.operations))] : []);
     if (probePending) Object.defineProperty(available, 'probePending', { value: true });
     return available;
   }

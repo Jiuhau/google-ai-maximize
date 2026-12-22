@@ -141,9 +141,12 @@ def pages(content):
 
 
 async def collect(ctx, turn, meta):
-    item = canvas.entry(turn.frames)
-    if not item:
+    found = canvas.pick(turn.frames)
+    if not found:
         return None
+    item, whole = found
+    if not whole:
+        return dict(media.INCOMPLETE)
     content = canvas.describe(item)["content"]
     found = pages(content)
     if not found:

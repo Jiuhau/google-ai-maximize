@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { describeIssues, missingTarget, operationsOf, refusal } from './refusals.js';
 
 function requestError(message, statusCode) {
   return Object.assign(new Error(message), { statusCode });
@@ -195,11 +196,25 @@ export function createTasks(store, home, gemini) {
       const listed = await listTools();
       const live = listed.find(candidate => candidate.name === name);
       // A partial discovery result cannot decide admission. prepare awaits fresh evidence.
-      if (!listed.probePending && !live?.inputSchema.safeParse(input).success) {
-        throw requestError(gemini.admissionDiagnostic?.(name, input) ?? 'Tool unavailable', 404);
+      const checked = listed.probePending ? undefined : live?.inputSchema.safeParse(input);
+      if (!listed.probePending && !checked?.success) {
+        const reason = gemini.admissionDiagnostic?.(name, input);
+        // Not listed at all, or a probe says why: that is real unavailability.
+        if (reason || !live) throw requestError(reason ?? 'Tool unavailable', 404);
+        const open = operationsOf(live.inputSchema);
+        if (input.operation !== undefined && open.length && !open.includes(input.operation)) {
+          throw refusal(404, name + ' 的 ' + input.operation + ' 操作当前没有开放（没有符合条件的账号提供它）。当前可用操作：'
+            + open.join('/'));
+        }
+        throw refusal(400, 'Invalid tool input: ' + describeIssues(checked.error.issues, input));
       }
       checkEnabled(tool);
-      const binding = await gemini.prepare(name, structuredClone(input));
+      let binding;
+      try {
+        binding = await gemini.prepare(name, structuredClone(input));
+      } catch (error) {
+        throw error?.statusCode === 404 ? missingTarget(name, input) : error;
+      }
       accountId = binding?.accountId;
       if (typeof accountId !== 'string' || !accountId.trim()
           || (input.accountId !== undefined && input.accountId !== accountId)) {
@@ -226,13 +241,29 @@ export function createTasks(store, home, gemini) {
     return structuredClone(task);
   }
 
+  async function invalidInput(tool, input, issues) {
+    let message = 'Invalid tool input: ' + describeIssues(issues, input);
+    const defined = operationsOf(tool.inputSchema);
+    // A missing or unknown operation: also say which ones can be used right now.
+    if (defined.length && !defined.includes(input?.operation)) {
+      let open = [];
+      try {
+        open = operationsOf((await listTools()).find(item => item.name === tool.name)?.inputSchema);
+      } catch {
+        // The refusal stands without the list.
+      }
+      if (open.length) message += '。当前可用操作：' + open.join('/');
+    }
+    return refusal(400, message);
+  }
+
   async function submit(name, input, { replayOnly = false } = {}) {
     if (closed) throw requestError('Task scheduler is closed', 503);
     const tool = store.getTool(name);
     if (!tool) throw requestError('Tool unavailable', 404);
     // The full schema is stable even when a previously accepted operation is hidden.
     const result = tool.inputSchema.safeParse(input);
-    if (!result.success) throw requestError('Invalid tool input', 400);
+    if (!result.success) throw await invalidInput(tool, input, result.error.issues);
     const parsed = JSON.parse(JSON.stringify(result.data));
     const { requestId } = parsed;
     if (requestId === undefined) {

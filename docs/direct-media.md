@@ -10,7 +10,9 @@
 | `gemini.canvas` | `create`、`get` | 画布源码或文档（`.html`、`.md`、`.js` 等），结果 `content` 同时给出正文 |
 | `gemini.slides` | `create`、`get` | 画布里的演示文稿源码（`.html`、`.md` 或 `.json`）和页标题列表 |
 
-不支持、发送前直接拒绝的参数：图片的 `size`、`aspectRatio`、`maskRef`、大于 1 的 `count`；画布和幻灯片的 `inputRefs`、`sourceRefs`、`language`。
+不支持、发送前直接拒绝的参数：图片的 `size`、`aspectRatio`、`maskRef`、大于 1 的 `count`；画布和幻灯片的 `inputRefs`、`sourceRefs`。画布和幻灯片的 `language` 写进消息里要求。
+
+公布给 AI 的参数表跟着账号走：某个操作只有直连账号能做时，直连不收的参数不列出（`model` 只剩 `Auto`，数量类参数带上限）；同时有别的账号能做时照常列出，并在说明里写明直连不支持哪些。`sourceRefs` 网关对所有账号都拒绝，一律不列。定义在 `src/gemini/contracts.js` 的 `directParams`，新增参数要在那里表态，`test/direct-params.test.js` 会核对公布的参数都能走到工作进程。
 
 未注册的操作：`canvas.update`、`canvas.versions`、`slides.update`、`slides.versions`、`slides.export`。Google 没有公开的 PPTX 或 PDF 导出请求，幻灯片交付画布源码。`slideCount` 写进提示词，实际页数不同时按实际页数交付。
 
@@ -33,6 +35,8 @@ node src/accounts-cli.js accept personal gemini.image generate --record <记录�
 5. Node 核对后交给任务产物目录，删除临时目录。
 
 回复中途断开时，worker 返回 `pending` 和会话编号，Node 间隔一段时间用只读回读确认，最多 6 次，不重发。仍不明确时任务失败、`remoteState=unknown`，账号保持未决。回复完整但没有文件（例如拒绝生成）时，免费再读一次，仍没有则任务失败、`remoteState=completed`，账号不阻塞。
+
+画布和幻灯片交付前检查是否完整：回复或画布带未完成标记、HTML 没有 `</html>`、片段断在标签或脚本里、JSON 解析不了、代码围栏没闭合，都算不完整。这时同样免费再读一次，仍不完整就以 `INCOMPLETE_DELIVERABLE` 失败（`remoteState=completed`），额度已经用掉，不自动重发。Python 等其他代码和文档只能靠标记和围栏判断。
 
 ## 接入新工具
 
@@ -73,6 +77,8 @@ Node 侧 `result({input, reply, files, write, invalid})`：`files` 是已核对�
 画布工具模式和画布内容位置取自 [ntthanh2603/gemini-web-to-api](https://github.com/ntthanh2603/gemini-web-to-api) `@766a3e5` 的 `gemini_canvas.go`。`Auto` 模型下画布和幻灯片固定带一个 Flash 模型头，工具模式需要它。Google 改版后这部分可能失效，表现为任务失败且没有文件。
 
 演示文稿在公开项目里没有记录，以下是 2026-12-22 实测所得：画布条目类型为 15，第 4 位正文为空，第 19 位是两份 HTML（第一份不带脚本，第二份带查看器脚本），每页是 `class="slide-container"` 的块。取第一份交付。
+
+同一条回复里可能有几份画布：Gemini 写到一半放弃，再另起一份重写（2026-12-22 实测，`candidate[30]` 按先后排列，废稿第 34 位为 False，完成的为 True）。取最新的完整一份；最新的被截断时，只退回同一语言的较早完整版。`kind=app` 优先取网页。
 
 ## 真实验证
 

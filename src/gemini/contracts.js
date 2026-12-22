@@ -130,16 +130,96 @@ const operationNotes = {
   'schedule.update': 'changes 至少一项且须适用已有计划类型；timing 模式字段互斥',
 };
 
-function describeOperations(id, names, specs) {
-  const lines = names.map(name => {
-    const entries = Object.entries(specs[name].shape).filter(([key]) => key !== 'requestId');
+// What subscription (direct) accounts cannot take, per operation. This only narrows the
+// published schema; admission and the providers keep their own checks.
+const auto = z.literal('Auto').optional();
+const oneFile = z.array(text).length(1);
+const upTo = max => positive.max(max).optional();
+const once = z.strictObject({ timeZone: timing.shape.timeZone, mode: z.literal('once'), runAt: instant });
+// The gateway refuses connected sources on every account.
+const publicChanges = fields => z.strictObject(fields)
+  .refine(value => Object.values(value).some(item => item !== undefined), '至少提供一个修改字段');
+const { sourceRefs: unused, ...offeredChanges } = changes.shape;
+const offeredUpdate = publicChanges(offeredChanges);
+const chatModel = { set: { model: auto } };
+const oneImage = z.literal(1).optional();
+const onceNote = '只支持单次计划：timing.mode=once，runAt 须晚于现在 1 分钟以上且秒为 00';
+const importedImage = '图片须是已导入素材的 ref，不收本机路径';
+const directParams = {
+  'chat.new': chatModel,
+  'chat.continue': chatModel,
+  'search.search': { ...chatModel,
+    note: 'domains/dateFrom/dateTo/maxSources/language 以提示词要求实现，Google 不保证遵守；'
+      + 'sources 只列 domains 内的链接且总数不超过 maxSources，其余放 unverifiedSources；'
+      + '直连来源没有发布日期，带 dateFrom/dateTo 时链接全部在 unverifiedSources' },
+  'research.run': { ...chatModel, note: 'topic 与 requirements 合计不超过 32000 字节' },
+  'research.followUp': chatModel,
+  'analyze.analyze': { set: { model: auto, inputRefs: oneFile },
+    note: '文件限 TXT 64 KiB、PDF/PNG 4 MiB；outputFormat=table 时 data.answer 是 Markdown 表格' },
+  'analyze.followUp': { set: { inputRefs: oneFile }, note: 'outputFormat=table 时 data.answer 是 Markdown 表格' },
+  'image.generate': { hide: ['aspectRatio', 'size'], set: { model: auto, count: oneImage },
+    note: '每次 1 张；比例、尺寸要求只能写进 prompt，不保证' },
+  'image.edit': { hide: ['maskRef', 'aspectRatio', 'size'], set: { count: oneImage },
+    note: '每次 1 张；' + importedImage },
+  'image.blend': { hide: ['aspectRatio', 'size'], set: { model: auto, count: oneImage,
+    imageRefs: refs.refine(values => values.length >= 2 && values.length <= 4, '两到四张图片') },
+    note: '每次 1 张，imageRefs 2–4 项；' + importedImage },
+  'canvas.create': { ...chatModel, hide: ['inputRefs'] },
+  'slides.create': { ...chatModel, hide: ['inputRefs'] },
+  'music.song': { ...chatModel, hide: ['lyrics', 'durationSeconds'],
+    note: 'genre/language 以提示词要求实现，不保证；歌词、时长要求只能写进 prompt；prompt 不超过 8000 字节' },
+  'music.instrumental': { ...chatModel, hide: ['durationSeconds'],
+    note: 'genre 以提示词要求实现，不保证；prompt 不超过 8000 字节' },
+  'video.generate': { hide: ['imageRefs', 'durationSeconds', 'resolution', 'withAudio'],
+    set: { model: auto, aspectRatio: choice('16:9', '9:16').optional() }, note: 'prompt 不超过 8000 字节' },
+  'podcast.generate': { hide: ['inputRefs', 'prompt', 'language', 'durationSeconds', 'style'],
+    set: { model: auto, researchId: text }, replacesNote: true,
+    note: '只能用本服务做过的调研 researchId；通常数分钟到数十分钟，中断后用 get 回读，不要重发' },
+  'learning.storybook': { hide: ['inputRefs'], set: { pageCount: upTo(10) }, note: 'prompt 不超过 16000 字节' },
+  'learning.quiz': { hide: ['inputRefs'], set: { questionCount: upTo(50) }, note: 'prompt 不超过 16000 字节' },
+  'learning.flashcards': { hide: ['inputRefs'], set: { cardCount: upTo(100) }, note: 'prompt 不超过 16000 字节' },
+  'agent.start': { ...chatModel, hide: ['inputRefs', 'allowedDomains'],
+    note: '限定网站等要求只能写进 constraints，不保证；goal 与 constraints 合计不超过 32000 字节' },
+  'schedule.create': { hide: ['allowedDomains', 'constraints'],
+    set: { kind: choice('chat'), timing: once }, replacesNote: true, note: '只支持 kind=chat；' + onceNote },
+  'schedule.update': { set: { changes: publicChanges(opt({ title: text, prompt: text, timing: once })) },
+    replacesNote: true, note: 'changes 只收 title/prompt/timing，至少一项；' + onceNote },
+  'schedule.list': { hide: ['cursor'], note: '结果不分页' },
+};
+
+// Without `published` this is the whole contract. With it, `direct` names the operations that
+// only subscription accounts serve now, `mixed` those they serve alongside other accounts.
+function view(id, name, spec, published) {
+  const key = id + '.' + name;
+  const note = operationNotes[key];
+  if (!published) return { shape: spec.shape, note };
+  const shape = { ...spec.shape };
+  delete shape.sourceRefs;
+  if (key === 'schedule.update') shape.changes = offeredUpdate;
+  const base = note?.replaceAll('/sourceRefs', '');
+  const limit = directParams[key];
+  const only = published.direct?.includes(name);
+  if (!limit || !(only || published.mixed?.includes(name))) return { shape, note: base };
+  const own = [limit.set?.model && 'model 只能 Auto', limit.note].filter(Boolean).join('；');
+  if (!only) {
+    const refused = limit.hide ? '不支持 ' + limit.hide.join('/') + '；' : '限制：';
+    return { shape, note: [base, '直连账号' + refused + own].filter(Boolean).join('。') };
+  }
+  for (const field of limit.hide ?? []) delete shape[field];
+  Object.assign(shape, limit.set);
+  return { shape, note: [!limit.replacesNote && base, own].filter(Boolean).join('；') };
+}
+
+function describeOperations(names, views) {
+  const lines = names.map((name, index) => {
+    const { shape, note } = views[index];
+    const entries = Object.entries(shape).filter(([key]) => key !== 'requestId');
     const required = entries.filter(([, schema]) => !schema.isOptional()).map(([key]) => key);
     const optional = entries.filter(([, schema]) => schema.isOptional()).map(([key]) => key);
-    const note = operationNotes[id + '.' + name];
     return [
       name + '：必填 ' + (required.join('/') || '无'),
       '可选 ' + (optional.join('/') || '无'),
-      specs[name].shape.requestId.isOptional() ? 'requestId 可选' : 'requestId 必填',
+      shape.requestId.isOptional() ? 'requestId 可选' : 'requestId 必填',
       note,
     ].filter(Boolean).join('；');
   });
@@ -150,23 +230,29 @@ function define(id, group, description, specs) {
   const operations = Object.keys(specs);
   return {
     name: 'gemini.' + id, group, description, operations,
-    schemaFor(selected) {
+    schemaFor(selected, published) {
       if (!Array.isArray(selected) || !selected.length || selected.some(name => !operations.includes(name))) {
         throw new Error('必须指定至少一个已定义操作');
       }
       const names = operations.filter(name => selected.includes(name));
-      const shapes = names.map(name => specs[name].shape);
+      const views = names.map(name => view(id, name, specs[name], published));
+      const shapes = views.map(item => item.shape);
       const fields = {};
-      for (const shape of shapes) {
+      // A field some operation takes unrestricted is published unrestricted.
+      const open = new Set();
+      for (const [index, shape] of shapes.entries()) {
         for (const [field, schema] of Object.entries(shape)) {
+          if (schema === specs[names[index]].shape[field]) open.add(field);
+          else if (open.has(field)) continue;
           const underlying = schema instanceof z.ZodOptional ? schema.unwrap() : schema;
           fields[field] = shapes.every(candidate => candidate[field] && !candidate[field].isOptional())
             ? underlying : underlying.optional();
         }
       }
-      return z.strictObject({ operation: z.enum(names).describe(describeOperations(id, names, specs)), ...fields }).superRefine((value, ctx) => {
+      return z.strictObject({ operation: z.enum(names).describe(describeOperations(names, views)), ...fields }).superRefine((value, ctx) => {
         const { operation, ...input } = value;
-        const result = specs[operation].schema.safeParse(input);
+        let result = specs[operation].schema.safeParse(input);
+        if (result.success && published) result = z.strictObject(views[names.indexOf(operation)].shape).safeParse(input);
         if (!result.success) {
           for (const error of result.error.issues) ctx.addIssue(error);
         }

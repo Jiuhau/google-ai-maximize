@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import media
 import test_worker
 import worker
-from features import slides
+from features import canvas, slides
 from test_worker import Response, Wire
 from vault import Vault
 
@@ -45,6 +45,14 @@ def canvas_candidate(n, content, kind=2, language="html", name="counter.html"):
     item = ["canvas-1", None, "标题", None, f"```{language}\n{content}\n```", None, None, None, None,
             name, kind, None, None, None, [content, language]]
     native[30] = [item]
+    return native
+
+
+def restarted_candidate(n, abandoned, content):
+    native = canvas_candidate(n, abandoned, name="pomodoro.html")
+    first, second = native[30][0], canvas_candidate(n, content, name="pomodoro_timer.html")[30][0]
+    second[0] = "canvas-2"
+    native[30] = [first + [None] * 19 + [False], second + [None] * 19 + [True]]
     return native
 
 
@@ -191,6 +199,75 @@ class MediaTests(unittest.TestCase):
         read = self.call("canvas", "read", externalConversationId=CID, stage=self.second())["result"]
         self.assertEqual((read["state"], read["turnId"], read["requestedKind"]), ("done", "rc_1", "app"))
         self.assertEqual(len(self.wire.posts), 1)
+
+    def test_restarted_canvas_delivers_the_finished_rewrite(self):
+        """Real shape of 2026-12-22: canvas 0 abandoned inside an SVG path, canvas 1 complete."""
+        page = HTML.replace("<body>", "<body><script>let rewritten = 1;</script>")
+        self.wire.candidate = restarted_candidate(1, HTML[:HTML.index("</button>")], page)
+        result = self.call("canvas", "create", prompt="番茄钟", requestId="one", kind="app")["result"]
+        self.assertEqual(result["state"], "done")
+        self.assertEqual(self.file(result["files"][0]).decode(), page)
+        read = self.call("canvas", "read", externalConversationId=CID, stage=self.second())["result"]
+        self.assertEqual(read["files"], result["files"])
+
+    def test_truncated_canvas_is_incomplete_and_settled(self):
+        cut = '<!doctype html><html><body><path d="M4 4v5h.582 0'
+        for number, (action, native) in enumerate((
+                ("canvas", canvas_candidate(1, cut)), ("slides", deck_candidate(1, DECK[:-30])))):
+            self.wire.candidate = native
+            with patch(f"{__name__}.CID", f"c_cut_{number}"):
+                extra = dict(kind="app") if action == "canvas" else {}
+                result = self.call(action, "create", prompt="x", requestId=action, **extra)["result"]
+                self.assertEqual((result["state"], "files" in result), ("incomplete", False))
+                self.assertIsNone(self.saved()["pending"])
+                read = self.call(action, "read", externalConversationId=CID)["result"]
+                self.assertEqual(read["state"], "incomplete")
+        self.assertEqual(len(self.wire.posts), 2)
+
+    def test_partial_history_keeps_a_lost_submission_pending(self):
+        self.wire.candidate, self.wire.lose = canvas_candidate(1, HTML), True
+        self.call("canvas", "create", prompt="计数器", requestId="one", kind="app")
+        self.wire.history = canvas_candidate(1, HTML)
+        self.wire.history[8] = [1]
+        waiting = self.call("canvas", "read", externalConversationId=CID)["result"]
+        self.assertEqual(waiting["state"], "pending")
+        self.assertIsNotNone(self.saved()["pending"])
+
+    def test_canvas_choice_and_completeness(self):
+        def item(content, language="html", flag=None, key="a"):
+            entry = canvas_candidate(1, content, language=language, name="x." + language)[30][0] + [None] * 20
+            entry[0], entry[34] = key, flag
+            return entry
+
+        def frame(*items, done=2):
+            return ["rc_1", [""], *([None] * 6), [done], *([None] * 21), list(items)]
+
+        def chosen(*frames, **options):
+            entry, whole = canvas.pick(list(frames), **options)
+            return canvas.describe(entry)["content"], whole
+
+        for content, language, flag, whole in (
+                (HTML, "html", True, True), (HTML, "html", None, True), (HTML, "html", False, False),
+                (HTML[:-9], "html", True, False), ("<b>1</b>", "html", None, True),
+                ("<script>let a", "html", None, False), ('<path d="M4', "html", None, False),
+                ('{"a": 1}', "json", None, True), ('{"a": ', "json", None, False),
+                ("if a < b:\n    pass", "python", None, True)):
+            self.assertEqual(canvas.complete(item(content, language, flag)), whole, content)
+        unclosed = item(HTML)
+        unclosed[4] = "```python\nprint(1)"
+        self.assertFalse(canvas.complete(unclosed))
+
+        other = HTML.replace("0", "1")
+        self.assertEqual(chosen(frame(item(HTML), item(other, key="b"))), (other, True))
+        # A cut-off second attempt falls back to the complete first one, but never to another language.
+        self.assertEqual(chosen(frame(item(HTML), item(other[:-9], key="b"))), (HTML, True))
+        self.assertFalse(chosen(frame(item("a{}", "css"), item(HTML[:-9], key="b")))[1])
+        self.assertEqual(chosen(frame(item(HTML), item("a{}", "css", key="b")), html=True), (HTML, True))
+        # Later frames replace a canvas, and a frame without canvases does not hide it.
+        self.assertEqual(chosen(frame(item(HTML[:-9], flag=False), done=1), frame(item(HTML, flag=True)), frame()),
+                         (HTML, True))
+        self.assertFalse(chosen(frame(item(HTML), done=1))[1])
+        self.assertIsNone(canvas.pick([frame()]))
 
     def second(self):
         stage = self.stage.parent / "two"

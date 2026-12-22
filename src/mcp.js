@@ -58,10 +58,10 @@ export function createMcpHandler({ listTools, submit, getTask }) {
         });
         return { content: [{ type: 'text', text: JSON.stringify(task) }] };
       } catch (error) {
-        if (error?.statusCode === 404) {
+        if (error?.statusCode === 404 && !error.explain) {
           throw new McpError(ErrorCode.InvalidParams, 'Tool unavailable: ' + params.name);
         }
-        if (error?.statusCode === 400) {
+        if (error?.explain || error?.statusCode === 400) {
           throw new McpError(ErrorCode.InvalidParams, error.message);
         }
         return {
