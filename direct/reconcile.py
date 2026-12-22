@@ -217,7 +217,8 @@ async def run(ctx, data, now):
 
     if action == "research" and record:
         result = await research.read(client, vault, state, dict(externalConversationId=record[0]), record[1], now)
-        return dict(outcome="running") if state["pending"] else dict(outcome="done", reply=result)
+        # Only this request's own marker: another one may hold the account by now.
+        return dict(outcome="running") if state["pending"] in (key, confirm) else dict(outcome="done", reply=result)
 
     cid, turn, complete = await locate(ctx, data, message(action, request), settled)
     if turn is None:
@@ -231,7 +232,7 @@ async def run(ctx, data, now):
         records[cid] = dict(key=key, stage="planning", planTurn=None, model=request.get("model", "Auto"),
                             metadata=[cid, "", "", *([None] * 6), ""])
         result = await research.read(client, vault, state, base, records[cid], now)
-        return dict(outcome="running") if state["pending"] else dict(outcome="done", reply=result)
+        return dict(outcome="running") if state["pending"] in (key, confirm) else dict(outcome="done", reply=result)
     if action == "agent":
         # The goal arrived; whatever it still does is read later by its own ID.
         result = await agent.observe(ctx, cid, {})
@@ -268,7 +269,8 @@ async def run(ctx, data, now):
             else:
                 reply = await media.deliver(feature, ctx, native, dict(meta=feature.meta(request)))
     except (Exception, asyncio.CancelledError):
-        if not over:
+        # A request that already gave the account back blocks nothing: the next look tries again.
+        if not over or state.get("opened", {}).get(cid) == key:
             raise
         reply = None  # it exists but cannot be fetched; that must not block the account for good
     if action == "podcast":

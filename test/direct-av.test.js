@@ -321,7 +321,7 @@ test('a lost submission blocks the account and is never resent', async t => {
   const f = fixture(t, { crash: true });
   const { tasks } = f.boot();
   const task = await run(tasks, video, { operation: 'generate', prompt: 'x', requestId: 'r' });
-  assert.deepEqual([task.status, task.remoteState], ['failed', 'unknown']);
+  assert.deepEqual([task.status, task.remoteState], ['interrupted', 'unknown']);
   await assert.rejects(tasks.submit(video, { operation: 'generate', prompt: 'x', requestId: 'r2' }));
   assert.equal(f.sends().length, 1);
 });

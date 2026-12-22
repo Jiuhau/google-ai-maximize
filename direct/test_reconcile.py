@@ -174,6 +174,21 @@ class ReconcileTests(Fixture):
         self.wire.chats["c_own"][1].insert(0, ("继续", self.sent + 1, test_worker.candidate(2)))
         self.assertEqual(look()["reply"]["turnId"], "rc_2")
 
+    def test_research_is_not_held_up_by_the_marker_of_a_later_request(self):
+        with self.vault.locked():
+            state = self.vault.load()
+            state["requests"][digest("early")], state["pending"] = True, digest("later")
+            state["research"] = {"c_r": dict(key=digest("early"), stage="planned")}
+            self.vault.save(state)
+
+        async def read(*args):
+            return dict(externalConversationId="c_r", researchState="awaitingConfirmation")
+
+        with patch.object(reconcile.research, "read", read):
+            reply = self.look("research", dict(operation="plan", requestId="early"))
+        self.assertEqual(reply["result"]["outcome"], "done", reply)
+        self.assertEqual(self.pending(), digest("later"))
+
     def test_a_reminder_at_another_time_is_reported_never_taken_for_missing(self):
         when = dict(date=[2026, 12, 30], time=[9, 0], timeZone="Asia/Shanghai", epoch=1798592400)
         task = ["t-1", "喝水", None, None, None, None, "America/New_York", "p", None, 1, None, "c_task", None, [1798639200]]

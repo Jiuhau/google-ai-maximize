@@ -40,6 +40,8 @@ const removalOutcomes = {
 // this long after it was sent, twice this far apart. Google stores a turn only when it is over.
 const absentAfterMs = 15 * 60_000;
 const absentGapMs = 4 * 60_000;
+// A lost reply is looked for this many times at least before the service stops looking.
+const lostChecks = 3;
 // Results still being made when the submission itself is settled: [state field, value, ID to read back].
 const unfinished = [['researchState', 'planning', 'researchId'], ['researchState', 'researching', 'researchId'],
   ['researchState', 'unknown', 'researchId'], ['agentState', 'running', 'agentId'], ['podcastState', 'generating', 'podcastId']];
@@ -97,6 +99,8 @@ export function createAccess(home, provider, definitions, {
   loadDirect = async () => (await import('../direct.js')).createDirectProvider(home),
   researchPollMs = 60_000, researchWaitMs = 30 * 60_000,
   mediaPollMs = 15_000, mediaWaitMs = 10 * 60_000, longPollMs = 20_000, longWaitMs,
+  // How long a reply lost in a known conversation is fetched again before the task stays unknown.
+  lostWindowMs = 2 * 60 * 60_000,
   // How long a listing waits for an account it has no answer for yet. The tool list limit stays
   // inside the bridge's 5 s first discovery; a live probe takes about 2-4 s.
   listWaitMs = 4_000, describeWaitMs = 15_000,
@@ -124,6 +128,8 @@ export function createAccess(home, provider, definitions, {
   const inspections = new Map();
   // The submission each account is sending right now. Its pending row is not a block.
   const sending = new Map();
+  // Tasks whose request is still running: their awaited reply is not lost.
+  const live = new Set();
   // The latest answer per account, kept after its snapshot expires or is dropped for a submission.
   const last = new WeakMap();
   let cache = new WeakMap();
@@ -662,6 +668,7 @@ export function createAccess(home, provider, definitions, {
     // the next request may start. The reply still belongs to this one.
     function opened(externalConversationId) {
       if (!release) return;
+      history.awaitReply(account.id, taskId, externalConversationId);
       history.clear(account, taskId);
       unmark();
       onProgress?.({ externalConversationId, phase: 'receiving', checkedAt: new Date().toISOString() });
@@ -690,6 +697,7 @@ export function createAccess(home, provider, definitions, {
         }
       });
     }
+    live.add(taskId);
     return enqueue(account, async free => {
       release = free;
       checkCurrent(account, combined);
@@ -779,6 +787,8 @@ export function createAccess(home, provider, definitions, {
         if (dispatched && ['QUOTA_EXHAUSTED', 'TOOL_LIMIT'].includes(error?.code)) {
           history.limit(account.id, name, Date.now() + toolLimitMs);
         }
+        // A known outcome needs no fetching, and an unresolved submission is followed up as such.
+        if (marked || ['notStarted', 'completed'].includes(error?.remoteState)) history.dropAwaited(taskId);
         if (error?.remoteState === 'notStarted') {
           history.clear(account, taskId);
           throw failure(503, diagnostic ? 'Gemini submission did not start. ' + diagnostic : 'Gemini submission did not start');
@@ -790,7 +800,7 @@ export function createAccess(home, provider, definitions, {
         }
         // Known to have arrived, in a known conversation: only this task's result is missing.
         if (!marked) throw failure(503, 'Google 已收到这次请求，但没有拿到结果，服务不会重发。'
-          + '内容可到 Gemini 网页的对话里查看；这个账号照常接新任务。' + (diagnostic ?? ''), 'unknown');
+          + '服务会在后台按这个对话只读取回，取到后任务自动更新，不要重发；这个账号照常接新任务。' + (diagnostic ?? ''), 'unknown');
         throw failure(503, unresolvedText(account, taskId, diagnostic), 'unknown');
       }
       try {
@@ -799,10 +809,12 @@ export function createAccess(home, provider, definitions, {
         return finish(response, false);
       } catch {
         if (readOnly) throw failure(503, 'Unconfirmed Gemini query result');
+        history.dropAwaited(taskId); // the reply did arrive
         throw failure(503, marked ? unresolvedText(account, taskId, '返回的结果没有通过核对。')
           : 'Google 已收到并回复，但结果没有通过核对，没有交付。不要重发；这个账号照常接新任务。', 'unknown');
       }
     }).finally(() => {
+      live.delete(taskId);
       if (sending.get(account.id) === taskId) sending.delete(account.id);
       settled();
       received?.();
@@ -853,31 +865,149 @@ export function createAccess(home, provider, definitions, {
 
   function unblock(account, taskId) {
     history.clear(account, taskId);
+    history.dropAwaited(taskId);
     cache.delete(account);
   }
 
-  // One free look at what became of an unresolved submission. Nothing is ever sent again. Returns
-  // { outcome: pending | notSubmitted | done | failed | gone }, plus the result or the error.
+  const fetchable = accountId => read().accounts.some(a => a.id === accountId && a.enabled && a.transport === 'gemini-webapi');
+
+  // Replies lost in a conversation Google had already named. Their accounts are not blocked.
+  function lostReplies() {
+    const unresolved = new Set(history.pendingRows().map(row => row.taskId));
+    return history.awaitedRows().filter(row => !live.has(row.taskId) && !unresolved.has(row.taskId)).map(row => ({
+      accountId: row.accountId, taskId: row.taskId, checks: row.checks ?? 0,
+      openedAt: new Date(row.openedAt).toISOString(),
+      ...(row.checkedAt && { checkedAt: new Date(row.checkedAt).toISOString() }), ...(row.finding && { finding: row.finding }),
+      automatic: fetchable(row.accountId),
+    }));
+  }
+
+  // Whether the service still fetches this task's unknown result by itself. Read, never stored.
+  function recovery(task) {
+    if (shutdown.signal.aborted) return;
+    const { id: taskId, accountId } = task;
+    const held = history.pending(accountId);
+    const lost = held?.taskId === taskId ? undefined : history.awaited(taskId);
+    const row = lost ?? held;
+    if (row?.taskId !== taskId || !fetchable(accountId)) return;
+    // Past the window the service goes on only for what it could not read yet, or because an
+    // unresolved submission holds its account. Nobody should go on waiting for either.
+    const stalled = (row.checks ?? 0) >= lostChecks
+      && Date.now() - (lost ? lost.openedAt : Date.parse(task.createdAt)) >= lostWindowMs;
+    return {
+      state: stalled ? 'stalled' : 'fetching', checks: row.checks ?? 0,
+      ...(row.checkedAt && { checkedAt: new Date(row.checkedAt).toISOString() }), ...(row.finding && { finding: row.finding }),
+      message: stalled && lost
+        ? '结果未知：一直读不到这次的对话。请到 Gemini 网页查看；服务仍会低频尝试一段时间。不要重发。'
+        : stalled
+        ? '结果未知：很久没能核对出来。请到 Gemini 网页查看这次提交；服务仍会低频核对，核对过网页后可运行 node src/main.js pending release '
+          + taskId + ' --confirm 放开账号。不要重发。'
+        : '结果未知：服务正在后台只读取回，取到后这个任务自动更新（node src/main.js get ' + taskId + ' --wait 可以等）。不要重发。',
+    };
+  }
+
+  // Stops looking for a lost reply and says where the result can still be found.
+  function abandon(account, task, row, finding) {
+    const { id: taskId, tool: name } = task;
+    const key = keys[name];
+    let id = row.ref?.id;
+    // Only what `get` can read by its conversation gets an ID here.
+    if (!id && key && !['gemini.schedule', 'gemini.podcast'].includes(name) && account.verified[name]?.includes('get')) {
+      try { id = history.reserve(account, name, row.externalId, [...references(task.input)], taskId); } catch { /* The web page is left. */ }
+    }
+    history.dropAwaited(taskId);
+    const where = id ? '稍后可以用 ' + key + '=' + id + ' 执行 get 回读，也可以到 Gemini 网页的这个对话里查看'
+      : name === 'gemini.schedule' ? '请用 gemini.schedule 的 list 查看任务有没有建出来，或到 Gemini 网页查看'
+        : '请到 Gemini 网页打开这次的对话查看';
+    const minutes = Math.round(lostWindowMs / 60_000);
+    return { outcome: 'abandoned',
+      progress: { externalConversationId: row.externalId, ...(id && { [key]: id }) },
+      error: '结果未知：Google 收到了这次请求，服务在 ' + (minutes >= 60 ? Math.round(minutes / 60) + ' 小时' : minutes + ' 分钟')
+        + '内没能取到结果，已停止自动取回。' + where + '；不要重发。' + (finding ? '最后一次：' + finding : '') };
+  }
+
+  // One more look found nothing final. An unresolved submission simply waits for the next one.
+  function stillOpen(account, task, lost, finding, absentAt, unread = false) {
+    history.noteCheck(task.id, finding, absentAt);
+    const row = lost && history.awaited(task.id);
+    // Login, network or a busy account can keep every look from reading: that gets much longer.
+    const window = unread ? 12 * lostWindowMs : lostWindowMs;
+    if (row && row.checks >= lostChecks && Date.now() - row.openedAt >= window) return abandon(account, task, row, finding);
+    return { outcome: 'pending', finding };
+  }
+
+  // What a result read back after the fact means for its task.
+  function judge(account, task, result, lost, onProgress) {
+    const { id: taskId, tool: name, input } = task;
+    try {
+      noteLimit(name, input.operation, result, account.id);
+      // Only the live run may send the second message, on fresh evidence. It is over.
+      if (name === research && input.operation === 'run' && result.researchState === 'awaitingConfirmation') {
+        onProgress?.({ researchId: result.researchId, externalConversationId: result.externalConversationId,
+          researchState: result.researchState, planText: result.planText, checkedAt: new Date().toISOString() });
+        throw failure(503, '只生成了调研计划，调研没有开始，服务也不会替你继续。可以到 Gemini 网页的这个对话里点开始，或用新的 requestId 重新发起。', 'completed');
+      }
+      let open = unfinished.find(([field, value]) => result[field] === value);
+      // A reply can be over moments before its file is attached, so a media failure needs a second look.
+      if (lost && !open && Object.hasOwn(renderKeys, name) && (['generating', 'unknown', 'downloadFailed'].includes(result.mediaState)
+          || (result.mediaState === 'failed' && !history.awaited(taskId)?.ref?.gone))) {
+        open = ['mediaState', result.mediaState, renderKeys[name]];
+      }
+      if (open) {
+        const [field, value, key] = open;
+        // Nobody else waits for this one: go on reading it by its own ID.
+        if (lost) {
+          history.follow(taskId, { key, id: result[key], ...(value === 'failed' && { gone: true }) });
+          return stillOpen(account, task, true, 'Google 已收到，还没做完。');
+        }
+        onProgress?.({ [key]: result[key], externalConversationId: result.externalConversationId, [field]: value, checkedAt: new Date().toISOString() });
+        throw Object.assign(failure(503, 'Google 已收到这次请求，还没做完。稍后用 ' + key + '=' + result[key] + ' 执行 get 回读，不要重发。', 'unknown'), { unsettled: true });
+      }
+      const final = conclude(name, input, result, { onProgress });
+      history.dropAwaited(taskId);
+      return { outcome: 'done', result: final };
+    } catch (error) {
+      history.dropAwaited(taskId);
+      return { outcome: 'failed', error };
+    }
+  }
+
+  // A result that was still being made when its lost reply was recovered: a plain `get`.
+  async function lookAgain(account, task, ref, writeArtifact, onProgress) {
+    let result;
+    try {
+      result = await readBack(account, task.tool, ref.key, ref.id, { signal: shutdown.signal, writeArtifact });
+    } catch (error) {
+      checkOpen();
+      return stillOpen(account, task, true, '这次没读到：' + directProbeReason(error), undefined, true);
+    }
+    return history.awaited(task.id) ? judge(account, task, result, true, onProgress) : { outcome: 'gone' };
+  }
+
+  // One free look at what became of an unresolved submission, or at a reply lost in a known
+  // conversation. Nothing is ever sent again. Returns { outcome: pending | notSubmitted | done |
+  // failed | abandoned | gone }, plus the result or the error.
   async function settlePending(task, { writeArtifact, onProgress } = {}) {
     checkOpen();
     const { id: taskId, tool: name, input } = task;
-    const pendingRow = account => history.pending(account.id)?.taskId === taskId;
     const found = read().accounts.find(a => a.id === task.accountId);
-    if (!found || !pendingRow(found)) return { outcome: 'gone' };
+    const blocking = Boolean(found) && history.pending(found.id)?.taskId === taskId;
+    const awaiting = found && !blocking && !live.has(taskId) ? history.awaited(taskId) : undefined;
+    if (!blocking && !awaiting) return { outcome: 'gone' };
+    const lost = !blocking;
     if (!found.enabled || found.transport !== 'gemini-webapi') return { outcome: 'pending', finding: '这个账号不能自动核对。' };
+    if (awaiting?.ref) return lookAgain(found, task, awaiting.ref, writeArtifact, onProgress);
+    const marked = account => lost ? history.awaited(taskId) : history.pending(account.id)?.taskId === taskId;
     return enqueue(found, async () => {
       const account = read().accounts.find(a => a.id === found.id && a.identity === found.identity);
       checkOpen();
-      if (!account?.enabled || history.blocked(account) || !pendingRow(account)) return { outcome: 'gone' };
-      const waiting = (finding, absentAt) => {
-        history.noteCheck(taskId, finding, absentAt);
-        return { outcome: 'pending', finding };
-      };
+      if (!account?.enabled || history.blocked(account) || !marked(account)) return { outcome: 'gone' };
+      const waiting = (finding, absentAt) => stillOpen(account, task, lost, finding, absentAt);
       const service = await adapter(account);
       const files = outputs(writeArtifact);
       let previous, origin, reply, receipt;
       try {
-        previous = history.unresolved(account, name) ?? history.lookup(name, input, account.id);
+        previous = history.submitted(account.id, name, taskId) ?? history.lookup(name, input, account.id);
         const source = podcastSource(name, input, account.id);
         const request = providerInput(input, previous);
         if (name === research && input.operation === 'run') delete request.externalConversationId;
@@ -890,7 +1020,7 @@ export function createAccess(home, provider, definitions, {
         try { receipt = createReceipt(home, taskId).read(); } catch { /* The task's own time bounds the search. */ }
         reply = await service.reconcile(structuredClone(account), name, request, {
           signal: shutdown.signal, writeArtifact: files.write, attemptedAt: Date.parse(receipt?.attemptedAt ?? task.createdAt),
-          conversation: receipt?.externalConversationId ?? undefined,
+          conversation: receipt?.externalConversationId ?? awaiting?.externalId,
           readAsset(ref) {
             if (!assets) throw failure(503, 'Input file unavailable');
             return assets.read(ref);
@@ -898,12 +1028,18 @@ export function createAccess(home, provider, definitions, {
         });
       } catch (error) {
         checkOpen();
-        if (error?.remoteState !== 'completed') return waiting('这次没核对成：' + directProbeReason(error));
+        if (error?.remoteState !== 'completed') {
+          return stillOpen(account, task, lost, '这次没核对成：' + directProbeReason(error), undefined, true);
+        }
         unblock(account, taskId);
         return { outcome: 'failed', error: emptyHanded(account, name, input, error, directProbeReason(error),
           { refs: [...new Set([...previous?.refs ?? [], ...references(input)])], taskId, onProgress }) };
       }
       const { outcome, complete } = reply;
+      // Google named the conversation of a lost reply, so it did arrive: only its answer is waited for.
+      if (lost && outcome !== 'done') {
+        return waiting(outcome === 'running' ? 'Google 已收到，还在生成。' : '对话里还没读到这次的回复。');
+      }
       if (outcome === 'unsent' || outcome === 'absent') {
         const now = Date.now();
         const since = history.pending(account.id).absentAt;
@@ -923,32 +1059,18 @@ export function createAccess(home, provider, definitions, {
       if (outcome !== 'done') return waiting('记录不全，自动核对不了，需要人工核对。');
       let result;
       try {
+        // A lost reply's row stays until the result is judged final, see judge().
         result = history.finish({ account, previous, name, input, result: reply.result, outputs: files,
-          refs: [...new Set([...previous?.refs ?? [], ...references(input)])], origin, readOnly: false, taskId });
+          refs: [...new Set([...previous?.refs ?? [], ...references(input)])], origin, readOnly: false, taskId,
+          keepPending: lost });
       } catch {
         // The worker already settled it: Google finished the request, only the local record failed.
         unblock(account, taskId);
         return { outcome: 'failed', error: failure(503, 'Google 已经完成这次请求，但成品没有通过核对，没有交付。可到 Gemini 网页的对话里查看，不要重发。', 'completed') };
       }
-      unblock(account, taskId);
-      try {
-        noteLimit(name, input.operation, result, account.id);
-        // Only the live run may send the second message, on fresh evidence. It is over.
-        if (name === research && input.operation === 'run' && result.researchState === 'awaitingConfirmation') {
-          onProgress?.({ researchId: result.researchId, externalConversationId: result.externalConversationId,
-            researchState: result.researchState, planText: result.planText, checkedAt: new Date().toISOString() });
-          throw failure(503, '只生成了调研计划，调研没有开始，服务也不会替你继续。可以到 Gemini 网页的这个对话里点开始，或用新的 requestId 重新发起。', 'completed');
-        }
-        const open = unfinished.find(([field, value]) => result[field] === value);
-        if (open) {
-          const [field, value, key] = open;
-          onProgress?.({ [key]: result[key], externalConversationId: result.externalConversationId, [field]: value, checkedAt: new Date().toISOString() });
-          throw Object.assign(failure(503, 'Google 已收到这次请求，还没做完。稍后用 ' + key + '=' + result[key] + ' 执行 get 回读，不要重发。', 'unknown'), { unsettled: true });
-        }
-        return { outcome: 'done', result: conclude(name, input, result, { onProgress }) };
-      } catch (error) {
-        return { outcome: 'failed', error };
-      }
+      if (!lost) unblock(account, taskId);
+      else cache.delete(account);
+      return judge(account, task, result, lost, onProgress);
     });
   }
 
@@ -1063,5 +1185,5 @@ export function createAccess(home, provider, definitions, {
   }
 
   return { tools, describe, availableTools, prepare, admissionDiagnostic, pendingDiagnostic, pendingSubmissions, settlePending,
-    releasePending, invalidate, removeConversations, close };
+    lostReplies, recovery, releasePending, invalidate, removeConversations, close };
 }

@@ -329,7 +329,7 @@ test('a failed upload frees the account while a lost reply keeps it blocked', as
   assert.match((await analyze('u-1')).error, /did not start\. UPLOAD_FAILED/);
   f.update({ error: { code: 'REPLY_LOST', remoteState: 'unknown' } });
   const lost = await analyze('u-2');
-  assert.deepEqual([lost.status, lost.remoteState], ['failed', 'unknown']);
+  assert.deepEqual([lost.status, lost.remoteState], ['interrupted', 'unknown']);
   assert.match(lost.error, /提交结果不明，没有重发。REPLY_LOST/);
   f.update({ text: reply });
   await assert.rejects(analyze('u-3'));

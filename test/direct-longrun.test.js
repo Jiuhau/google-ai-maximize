@@ -299,7 +299,7 @@ test('a creation that never shows up stays unresolved and is not resent', async 
   const create = requestId => f.approve('gemini.schedule', { operation: 'create', accountId: 'alpha', requestId,
     kind: 'chat', prompt: 'p', timing: { timeZone: 'Asia/Shanghai', mode: 'once', runAt: tomorrow() } });
   const first = await create('one');
-  assert.equal(first.status, 'failed');
+  assert.equal(first.status, 'interrupted');
   assert.equal(first.remoteState, 'unknown');
   await assert.rejects(create('two'));
   assert.equal(f.sends().length, 1);

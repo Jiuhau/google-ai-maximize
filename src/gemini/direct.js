@@ -316,7 +316,7 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
     return structuredClone(report);
   }
 
-  async function executeChat(account, name, input, { signal, taskId, beforeSend, observeBefore } = {}, verification = false) {
+  async function executeChat(account, name, input, { signal, taskId, beforeSend, observeBefore, opened, exclusive } = {}, verification = false) {
     const id = accountId(account);
     const expectedIdentity = account.identity;
     const op = input?.operation;
@@ -334,7 +334,7 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
     const fields = { operation: op, prompt: input.prompt, requestId: input.requestId, model,
       ...(op === 'continue' && { externalConversationId: input.externalConversationId, expectedTurnId: input.expectedTurnId }) };
     const { result } = await submit(account, { action: 'chat', name, op, fields },
-      { signal, taskId, beforeSend, observeBefore }, verification);
+      { signal, taskId, beforeSend, observeBefore, opened, exclusive }, verification);
     return result;
   }
 

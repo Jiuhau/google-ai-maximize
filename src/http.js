@@ -143,7 +143,8 @@ export function createHandler({ store, tasks, mcp, token }) {
           throw error;
         }
       } else if (method === 'GET' && path === '/pending') {
-        result = { pending: tasks.pendingSubmissions() };
+        const fetching = tasks.lostReplies?.() ?? [];
+        result = { pending: tasks.pendingSubmissions(), ...(fetching.length && { fetching }) };
       } else if (method === 'POST' && (path === '/pending/check' || path === '/pending/release')) {
         // Local maintenance like cleanup: no tool or MCP call leads here.
         const body = await readJson(req);

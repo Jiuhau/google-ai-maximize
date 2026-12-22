@@ -22,7 +22,8 @@ const usage = [
 ].join('\n');
 
 const statuses = ['queued', 'running', 'succeeded', 'failed', 'cancelled', 'interrupted'];
-const pending = task => task?.status === 'queued' || task?.status === 'running';
+// An unknown result the service is still fetching is not the end of a task.
+const pending = task => task?.status === 'queued' || task?.status === 'running' || task?.recovery?.state === 'fetching';
 const recent = 20;
 
 function invalidCommand() {
@@ -214,7 +215,8 @@ async function waitFor(connection, task, seconds) {
   let failures = 0;
   if (pending(current)) console.error(`任务 ${id} 已提交，等待结果（Ctrl+C 只停止等待，任务继续）。`);
   while (pending(current) && Date.now() < deadline) {
-    const note = current.status === 'queued' ? '排队中：' + (current.queueReason ?? '等待开始') : '执行中…';
+    const note = current.status === 'queued' ? '排队中：' + (current.queueReason ?? '等待开始')
+      : current.status === 'running' ? '执行中…' : '结果未知，服务正在后台只读取回，不要重发…';
     if (note !== said) console.error(said = note);
     await delay(Math.max(1, Math.min(pause, deadline - Date.now())));
     pause = Math.min(pause * 1.5, 2000);
@@ -291,7 +293,7 @@ async function get(args) {
   return print(task, connection);
 }
 
-function summary({ id, tool, input, accountId, status, createdAt, queueReason }) {
+function summary({ id, tool, input, accountId, status, createdAt, queueReason, recovery }) {
   return {
     id, tool,
     ...(input?.operation !== undefined && { operation: input.operation }),
@@ -300,6 +302,7 @@ function summary({ id, tool, input, accountId, status, createdAt, queueReason })
     // Local time, to the second.
     ...(createdAt !== undefined && { time: new Date(createdAt).toLocaleString('sv-SE') }),
     ...(queueReason !== undefined && { queueReason }),
+    ...(recovery !== undefined && { recovery: recovery.state }),
   };
 }
 

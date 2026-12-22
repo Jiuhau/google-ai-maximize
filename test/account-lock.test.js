@@ -181,6 +181,18 @@ test('before Google has the message the next request waits and says for what', a
   await f.done(last);
 });
 
+test('a new chat gives the account back once its conversation is named', async t => {
+  const f = fixture(t);
+  const long = await f.chat('long', { prompt: 'HOLD' });
+  await f.event('long', 'opened');
+  for (const id of ['second', 'third']) assert.equal((await f.done(await f.chat(id))).status, 'succeeded');
+  assert.equal(f.tasks.getTask(long.id).status, 'running');
+  f.file('go-chat-new');
+  assert.equal((await f.done(long)).status, 'succeeded');
+  assert.equal(f.log().some(row => row.event === 'collision'), false);
+  assert.deepEqual(f.pending(), []);
+});
+
 test('a turn in an existing conversation keeps the account to its end', async t => {
   const f = fixture(t);
   const { result } = await f.done(await f.chat('first'));
@@ -199,7 +211,7 @@ test('a turn in an existing conversation keeps the account to its end', async t 
 test('a reply lost after Google took the message fails alone and is not sent again', async t => {
   const f = fixture(t);
   const lost = await f.done(await f.canvas('lost', 'LOST'));
-  assert.deepEqual([lost.status, lost.remoteState], ['failed', 'unknown']);
+  assert.deepEqual([lost.status, lost.remoteState], ['interrupted', 'unknown']);
   assert.match(lost.error, /已收到这次请求/);
   assert.equal(lost.progress.externalConversationId, 'c_lost');
   assert.deepEqual(f.pending(), []);

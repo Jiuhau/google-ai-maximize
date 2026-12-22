@@ -1,9 +1,9 @@
 """Offline music/video tests: a synthetic conversation below the real pinned SDK."""
 
+import asyncio
 import json
 import os
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -90,7 +90,11 @@ class MediaWire(Wire):
         body = [None] * 26
         body[1] = [CID, "r_1"]
         if self.mode == "rendering":  # the stream stays open while Google renders
-            return test_worker.OpenResponse(self.frame([["wrb.fr", None, json.dumps(body)]]).text)
+            head = self.frame([["wrb.fr", None, json.dumps(body)]]).text
+            body[4], body[25] = [self.native], "context"
+            self.streaming = Rendering(head, self.frame([["wrb.fr", None, json.dumps(body)]]).text,
+                                       self.render_seconds)
+            return self.streaming
         if self.mode != "dropped":  # otherwise the stream names the conversation, then stops
             body[4] = [self.native]
             body[25] = "context"
@@ -100,6 +104,22 @@ class MediaWire(Wire):
     def frame(rows):
         frame = json.dumps(rows)
         return Response(f"{len(frame) + 1}\n{frame}")
+
+
+class Rendering(test_worker.OpenResponse):
+    """The stream names the conversation, stays open while Google renders, then finishes."""
+
+    ended = False
+
+    def __init__(self, head, rest, seconds):
+        super().__init__(head)
+        self.rest, self.seconds = rest, seconds
+
+    async def aiter_content(self):
+        yield self.text.encode()
+        await asyncio.sleep(self.seconds)
+        self.ended = True
+        yield self.rest.encode()
 
 
 class MediaTests(unittest.TestCase):
@@ -114,7 +134,7 @@ class MediaTests(unittest.TestCase):
         self.enterContext(patch.object(AsyncSession, "request", self.wire.request))
         self.state = self.enroll("alpha")
 
-    def call(self, account="alpha", state=None, **data):
+    def call(self, account="alpha", state=None, announce=None, **data):
         # The public shape used here maps onto one feature action per tool.
         tool, kind = data.pop("tool"), data.pop("kind", None)
         if data["operation"] == "submit":
@@ -123,7 +143,8 @@ class MediaTests(unittest.TestCase):
         root.mkdir(parents=True, exist_ok=True)
         self.stage = Path(tempfile.mkdtemp(dir=root))
         return worker.process(dict(action=tool.removeprefix("gemini."), accountId=account, input=data,
-                                   stagingDir=str(self.stage), expectedIdentity=(state or self.state)["identity"]))
+                                   stagingDir=str(self.stage), expectedIdentity=(state or self.state)["identity"],
+                                   early=announce is not None), announce)
 
     def video(self, request_id="one", **extra):
         return self.call(operation="submit", tool="gemini.video", kind="generate", prompt="海浪",
@@ -247,24 +268,37 @@ class MediaTests(unittest.TestCase):
                 self.assertEqual((result["state"], result.get("notice", "")), ("failed", text))
                 self.assertEqual(look(card, text, marker=2)["state"], "completed")
 
-    def test_rendering_does_not_hold_the_account_while_the_stream_stays_open(self):
-        for tool in (features.ACTIONS["music"], features.ACTIONS["video"]):
-            self.enterContext(patch.object(tool, "HOLD", .05))
+    def test_a_rendering_reply_is_received_to_its_end_after_the_account_is_given_back(self):
         self.wire.mode = "rendering"
-        started = time.monotonic()
-        self.assertEqual(self.song()["result"], dict(state="submitted", externalConversationId=CID))
-        self.state = self.enroll("beta")
-        submitted = self.call("beta", operation="submit", tool="gemini.video", kind="generate", prompt="海浪",
-                              requestId="v", aspectRatio="16:9")
-        self.assertEqual(submitted["result"], dict(state="submitted", externalConversationId=CID))
-        self.assertLess(time.monotonic() - started, 20)
-        self.assertEqual(len(self.wire.posts), 2)
+        # Leaving music early (it was 10 s after the conversation was known) lost the song.
+        for account, tool, kind, seconds in (("alpha", "gemini.music", "instrumental", 11),
+                                             ("beta", "gemini.video", "generate", 1)):
+            self.wire.render_seconds, seen = seconds, []
+
+            if account != "alpha":  # set up already
+                self.state = self.enroll(account)
+
+            def announce(cid):
+                with Vault(account).locked():  # refused while the request still holds the account
+                    seen.append((cid, self.wire.streaming.ended))
+
+            reply_ = self.call(account, announce=announce, operation="submit", tool=tool, kind=kind,
+                               prompt="x", requestId="r", aspectRatio="16:9")
+            self.assertEqual(reply_["result"], dict(state="submitted", externalConversationId=CID))
+            self.assertEqual(seen, [(CID, False)])
+            self.assertTrue(self.wire.streaming.ended)
+            self.assertNotIn("left", reply_["timing"])
+
+    def test_rendering_past_our_own_time_limit_is_left_and_read_back(self):
+        self.enterContext(patch.object(features.ACTIONS["video"], "TIMEOUT", 1))
+        self.wire.mode, self.wire.render_seconds = "rendering", 3600
+        self.assertEqual(self.video()["result"], dict(state="submitted", externalConversationId=CID))
+        self.assertFalse(self.wire.streaming.ended)
         # Until the turn is over Google has nothing to show; that is not a failed read.
         self.wire.stored = False
-        look = lambda: self.call("beta", operation="read", tool="gemini.video", externalConversationId=CID)["result"]
-        self.assertEqual(look()["state"], "unknown")
+        self.assertEqual(self.read()["result"]["state"], "unknown")
         self.wire.stored, self.wire.native = True, reply(video_card(VIDEO_URL), marker=2)
-        self.assertEqual(look()["state"], "completed")
+        self.assertEqual(self.read()["result"]["state"], "completed")
 
     def test_only_outright_failures_count(self):
         for text in ("这次的音乐生成未能完成，请稍后再试一次。", "抱歉，这次没能完成轻松钢琴背景音乐的生成。",

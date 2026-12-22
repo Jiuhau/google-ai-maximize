@@ -227,22 +227,20 @@ class DirectClient(GeminiClient):
             await super()._fetch_usage_info()
 
 
-def reply_deadline(client, chat, hold=None, opened=None):
+def reply_deadline(client, chat, opened=None):
     """When the reply being received may be left, as a callable for BoundSession.deadline.
 
     A turn is over once Google has saved it (it hands out the conversation context) and marked
-    every candidate of it finished. With `hold`, a rendering that continues on Google's side is
-    left that many seconds after its conversation is known; the rest is read back later.
+    every candidate of it finished. A reply still open while Google renders is received to its end:
+    leaving it early can leave the conversation with no reply at all (music, 2026-12-23).
 
     `opened(cid)` is called once Google has taken the message: it named the new conversation or,
     in an existing one, began to answer.
     """
-    clock = asyncio.get_running_loop().time
-    before, context, known = set(client.candidates or ()), chat.metadata[9], None
+    before, context = set(client.candidates or ()), chat.metadata[9]
     existing = chat.cid
 
     def deadline():
-        nonlocal known
         if chat.cid:
             timing.mark("conversation")
         fresh = [value for key, value in (client.candidates or {}).items() if key not in before]
@@ -254,9 +252,6 @@ def reply_deadline(client, chat, hold=None, opened=None):
                 and all(get_nested_value(value, [8, 0]) == 2 for value in fresh)):
             timing.mark("finished")
             return client.parsed_at + TAIL
-        if hold is not None and chat.cid:
-            known = clock() if known is None else known
-            return known + hold
         return None
 
     return deadline
@@ -374,10 +369,9 @@ def named_upload(name):
 
 
 async def send_once(client, chat, prompt, before_post, *, deep_research=False, files=None,
-                    upload_name=None, timeout=100, idle=None, definite_refusal=False, hold=None):
+                    upload_name=None, timeout=100, idle=None, definite_refusal=False):
     """Send one message. `files` open the upload endpoint once each; `idle` widens the
-    SDK's stall watchdog; `upload_name` names a single in-memory file; `hold` leaves a
-    rendering early, see reply_deadline.
+    SDK's stall watchdog; `upload_name` names a single in-memory file.
     """
     session = client.client
     if idle:
@@ -387,7 +381,7 @@ async def send_once(client, chat, prompt, before_post, *, deep_research=False, f
     session.before_post = before_post
     session.before_upload = before_post if files else None
     session.uploads = len(files or ())
-    session.deadline = reply_deadline(client, chat, hold, getattr(before_post, "opened", None))
+    session.deadline = reply_deadline(client, chat, getattr(before_post, "opened", None))
     client.generating = True
     if deep_research:
         client.research_cid = chat.cid or None

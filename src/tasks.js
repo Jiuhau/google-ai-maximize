@@ -181,6 +181,8 @@ export function createTasks(store, home, gemini) {
     }
     // Cancellation and close both detach entries before aborting execution.
     if (closed || active.get(id) !== entry) return;
+    // Not final either while the service is still going to fetch the result by itself.
+    if (accountId && fields.remoteState === 'unknown' && gemini?.recovery?.(entry.task)) status = 'interrupted';
     transition(entry.task, status, fields);
     active.delete(id);
   }
@@ -356,8 +358,13 @@ export function createTasks(store, home, gemini) {
     }
   }
 
-  // What a queued task is waiting for. Derived when read, never stored.
+  // What a queued task is waiting for, or whether an unknown result is still being fetched.
+  // Derived when read, never stored.
   function annotate(task) {
+    if (task?.status === 'interrupted' && task.accountId && !active.has(task.id)) {
+      const recovery = gemini?.recovery?.(task);
+      return recovery ? { ...task, recovery } : task;
+    }
     // Only account work ever waits for another task; local tools start at once.
     if (task?.status !== 'queued' || !task.accountId) return task;
     const { accountId } = task;
@@ -415,6 +422,14 @@ export function createTasks(store, home, gemini) {
     });
   }
 
+  // Replies lost in a known conversation: nothing blocks, the service just fetches them again.
+  function lostReplies() {
+    return (gemini?.lostReplies?.() ?? []).map(row => {
+      const task = store.get(row.taskId);
+      return { ...row, ...(task && { tool: task.tool, operation: task.input.operation, submittedAt: task.createdAt }) };
+    });
+  }
+
   // Looks once at what became of an unresolved submission and closes its task when that is known.
   // Reads only: the request is never sent again.
   function checkPending(id) {
@@ -432,12 +447,19 @@ export function createTasks(store, home, gemini) {
     let progress;
     // Its own folder: an earlier attempt may have left a file of the same name.
     const folder = path.join(id, 'reconciled-' + Date.now());
-    const { outcome, finding, result, error } = await gemini.settlePending(task, {
+    const { outcome, finding, result, error, progress: left } = await gemini.settlePending(task, {
       onProgress(value) { progress = value; },
       writeArtifact: (name, data) => saveArtifact(artifactHome, folder, name, data),
     });
     const close = (status, fields) => transition(store.get(id), status,
-      { error: undefined, remoteState: undefined, retryable: undefined, progress, ...fields, reconciledAt: new Date().toISOString() });
+      { error: undefined, remoteState: undefined, retryable: undefined, recovery: undefined, progress, ...fields,
+        reconciledAt: new Date().toISOString() });
+    // Given up: the outcome stays unknown, and the task keeps saying where to look.
+    if (outcome === 'abandoned') {
+      const current = store.get(id);
+      transition(current, 'interrupted', { error, remoteState: 'unknown', retryable: false,
+        progress: { ...current.progress, ...left }, recovery: { state: 'gaveUp', at: new Date().toISOString() } });
+    }
     if (outcome === 'done') close('succeeded', { result });
     if (outcome === 'failed') {
       close(error?.unsettled ? 'interrupted' : 'failed', { error: error.message, remoteState: error.remoteState ?? 'completed', retryable: false });
@@ -454,7 +476,7 @@ export function createTasks(store, home, gemini) {
     if (watch || closed) return;
     watch = setInterval(() => {
       let rows = [];
-      try { rows = pendingSubmissions(); } catch { /* Tried again next round. */ }
+      try { rows = [...pendingSubmissions(), ...lostReplies()]; } catch { /* Tried again next round. */ }
       for (const { taskId, automatic, submittedAt, checks, checkedAt } of rows) {
         if (!automatic || !submittedAt || checking.has(taskId) || active.has(taskId)) continue;
         const age = Date.now() - Date.parse(submittedAt);
@@ -507,5 +529,5 @@ export function createTasks(store, home, gemini) {
   }
 
   return { describe, setEnabled, listTools, submit, getTask, list: listTasks, cancel, removeConversations,
-    pendingSubmissions, checkPending, watchPending, releasePending, close };
+    pendingSubmissions, lostReplies, checkPending, watchPending, releasePending, close };
 }
