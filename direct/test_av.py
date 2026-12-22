@@ -13,6 +13,7 @@ from gemini_webapi.constants import MODEL_HEADER_KEY, Endpoint, GRPC
 
 import media
 import test_worker
+from features import av
 from test_worker import Response, Wire, worker
 from vault import Vault
 
@@ -204,6 +205,34 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(self.read()["result"]["state"], "failed")
         self.wire.native = reply(video_card(VIDEO_URL), "I can't generate videos like that.")
         self.assertEqual(self.read()["result"]["state"], "completed")
+
+    def test_a_reported_generation_failure_ends_the_wait(self):
+        observed = ("这次音乐生成没有成功完成，请稍后再试一次。"
+                    "如果你需要，我也可以先帮你写一份适合 Indie Pop 的中文歌词和编曲灵感。")
+        self.song()
+        self.wire.native = reply(text=observed)
+        result = self.read("gemini.music")["result"]
+        self.assertEqual((result["state"], result["notice"]), ("failed", observed))
+        self.wire.native = reply(music_card(SONG_URL), observed)
+        self.assertEqual(self.read("gemini.music")["result"]["state"], "completed")
+        self.state = self.enroll("beta")
+        self.call("beta", operation="submit", tool="gemini.video", kind="generate", prompt="海浪",
+                  requestId="v", aspectRatio="16:9")
+        self.wire.native = reply(text="这次视频生成没有成功完成，请稍后再试一次。")
+        result = self.call("beta", operation="read", tool="gemini.video", externalConversationId=CID)["result"]
+        self.assertEqual(result["state"], "failed")
+
+    def test_only_outright_failures_count(self):
+        for text in ("未能成功生成视频。", "抱歉，没能成功为你生成这首歌。", "音乐生成失败，请重试。", "出了点问题。请重试。",
+                     "I couldn’t generate that song.", "Sorry, music generation failed.", "Something went wrong.",
+                     "I can’t create that video."):
+            self.assertTrue(av.gave_up(text), text)
+        for text in ("", "正在生成，请稍候", "音乐生成尚未完成，请稍候。", "视频还没有成功生成，请再等等。",
+                     "正在为你创作。如果生成失败，请稍后再试。", "生成可能失败，请耐心等待。",
+                     "这首歌没有副歌，正在生成。", "讲一个追梦失败又重来的故事，正在生成。", "生成没有结束，请稍候。",
+                     "Your song is being generated. If generation failed, try again.",
+                     "I'm creating your video. It may take a few minutes."):
+            self.assertFalse(av.gave_up(text), text)
 
     def test_download_problems_are_reported_without_addresses(self):
         self.video()

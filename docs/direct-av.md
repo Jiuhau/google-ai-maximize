@@ -41,7 +41,9 @@ node src/accounts-cli.js accept alpha gemini.video get --record <记录编号>
 ## 等待与中断
 
 - 发送后立即在本机加密状态登记会话，然后每 15 秒只读查一次，查询之间不占账号。任务 `progress` 中给出 ID、状态和已等时间。
-- `mediaState` 为 `completed`、`failed`（Google 明确拒绝或限额）时结束。最多等 10 分钟；超时、登录失效、连续 10 次读取失败或 3 次下载失败时返回当前状态和 `notice`，之后用 `get` 取回。账号被其他任务占用不计入失败次数。
+- 出片即成功结束。Google 明确拒绝、限额或回复生成失败时，生成和 `get` 都以任务失败结束（`remoteState=completed`），错误里带 Gemini 的回复，`progress` 里有 `mediaState=failed` 和 ID。额度可能已用掉，账号上不留未决标记，服务不自动重发；要再试请换 `requestId`。
+- 失败靠回复文字识别（`direct/features/av.py` 的 `DECLINED` 和 `FAILED`），有成片时以成片为准。只抓到过「这次音乐生成没有成功完成，请稍后再试一次。」这一句失败原文，其他中英文说法是推定的；「如果生成失败」「尚未完成」这类句子仍算生成中。
+- 最多等 10 分钟；超时、登录失效、连续 10 次读取失败或 3 次下载失败时返回当前状态和 `notice`，之后用 `get` 取回。账号被其他任务占用不计入失败次数。
 - 服务重启后任务显示 `interrupted`。用 `progress` 里的 ID 执行 `get`，不要换请求号重发。
 - 回复流中途中断时，沿用流里已给出的会话 ID 继续读取。连会话 ID 都没有时保持未决，阻止该账号的新提交，不重发。
 

@@ -237,7 +237,6 @@ test('other tasks holding the account do not end the wait', async t => {
 test('waiting limits, refusals and failed downloads end with a readable state', async t => {
   for (const [remote, options, state, notice] of [
     [{ state: 'generating' }, { mediaWaitMs: 80 }, 'generating', /仍在生成。 稍后用 videoId 执行 get 回读，不要重发/],
-    [{ state: 'failed' }, {}, 'failed', /说明 failed/],
     [{ state: 'downloadFailed' }, {}, 'downloadFailed', /说明 downloadFailed 稍后用 videoId/],
   ]) {
     const f = fixture(t, remote, options);
@@ -249,6 +248,34 @@ test('waiting limits, refusals and failed downloads end with a readable state', 
     assert.ok(result.videoId);
     assert.equal(result.artifacts, undefined);
     assert.equal(f.sends().length, 1);
+  }
+});
+
+test('a generation Gemini gave up on fails the task and any later read, without resending', async t => {
+  for (const [name, operation, key, label] of [[music, 'song', 'musicId', '这首音乐'], [video, 'generate', 'videoId', '这段视频']]) {
+    const f = fixture(t, { state: 'failed' });
+    const { tasks } = f.boot();
+    const input = { operation, prompt: 'x', requestId: 'r' };
+    const task = await run(tasks, name, input);
+    const check = failed => {
+      assert.deepEqual([failed.status, failed.remoteState, failed.result], ['failed', 'completed', undefined]);
+      assert.match(failed.error, new RegExp(label + '（Gemini 回复：说明 failed）。没有文件，额度可能已用掉；服务不会自动重发'));
+      assert.equal(failed.progress.mediaState, 'failed');
+      assert.equal(failed.progress.externalConversationId, cid);
+    };
+    check(task);
+    const id = task.progress[key];
+    assert.ok(id);
+    const read = await run(tasks, name, { operation: 'get', [key]: id });
+    check(read);
+    assert.equal(read.progress[key], id);
+    // The same request returns the same task, and the account is free for the next one.
+    assert.equal((await tasks.submit(name, input)).id, task.id);
+    assert.equal(f.sends().length, 1);
+    f.update({ state: 'completed', bytes: (name === video ? mp4() : mp3()).toString('base64') });
+    assert.equal((await run(tasks, name, { operation: 'get', [key]: id })).result.mediaState, 'completed');
+    assert.equal((await run(tasks, name, { ...input, requestId: 'r2' })).status, 'succeeded');
+    assert.equal(f.sends().length, 2);
   }
 });
 

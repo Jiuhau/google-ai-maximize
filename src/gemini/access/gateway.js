@@ -495,6 +495,16 @@ export function createAccess(home, provider, definitions, {
       throw failure(503, 'Gemini 没能生成这份音频概览' + said
         + '。没有音频文件，这次发起可能已计入用量；服务不会自动重发。', 'completed');
     }
+    // The same for music and video, whether the wait or a later read finds out.
+    if (Object.hasOwn(renderKeys, name) && result.mediaState === 'failed') {
+      const key = renderKeys[name];
+      // Only an error message survives a failed task, so the state and ID go into its progress.
+      context.onProgress?.({ [key]: result[key], externalConversationId: result.externalConversationId,
+        mediaState: 'failed', checkedAt: new Date().toISOString() });
+      const said = result.notice ? '（Gemini 回复：' + result.notice.slice(0, 300) + '）' : '';
+      throw failure(503, 'Gemini 没能生成这' + (name === 'gemini.video' ? '段视频' : '首音乐') + said
+        + '。没有文件，额度可能已用掉；服务不会自动重发。', 'completed');
+    }
     return result;
   }
 
