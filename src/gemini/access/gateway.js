@@ -505,6 +505,16 @@ export function createAccess(home, provider, definitions, {
       throw failure(503, 'Gemini 没能生成这' + (name === 'gemini.video' ? '段视频' : '首音乐') + said
         + '。没有文件，额度可能已用掉；服务不会自动重发。', 'completed');
     }
+    // The wait ended without an answer. That is neither success nor failure, so the task ends
+    // interrupted, as after a restart, and its progress keeps the ID to read back.
+    if (Object.hasOwn(renderKeys, name) && !queries.has(raw.operation)
+        && ['generating', 'unknown', 'downloadFailed'].includes(result.mediaState)) {
+      const key = renderKeys[name];
+      context.onProgress?.({ [key]: result[key], externalConversationId: result.externalConversationId,
+        mediaState: result.mediaState, checkedAt: new Date().toISOString() });
+      throw Object.assign(failure(503, '结果未定，还没有拿到文件：' + (result.notice
+        ?? '稍后用 ' + key + ' 执行 get 回读，不要重发。') + key + '=' + result[key], 'unknown'), { unsettled: true });
+    }
     return result;
   }
 

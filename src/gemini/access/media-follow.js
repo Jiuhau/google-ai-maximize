@@ -10,10 +10,14 @@ export async function followMedia(started, key, { read, describe, onProgress, re
   let latest = started;
   let failures = 0;
   let lost = 0;
+  let gone = 0;
   const progress = () => onProgress?.({ [key]: id, externalConversationId: started.externalConversationId,
     [field]: latest[field], elapsedSeconds: Math.round((Date.now() - begun) / 1000),
     checkedAt: new Date().toISOString() });
-  const pause = notice => ({ ...latest, notice: notice + ' 稍后用 ' + key + ' 执行 get 回读，不要重发。' });
+  // Gemini's own words stay in the notice: they often explain why nothing arrived.
+  const pause = notice => ({ ...latest, notice: notice
+    + (latest.notice && latest.notice !== notice ? '（Gemini 回复：' + latest.notice.slice(0, 300) + '）' : '')
+    + ' 稍后用 ' + key + ' 执行 get 回读，不要重发。' });
   progress();
   releaseAccount?.();
   while (Date.now() - begun < waitMs) {
@@ -29,8 +33,11 @@ export async function followMedia(started, key, { read, describe, onProgress, re
       continue;
     }
     progress();
-    if (active ? latest[field] !== active : ['completed', 'failed'].includes(latest[field])) return latest;
+    if (active ? latest[field] !== active : latest[field] === 'completed') return latest;
+    // A reply can be over moments before its file is attached, so a media failure needs a second look.
+    gone = !active && latest[field] === 'failed' ? gone + 1 : 0;
+    if (gone >= 2) return latest;
     if (latest.mediaState === 'downloadFailed' && ++lost >= 3) return pause(latest.notice ?? '成片下载失败。');
   }
-  return pause(pending);
+  return gone ? latest : pause(pending);
 }
