@@ -9,7 +9,8 @@ export const longrunOperations = Object.freeze({
 // Results still running when the request returns, followed by `get` until they leave `active`.
 export const longrunFollows = Object.freeze({
   'gemini.podcast': { operation: 'generate', key: 'podcastId', field: 'podcastState', active: 'generating',
-    waitMs: 40 * 60_000, pending: '音频概览仍在生成。' },
+    waitMs: 15 * 60_000,
+    pending: '超过 15 分钟仍未生成，通常已经失败，可稍后用 get 回读确认。' },
   'gemini.agent': { operation: 'start', key: 'agentId', field: 'agentState', active: 'running',
     waitMs: 30 * 60_000, pending: '任务仍在进行。' },
 });

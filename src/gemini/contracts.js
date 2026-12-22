@@ -125,7 +125,7 @@ const operationNotes = {
   'research.plan': 'review 默认；auto 须 authorizationId，禁止素材及来源；review 禁 authorizationId',
   'analyze.analyze': 'inputRefs/sourceRefs 至少一项非空；直连账号只收一个 inputRefs，可直接填本机 TXT/PDF/PNG 绝对路径',
   'analyze.followUp': '直连账号须再次给出同一个文件的 inputRefs',
-  'podcast.generate': 'researchId（本服务做过的调研，仅订阅直连）或 inputRefs/sourceRefs 至少一项；直连不接受其他选项，通常数分钟到数十分钟，中断后用 get 回读，不要重发',
+  'podcast.generate': 'researchId（本服务做过的调研，仅订阅直连）或 inputRefs/sourceRefs 至少一项；直连不接受其他选项，最多等 15 分钟，超过通常已经失败；interrupted 表示结果未定，用 get 回读，不要重发',
   'image.edit': '编辑已有成品须 expectedVersionId',
   'image.blend': 'imageRefs 至少两项',
   'video.edit': '编辑已有成品须 expectedVersionId',
@@ -178,7 +178,7 @@ const directParams = {
     set: { model: auto, aspectRatio: choice('16:9', '9:16').optional() }, note: 'prompt 不超过 8000 字节' },
   'podcast.generate': { hide: ['inputRefs', 'prompt', 'language', 'durationSeconds', 'style'],
     set: { model: auto, researchId: text }, replacesNote: true,
-    note: '只能用本服务做过的调研 researchId；通常数分钟到数十分钟，中断后用 get 回读，不要重发' },
+    note: '只能用本服务做过的调研 researchId；最多等 15 分钟，超过通常已经失败；interrupted 表示结果未定，用 get 回读，不要重发' },
   'learning.storybook': { hide: ['inputRefs'], set: { pageCount: upTo(10) }, note: 'prompt 不超过 16000 字节' },
   'learning.quiz': { hide: ['inputRefs'], set: { questionCount: upTo(50) }, note: 'prompt 不超过 16000 字节' },
   'learning.flashcards': { hide: ['inputRefs'], set: { cardCount: upTo(100) }, note: 'prompt 不超过 16000 字节' },
@@ -326,7 +326,7 @@ export const definitions = [
     instrumental: op({ prompt: text, ...opt({ genre: text, durationSeconds: positive, model: text }) }),
     get: query({ musicId: text }),
   }),
-  define('podcast', '创作', '基于一份深度调研报告生成音频概览；可能要等几十分钟，目前 Google 端成功率低。', {
+  define('podcast', '创作', '基于一份深度调研报告生成音频概览；最多等 15 分钟，目前 Google 端成功率低。', {
     generate: op({ ...materials, ...opt({ researchId: text, prompt: text, language: text, durationSeconds: positive, style: text, model: text }) },
       (value, ctx) => { if (value.researchId === undefined) requireMaterials(value, ctx); }),
     get: query({ podcastId: text }),
