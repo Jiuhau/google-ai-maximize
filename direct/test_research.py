@@ -162,11 +162,12 @@ class ResearchTests(unittest.TestCase):
         self.wire.registry = [[model, name, *([None] * 15), number] for model, name, number in (
             ("abc", "Flash", 1), (media.AUTO_MODE, "Auto mode", 6))]
 
-    def test_auto_plan_and_confirmation_name_the_automatic_mode(self):
+    def test_auto_plan_and_confirmation_name_no_mode(self):
+        # See worker.handle: the automatic mode made a real confirmation fail.
         self.automatic_registry()
         self.assertTrue(self.plan()["ok"])
         self.assertTrue(self.confirm()["ok"])
-        self.assertEqual(self.wire.modes, [(media.AUTO_MODE, 6)] * 2)
+        self.assertEqual(self.wire.modes, [(None, 1)] * 2)
         self.assertEqual([tool for _, tool in self.wire.prompts], [1, 1])
 
     def test_research_keeps_a_chosen_model(self):

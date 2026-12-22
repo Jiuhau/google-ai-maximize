@@ -327,8 +327,10 @@ async def handle(request, limit, announce=None):
                     return await research.read(client, vault, state, data, state["research"][
                         data["externalConversationId"]], now)
                 record = previous and state["research"][data["externalConversationId"]]
-                model = select_model(record["model"] if record else data.get("model", "Auto"), models) \
-                    or media.auto_model(models)
+                # Auto deliberately names no mode here, unlike the web client: with the
+                # automatic mode the confirmation was answered by a light model that
+                # refused to start the research (Ultra, 2026-12-23).
+                model = select_model(record["model"] if record else data.get("model", "Auto"), models)
                 return await research.submit(
                     client, vault, state, data, record, model,
                     lambda key, mark: dispatch_gate(client, vault, state, expected, key, mark), now)
