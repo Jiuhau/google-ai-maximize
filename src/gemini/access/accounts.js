@@ -33,6 +33,7 @@ export const directAlias = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/)
 export const directOperations = Object.freeze({
   'gemini.chat': ['new', 'continue'],
   'gemini.research': ['run', 'followUp', 'status', 'get'],
+  'gemini.learning': ['storybook', 'quiz', 'flashcards'],
 });
 export const directIdentity = z.string().regex(/^[a-f0-9]{64}$/);
 
@@ -54,6 +55,7 @@ export function directProbeReason(error) {
     case 'DUPLICATE_SUBMISSION': return 'Previous verification or submission requires review';
     case 'TURN_MISMATCH': return 'SDK conversation turn changed';
     case 'INVALID_RESPONSE': return 'SDK probe returned invalid evidence';
+    case 'UNUSABLE_REPLY': return 'Gemini replied but the result is unusable; quota was used';
     default: return 'SDK account probe failed. Check existing dedicated SDK session configuration.';
   }
 }

@@ -202,7 +202,7 @@ async def authenticated_account(vault, state):
         yield client
 
 
-async def send_once(client, chat, prompt, before_post, *, deep_research=False):
+async def send_once(client, chat, prompt, before_post, *, deep_research=False, refusable=False, timeout=100):
     session = client.client
     session.before_post = before_post
     client.generating = True
@@ -211,11 +211,11 @@ async def send_once(client, chat, prompt, before_post, *, deep_research=False):
     # 2.1.1 forwards this kwarg through send_message into @running(retry=5).
     # BoundSession independently caps the number of generation requests.
     try:
-        async with asyncio.timeout(100):
+        async with asyncio.timeout(timeout):
             return await chat.send_message(prompt, deep_research=deep_research, current_retry=0)
     except UsageLimitExceededError:
-        # An explicit refusal from Google. Only research treats it as definitive.
-        if deep_research:
+        # An explicit refusal from Google. Research and learning treat it as definitive.
+        if deep_research or refusable:
             raise Failure("QUOTA_EXHAUSTED", "Gemini declined: usage limit reached.") from None
         raise
     except Exception:

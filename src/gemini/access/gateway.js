@@ -410,6 +410,11 @@ export function createAccess(home, provider, definitions, {
       } catch (error) {
         const diagnostic = account.transport === 'gemini-webapi' ? directProbeReason(error) : permissionDiagnostic(error);
         if (readOnly) throw failure(503, diagnostic ?? 'Gemini query failed');
+        // The direct transport got a complete reply it cannot use: no reconciliation needed.
+        if (error?.remoteState === 'settled') {
+          history.clear(account);
+          throw failure(503, diagnostic ?? 'Gemini result unusable');
+        }
         if (error?.remoteState === 'notStarted') {
           history.clear(account);
           throw failure(503, diagnostic ? 'Gemini submission did not start. ' + diagnostic : 'Gemini submission did not start');
