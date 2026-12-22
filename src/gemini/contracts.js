@@ -114,7 +114,7 @@ const query = fields => op(fields, undefined, true);
 // JSON Schema cannot express superRefine callbacks. Describe the selected
 // operations' requirements so clients can construct a valid request.
 const operationNotes = {
-  'research.run': '自动确认计划并等到报告完成，通常 5–20 分钟；进行中的任务 progress 含 researchId，中断后用 get 回读，不要重发',
+  'research.run': '自动确认计划并等到报告完成，通常 4–9 分钟，个别更久；进行中的任务 progress 含 researchId，中断后用 get 回读，不要重发',
   'research.followUp': 'expectedTurnId 取上次结果的 turnId',
   'music.get': '直连账号按 musicId 回读成片，不重新生成；生成任务以 interrupted 结束时表示结果未定，用 progress 里的 musicId 回读',
   'video.get': '直连账号按 videoId 回读成片，不重新生成；生成任务以 interrupted 结束时表示结果未定，用 progress 里的 videoId 回读',
@@ -230,6 +230,8 @@ function define(id, group, description, specs) {
   const operations = Object.keys(specs);
   return {
     name: 'gemini.' + id, group, description, operations,
+    // One operation's fields and notes, for the command line help.
+    viewOf: (operation, published) => view(id, operation, specs[operation], published),
     schemaFor(selected, published) {
       if (!Array.isArray(selected) || !selected.length || selected.some(name => !operations.includes(name))) {
         throw new Error('必须指定至少一个已定义操作');

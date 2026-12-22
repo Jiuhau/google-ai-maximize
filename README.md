@@ -1,12 +1,14 @@
 # Google AI Maximize
 
-在 Windows 本机管理 Gemini Apps 账号、额度和任务。命令行、HTTP、MCP 共用同一份记录和开关。**新安装默认只有本地回显 `test.echo` 可调用。** 要查当前账号能做什么，运行 `node src/main.js tools --available`，再看对应操作。
+在 Windows 本机管理 Gemini Apps 账号、额度和任务。命令行、HTTP、MCP 共用同一份记录和开关。**新安装默认只有本地回显 `test.echo` 可调用。** 要查当前账号能做什么，运行 `node src/main.js tools --available`，再用 `node src/main.js help <工具名>` 看对应操作。
+
+**服务已经在运行、只想用命令行**：看[上手说明](docs/cli-quickstart.md)。每个工具的字段和可复制示例见[字段表](docs/cli-tools.md)。
 
 13 项 Gemini 工具已接入统一的任务与账号管理框架，各项已有受限的网页操作实现。所有 Gemini 操作仍待真实账号逐项验收，公开代码不附带已放行账号。网页执行依赖用户授权的 BrowserSkill 访问 Gemini Apps；独立 Gemini SDK 直连已接入文本新建、同一会话续聊、[深度调研](docs/direct-research.md)、[联网搜索和文件分析](docs/direct-find.md)、[图片、画布、幻灯片](docs/direct-media.md)、[音乐与视频](docs/direct-av.md)和[学习工具](docs/direct-learning.md)，需完成专用登录、账号和费用资格验收。反重力额度、付费 API 和匿名网关均不作为替代执行入口。
 
 ## 本机 Gemini SDK 直连
 
-本轮仅供 Windows 本机个人使用，未发布。独立的 Gemini-API 2.1.1（AGPL-3.0）通过 Python 3.13 子进程调用，Node 24 的任务、账号、额度和操作开关沿用原框架。实际支持 `gemini.chat` 的 `new` 和 `continue`，逻辑模型为 Auto，无需开启网页控制。
+仅供 Windows 本机个人使用。独立的 Gemini-API 2.1.1（AGPL-3.0）通过 Python 3.13 子进程调用，Node 24 的任务、账号、额度和操作开关沿用原框架。逻辑模型为 Auto，无需开启网页控制。各工具支持哪些操作见[下面的能力表](#4-查看-13-项能力)。
 
 在该项目目录安装依赖（已安装可跳过）。
 
@@ -48,7 +50,7 @@ $env:GAM_HOME = Join-Path $env:LOCALAPPDATA 'Google AI Maximize Direct'
 node src\main.js tool gemini.podcast on
 ```
 
-已通过隔离 CLI → Node → Python → 实装 SDK 两轮续聊及重复请求联测，HTTP 末端由脱敏 Wire 响应，执行了真实 SDK 的协议和 DPAPI。真实本机检查返回缺专用登录；尚无真实订阅额度或生成验收。复现隔离验证使用 `node direct/e2e.mjs`。
+已通过隔离 CLI → Node → Python → 实装 SDK 两轮续聊及重复请求联测，HTTP 末端由脱敏 Wire 响应，执行了真实 SDK 的协议和 DPAPI。复现隔离验证使用 `node direct/e2e.mjs`。真实订阅账号的验收结果写在各分工具文档里。
 
 ## 首次使用前的准备
 
@@ -74,7 +76,7 @@ node src/accounts-cli.js tasks-connect <账号>
 
 ## 1. 先在本机跑通任务
 
-需要 Windows、Node.js 24.14+ 和本项目源码。在项目目录打开 PowerShell。建议首次试用单独的数据目录，避免复用已有账号和任务。下例目录应为空，两个终端须使用同一路径。
+需要 Windows、Node.js 24.14+ 和本项目源码。在项目目录打开 PowerShell，系统自带的 5.1 和 PowerShell 7 都可以；5.1 发中文前必须设下面的 `$OutputEncoding`，也不能把 JSON 直接写在命令行上（[说明](docs/cli-quickstart.md#7-参数放文件里和编码)）。建议首次试用单独的数据目录，避免复用已有账号和任务。下例目录应为空，两个终端须使用同一路径。
 
 ```powershell
 $env:GAM_HOME = Join-Path $env:LOCALAPPDATA 'Google AI Maximize Trial'
@@ -94,7 +96,7 @@ node src/main.js list
 node src/main.js get "<上一步返回的任务 id>"
 ```
 
-若仍在排队，稍后再查。成功时 `result.text` 返回“你好”，`result.artifact` 给出本地文件路径。全程无需 Google 账号。
+`run` 会直接打印结果：`result.text` 返回“你好”，`result.artifact` 给出本地文件路径。耗时长的任务先返回任务号，加 `--wait` 可以一直等到出结果。全程无需 Google 账号。
 
 ## 2. 登记账号、检查额度及开启服务
 
@@ -167,25 +169,27 @@ $proposal | ConvertTo-Json -Depth 5 -Compress | node src/consent-cli.js
 
 ## 4. 查看 13 项能力
 
-工具名在 CLI 中使用 `gemini.` 前缀，操作通过 JSON 的 `operation` 字段选择。下表列出目前已经编写并接入的受限执行路径。**13 项均尚未通过真实账号验收**，具体模式、控件、文件和独立扣量实测通过后才可按操作开放。请求必须匹配该操作的实际支持范围，无法核验时会拒绝。统一接入及可用性检查见[号池接入说明](docs/pool-connect.md)。
+工具名在 CLI 中使用 `gemini.` 前缀，操作通过 JSON 的 `operation` 字段选择。下表是订阅直连账号实现的操作，字段和示例见[字段表](docs/cli-tools.md)。每个操作要在账号上单独登记验收才开放，当前能调什么以 `tools --available` 为准。
 
-| 能力 | 已实现的操作及限制 |
-| --- | --- |
-| 对话 `chat` | `new`、`continue`，原生新建和续聊，保存会话及轮次。自定义标题和语言未支持。[说明](docs/chat-troubleshooting.md) |
-| 联网查询 `search` | `search`，要求原生来源及行内引用对应。未支持日期、域名、来源数量及云端来源筛选。 |
-| 深度调研 `research` | `plan`、`revisePlan`、`confirmPlan`、`status`、`get`、`cancel`、`export`，人工审阅计划、版本校验及当前报告 Markdown 导出。自动启动、附件、云端来源、历史版本和 PDF/DOCX 导出未支持。[说明](docs/research.md) |
-| 文件分析 `analyze` | `analyze`、`followUp`，单份 TXT/PDF/PNG，续问需重新明确授权同一附件；TXT 引用回核原文，PDF/PNG 定位由模型报告。多附件、云端来源和全文覆盖未支持。[搜索与分析](docs/find.md) |
-| 图片 `image` | `generate`、`edit`、`blend`，单张 PNG；编辑及融合上传已登记 PNG。遮罩、数量、尺寸、多历史版本及其他格式未支持。 |
-| 视频 `video` | `generate`，可选 PNG 参考，回收 MP4 并检查基本容器及轨道；编辑、GIF、自定义时长和分辨率未支持，待验真实播放。 |
-| 音乐 `music` | `song`、`instrumental`，原生模式，回收 PCM WAV。歌词、语言、风格、时长及其它格式未支持。 |
-| 播客 `podcast` | `generate`，专用 Audio Overview 入口，TXT 素材和 PCM WAV。多文档、云端来源、语言、时长、风格、文稿未支持。[媒体四项说明](docs/media.md) |
-| 画布 `canvas` | `create`、`get`，原生文档或源码及对象版本，保存原文。编辑、版本列表、运行、部署及分享未支持。 |
-| 幻灯片 `slides` | `create`、`get`、`export`，原生对象和独立页面，已有 PDF 下载。修改、版本列表、PPTX 及指定页编辑未支持。 |
-| 学习 `learning` | `storybook`、`quiz`、`flashcards`，故事图、单选或判断及双面卡片，需原生对象。原生评分和翻卡交互尚待验收。[工作室三项说明](docs/studio.md) |
-| 多步任务 `agent` | `status`，指定已绑定 Task 线程只读状态；持续 Agent 会话中的各次运行无法独立绑定。启动、确认动作、补充输入、获取详情和取消未支持。 |
-| 云端计划 `schedule` | `list`，已识别原生列表记录及状态，覆盖范围不完整，类型、时区和运行时间可能未知。新增、详情、历史、更新、启停和删除未支持。[任务与计划](docs/automation.md) |
+| 能力 | 直连操作 | 交付物和限制 |
+| --- | --- | --- |
+| 对话 `chat` | `new`、`continue` | 文本，保存会话和轮次 |
+| 联网查询 `search` | `search` | 回答和来源链接；域名、日期、数量只写进提示词，不保证。[说明](docs/direct-find.md) |
+| 文件分析 `analyze` | `analyze`、`followUp` | 单个 TXT/PDF/PNG。[说明](docs/direct-find.md) |
+| 深度调研 `research` | `run`、`followUp`、`status`、`get` | 报告正文和来源；分步审阅计划、取消、导出不支持。[说明](docs/direct-research.md) |
+| 图片 `image` | `generate`、`edit`、`blend` | 每次一张图片文件；`edit`、`blend` 只做过离线测试。[说明](docs/direct-media.md) |
+| 画布 `canvas` | `create`、`get` | 源码或文档；编辑和版本列表不支持。[说明](docs/direct-media.md) |
+| 幻灯片 `slides` | `create`、`get` | 画布源码，不是 PPTX 或 PDF。[说明](docs/direct-media.md) |
+| 视频 `video` | `generate`、`get` | MP4；编辑和 GIF 不支持。[说明](docs/direct-av.md) |
+| 音乐 `music` | `song`、`instrumental`、`get` | MP3。[说明](docs/direct-av.md) |
+| 学习 `learning` | `storybook`、`quiz`、`flashcards` | 故事页、题目、卡片。[说明](docs/direct-learning.md) |
+| 播客 `podcast` | `generate`、`get` | 本机正式服务目前关闭。[说明](docs/direct-tasks.md#播客) |
+| 多步任务 `agent` | `start`、`status`、`get` | 只查询和整理信息；`start` 需本地授权。[说明](docs/direct-tasks.md) |
+| 云端计划 `schedule` | `create`、`list`、`get`、`update`、`pause`、`resume`、`delete` | 只做一次性提醒；写操作需本地授权，新建需关联 Google Tasks。[说明](docs/direct-tasks.md) |
 
-对于需要既有 Task 的 `agent.status`，先正常停止服务，确认对应账号已启用且该操作已验收，然后从本人选择的原生 Task 线程地址取得实际线程 ID，在本机终端绑定。
+网页账号（BrowserSkill）另有一套受限实现，尚未通过真实账号验收，范围见[号池接入说明](docs/pool-connect.md)，分项说明见[对话](docs/chat-troubleshooting.md)、[调研](docs/research.md)、[搜索与分析](docs/find.md)、[媒体四项](docs/media.md)、[工作室三项](docs/studio.md)、[任务与计划](docs/automation.md)。
+
+网页账号的 `agent.status` 需要先绑定既有 Task：正常停止服务，确认对应账号已启用且该操作已验收，然后从本人选择的原生 Task 线程地址取得实际线程 ID，在本机终端绑定。
 
 ```powershell
 Read-Host 'Task thread ID' | node src/agent-bind-cli.js demo

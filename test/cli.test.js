@@ -62,6 +62,10 @@ test('CLI maps commands, reads stdin and handles failures safely', async t => {
       return;
     }
     res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/tasks' && req.method === 'GET') {
+      res.end(JSON.stringify({ tasks: [{ id: token, tool: 'test.echo', status: 'succeeded', input: {} }] }));
+      return;
+    }
     res.end(JSON.stringify({ ok: true, echoedCredential: token }));
   });
   server.listen(0, '127.0.0.1');
@@ -87,8 +91,12 @@ test('CLI maps commands, reads stdin and handles failures safely', async t => {
     assert.equal(result.code, 0, result.stderr);
     assert.equal(result.stderr, '');
     const parsed = JSON.parse(result.stdout);
-    assert.equal(parsed.ok, true);
-    assert.equal(parsed.echoedCredential, '[redacted]');
+    if (argv[0] === 'list') {
+      assert.equal(parsed.tasks[0].id, '[redacted]');
+    } else {
+      assert.equal(parsed.ok, true);
+      assert.equal(parsed.echoedCredential, '[redacted]');
+    }
     assert.deepEqual(requests.at(-1), {
       method, path: endpoint, auth: 'Bearer ' + token, body,
     });
@@ -132,7 +140,7 @@ test('CLI maps commands, reads stdin and handles failures safely', async t => {
 
   const invalidJson = await invoke(home, ['run', 'test.echo', '{']);
   assert.equal(invalidJson.code, 1);
-  assert.equal(JSON.parse(invalidJson.stderr).error, 'Invalid JSON input.');
+  assert.match(JSON.parse(invalidJson.stderr).error, /^Invalid JSON input\.（第 1 行第 2 列附近/);
 
   const help = await invoke(home, ['--help']);
   assert.equal(help.code, 0);

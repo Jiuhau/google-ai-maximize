@@ -26,6 +26,8 @@ node src/accounts-cli.js accept personal gemini.image generate --record <记录�
 
 `get` 只读回读本绑定自己创建的会话，额度用完时仍可用。
 
+字段和命令示例见字段表：[图片](cli-tools.md#geminiimage)、[画布](cli-tools.md#geminicanvas)、[幻灯片](cli-tools.md#geminislides)。
+
 ## 一次调用的流程
 
 1. Node 探测额度和扣费状态，不合格不发送。

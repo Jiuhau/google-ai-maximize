@@ -2,7 +2,7 @@
 
 ## 发现工具
 
-下表按分组列出候选工具的名称，统一带 `gemini.` 前缀。每个候选都定义了操作和参数校验。当前账号准入层只处理聊天，任何真实操作都须独立验收。
+下表按分组列出候选工具的名称，统一带 `gemini.` 前缀。每个候选都定义了操作和参数校验。订阅直连账号支持的操作见[字段表](cli-tools.md)，任何真实操作都须按账号独立验收。
 
 | 分组 | 候选名称 |
 | --- | --- |
@@ -26,7 +26,7 @@
 
 ## 任务与恢复
 
-受理成功返回任务 `id`。用 CLI 的 `get <id>`、HTTP 的 `GET /tasks/<id>` 或 MCP 资源 `tasks:///<id>` 查询。任务 ID、请求键和会话 ID 各有用途，不能互换。
+受理成功返回任务 `id`。用 CLI 的 `get <id>`（加 `--wait` 一直等到结束）、HTTP 的 `GET /tasks/<id>` 或 MCP 资源 `tasks:///<id>` 查询。任务 ID、请求键和会话 ID 各有用途，不能互换。同一账号一次只执行一个任务，排队中的任务带 `queueReason` 说明在等哪个任务，CLI、HTTP 和 MCP 看到的相同。CLI 的等待、列表和编码用法见[上手说明](cli-quickstart.md)。
 
 - `queued` 和 `running` 分别表示已排队、正在执行。`succeeded` 时读取 `result`，`failed` 时检查 `error`。
 - `cancel <id>` 可以取消尚未执行的任务。已经开始的账号任务在本地中断时可显示 `interrupted` 和 `remoteState: unknown`，此时远端结果仍需核实。

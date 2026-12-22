@@ -66,6 +66,8 @@ export function createTasks(store, home, gemini) {
   const active = new Map();
   const pending = new Map();
   const accountQueues = new Map();
+  // The entry each account is working for right now, so a queued task can name it.
+  const holders = new Map();
   let closed = false;
 
   function setEnabled(kind, id, enabled) {
@@ -176,7 +178,11 @@ export function createTasks(store, home, gemini) {
     const { accountId } = entry.task;
     if (!accountId) return run(entry);
     const tail = accountQueues.get(accountId) ?? Promise.resolve();
-    const next = tail.then(() => Promise.race([run(entry), entry.released.promise])).finally(() => {
+    const next = tail.then(() => {
+      holders.set(accountId, entry);
+      return Promise.race([run(entry), entry.released.promise]);
+    }).finally(() => {
+      if (holders.get(accountId) === entry) holders.delete(accountId);
       if (accountQueues.get(accountId) === next) accountQueues.delete(accountId);
     });
     accountQueues.set(accountId, next);
@@ -259,7 +265,11 @@ export function createTasks(store, home, gemini) {
     return refusal(400, message);
   }
 
-  async function submit(name, input, { replayOnly = false } = {}) {
+  async function submit(name, input, options) {
+    return annotate(await accept(name, input, options));
+  }
+
+  async function accept(name, input, { replayOnly = false } = {}) {
     if (closed) throw requestError('Task scheduler is closed', 503);
     const tool = store.getTool(name);
     if (!tool) throw requestError('Tool unavailable', 404);
@@ -295,12 +305,38 @@ export function createTasks(store, home, gemini) {
     }
   }
 
+  // What a queued task is waiting for. Derived when read, never stored.
+  function annotate(task) {
+    // Only account work ever waits for another task; local tools start at once.
+    if (task?.status !== 'queued' || !task.accountId) return task;
+    const { accountId } = task;
+    const holder = holders.get(accountId);
+    let ahead = 0;
+    for (const entry of active.values()) {
+      if (entry.task.id === task.id) break;
+      if (entry !== holder && entry.task.accountId === accountId) ahead++;
+    }
+    let reason;
+    if (holder && holder.task.id !== task.id) {
+      const doing = active.get(holder.task.id) === holder ? '正在执行任务' : '正在结束已取消的任务';
+      reason = `账号 ${accountId} ${doing} ${holder.task.id}（${holder.task.tool}）`
+        + (ahead ? `，它后面还有 ${ahead} 个任务排在本任务前面` : '') + '。同一账号一次只执行一个。';
+    } else if (ahead) {
+      reason = `账号 ${accountId} 前面还有 ${ahead} 个任务在排队。`;
+    } else return task;
+    return { ...task, queueReason: reason };
+  }
+
   function getTask(id) {
-    return store.get(id);
+    return annotate(store.get(id));
+  }
+
+  function listTasks() {
+    return store.list().map(annotate);
   }
 
   function cancel(id) {
-    const task = getTask(id);
+    const task = store.get(id);
     if (!task || !['queued', 'running'].includes(task.status) || closed) return task;
     const stopped = task.accountId && task.status === 'running'
       ? transition(task, 'interrupted', { remoteState: 'unknown', retryable: false })
@@ -343,5 +379,5 @@ export function createTasks(store, home, gemini) {
     store.interrupt();
   }
 
-  return { describe, setEnabled, listTools, submit, getTask, cancel, removeConversations, close };
+  return { describe, setEnabled, listTools, submit, getTask, list: listTasks, cancel, removeConversations, close };
 }

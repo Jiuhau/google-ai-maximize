@@ -1,0 +1,398 @@
+// Field tables and copyable examples for `help <tool>` and docs/cli-tools.md.
+// Fields, required marks and limits come from the tool contracts; only the wording lives here.
+import { writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { z } from 'zod';
+import { directOperations } from './gemini/access/accounts.js';
+import { definitions } from './gemini/contracts.js';
+import { echoTool } from './tools/echo.js';
+
+const unsupported = '本机订阅直连账号不支持（只有网页账号实现过），现在调用会被拒';
+
+const meanings = {
+  accountId: '账号别名，一般不填，服务自己挑',
+  requestId: '你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符）',
+  prompt: '要 Gemini 做什么',
+  model: '模型名，一般不填；直连账号只能是 Auto',
+  conversationId: '上次结果的 result.conversationId',
+  expectedTurnId: '上次结果的 result.turnId',
+  query: '要查的问题',
+  language: '希望的回答语言，不保证',
+  domains: '只要这些网站，如 ["microsoft.com"]，不保证',
+  dateFrom: '起始日期 YYYY-MM-DD，不保证',
+  dateTo: '截止日期 YYYY-MM-DD，不保证',
+  maxSources: '最多列几个来源链接',
+  topic: '调研主题',
+  requirements: '对报告的额外要求',
+  researchId: '调研结果的 result.researchId（还在跑时看 progress.researchId），不是任务号',
+  planId: '调研计划结果的 planId',
+  expectedVersionId: '最近一次结果的 versionId',
+  versionId: '要读哪个版本，取结果里的 versionId',
+  instructions: '修改要求',
+  inputRefs: '素材引用（assets-cli.js import 返回的 ref）',
+  startMode: 'review（默认）或 auto',
+  authorizationId: '事先授权的编号',
+  confirmationId: 'consent-cli.js 签发的一次性批准编号',
+  format: '导出格式',
+  outputFormat: '回答格式',
+  imageRef: '要改的图片素材引用（先用 assets-cli.js 导入）',
+  imageRefs: '图片素材引用数组（先用 assets-cli.js 导入）',
+  maskRef: '遮罩图片素材引用',
+  videoRef: '视频素材引用',
+  sourceRef: '要编辑的素材引用',
+  aspectRatio: '宽:高，如 16:9',
+  size: '尺寸要求',
+  count: '张数',
+  durationSeconds: '时长（秒）',
+  resolution: '分辨率要求',
+  withAudio: '是否带声音',
+  timeRange: '{"startMs":0,"endMs":3000}',
+  width: '宽度（像素）',
+  fps: '帧率',
+  mode: 'GIF 是新生成还是编辑',
+  videoId: '结果的 result.videoId（任务没成时看 progress.videoId），不是任务号',
+  musicId: '结果的 result.musicId（任务没成时看 progress.musicId），不是任务号',
+  podcastId: '结果的 result.podcastId（任务没成时看 progress.podcastId），不是任务号',
+  lyrics: '歌词',
+  genre: '曲风，不保证',
+  style: '风格',
+  kind: '类型',
+  title: '标题',
+  canvasId: '画布结果的 result.canvasId，不是任务号',
+  presentationId: '幻灯片结果的 result.presentationId，不是任务号',
+  slideIds: '要改的页 ID',
+  slideCount: '页数（写进提示词，实际页数可能不同）',
+  theme: '主题风格',
+  cursor: '上次结果的 nextCursor，翻页用',
+  limit: '每页条数',
+  ageRange: '适读年龄，如 8-10',
+  pageCount: '页数',
+  questionCount: '题数（默认 5）',
+  questionTypes: '题型（默认单选）',
+  difficulty: '难度',
+  cardCount: '卡片数（默认 10）',
+  goal: '要完成的任务',
+  allowedDomains: '限定网站',
+  constraints: '限制条件',
+  agentId: '多步任务结果的 result.agentId，不是任务号',
+  actionId: '结果里 pendingAction.actionId',
+  inputRequestId: '结果里 inputRequest.inputRequestId',
+  value: '补充给它的内容',
+  scheduleId: '计划任务的 scheduleId（创建或 list 的结果里），不是任务号',
+  state: '按状态筛选',
+  from: '起始时间（ISO 带时区）',
+  to: '截止时间（ISO 带时区）',
+  timing: '执行时间，如 {"mode":"once","runAt":"2027-01-05T09:00:00+08:00"}；runAt 须晚于现在且秒为 00，时区默认 Asia/Shanghai',
+  changes: '要改的内容，title、prompt、timing 至少一项',
+  text: '要回显的文字',
+  delayMs: '先等多少毫秒',
+  writeFile: '同时写一个文本文件',
+};
+
+const fileMeaning = '一个本机 TXT（≤64 KiB）、PDF 或 PNG（≤4 MiB）的绝对路径，或素材引用';
+
+// Per tool: how long it usually takes, which ID carries on, and an example per operation.
+const guides = {
+  'test.echo': {
+    time: '立刻完成，不耗额度，适合先验证环境。',
+    ids: 'run 直接给出结果；返回的 id 是任务号，可用 get <任务号> 再查。',
+    examples: { echo: { text: '你好' } },
+  },
+  'gemini.chat': {
+    time: '10–60 秒。',
+    ids: '续聊：conversationId 填上次的 result.conversationId，expectedTurnId 填上次的 result.turnId。',
+    examples: {
+      new: { requestId: 'chat-001', prompt: '用一句话介绍你自己' },
+      continue: { requestId: 'chat-002', conversationId: '<result.conversationId>', expectedTurnId: '<result.turnId>', prompt: '再详细一点' },
+    },
+  },
+  'gemini.search': {
+    time: '10–20 秒。',
+    ids: '回答在 result.text，链接在 result.sources。',
+    examples: { search: { requestId: 'search-001', query: 'Windows 11 最新正式版版本号' } },
+  },
+  'gemini.research': {
+    time: '4–9 分钟，个别更久。run 会自动确认计划并等到报告完成。',
+    ids: 'get、status、followUp 的 researchId 填 result.researchId（还在跑时看 progress.researchId），不是任务号。报告在 result.reportText。',
+    examples: {
+      run: { requestId: 'research-001', topic: '2026 年 Windows 11 功能更新摘要' },
+      followUp: { requestId: 'research-002', researchId: '<result.researchId>', expectedTurnId: '<result.turnId>', prompt: '列出三个要点' },
+      status: { researchId: '<result.researchId>' },
+      get: { researchId: '<result.researchId>' },
+    },
+  },
+  'gemini.analyze': {
+    time: '实测约 30 秒。',
+    ids: 'followUp 的 conversationId、expectedTurnId 取上次的 result.conversationId、result.turnId，并再给一次同一个文件。',
+    fields: { inputRefs: fileMeaning },
+    examples: {
+      analyze: { requestId: 'analyze-001', prompt: '总结这份文件', inputRefs: ['C:\\work\\notes.txt'] },
+      followUp: { requestId: 'analyze-002', conversationId: '<result.conversationId>', expectedTurnId: '<result.turnId>',
+        prompt: '把第二点展开', inputRefs: ['C:\\work\\notes.txt'] },
+    },
+  },
+  'gemini.image': {
+    time: '约 45 秒。',
+    ids: '图片文件路径在 result.artifacts。改图或融合前，先用 node src/assets-cli.js import <账号> <文件> 导入素材拿到 ref。',
+    examples: {
+      generate: { requestId: 'image-001', prompt: '一只在窗台上睡觉的橘猫，水彩风' },
+      edit: { requestId: 'image-002', imageRef: '<素材 ref>', prompt: '把背景换成夜晚' },
+      blend: { requestId: 'image-003', imageRefs: ['<素材 ref 1>', '<素材 ref 2>'], prompt: '把两张图融合成一张海报' },
+    },
+  },
+  'gemini.video': {
+    time: '75–105 秒，最多等 10 分钟。',
+    ids: 'get 的 videoId 填结果的 result.videoId（任务 interrupted 时看 progress.videoId），只回读，不重新生成。',
+    examples: {
+      generate: { requestId: 'video-001', prompt: '海浪拍打礁石' },
+      get: { videoId: '<result.videoId>' },
+    },
+  },
+  'gemini.music': {
+    time: '90–100 秒，最多等 10 分钟。成品是 MP3。',
+    ids: 'get 的 musicId 填结果的 result.musicId（任务 interrupted 时看 progress.musicId），只回读，不重新生成。',
+    examples: {
+      song: { requestId: 'music-001', prompt: '一首关于秋天的短歌' },
+      instrumental: { requestId: 'music-002', prompt: '一段很短的轻松钢琴曲' },
+      get: { musicId: '<result.musicId>' },
+    },
+  },
+  'gemini.podcast': {
+    time: '要等几十分钟，Google 端成功率低；本机正式服务目前关闭了它。',
+    ids: 'generate 的 researchId 取做完的调研结果；get 的 podcastId 取结果或 progress 里的 podcastId。',
+    examples: {
+      generate: { requestId: 'podcast-001', researchId: '<调研的 result.researchId>' },
+      get: { podcastId: '<result.podcastId>' },
+    },
+  },
+  'gemini.canvas': {
+    time: '约 30 秒。',
+    ids: 'get 的 canvasId 填结果的 result.canvasId。正文在 result.content，文件路径在 result.artifacts。',
+    fields: { kind: 'create 必填：document 文档、code 代码、app 网页应用' },
+    examples: {
+      create: { requestId: 'canvas-001', kind: 'app', prompt: '一个单文件网页计数器' },
+      get: { canvasId: '<result.canvasId>' },
+    },
+  },
+  'gemini.slides': {
+    time: '约 25 秒，页数多时更久。交付画布源码，不是 PPTX 或 PDF。',
+    ids: 'get 的 presentationId 填结果的 result.presentationId。',
+    examples: {
+      create: { requestId: 'slides-001', prompt: '三页：本周工作总结', slideCount: 3 },
+      get: { presentationId: '<result.presentationId>' },
+    },
+  },
+  'gemini.learning': {
+    time: '20–70 秒，故事书更久。',
+    ids: '题目、卡片和故事页直接在结果里，没有 get 操作。',
+    examples: {
+      storybook: { requestId: 'story-001', prompt: '小刺猬学过马路', pageCount: 3 },
+      quiz: { requestId: 'quiz-001', prompt: '光合作用基础', questionCount: 5 },
+      flashcards: { requestId: 'cards-001', prompt: '常见 HTTP 状态码', cardCount: 5 },
+    },
+  },
+  'gemini.agent': {
+    time: '没有统计。start 需要先用 consent-cli.js 做一次本地授权（见 docs/consent.md）。',
+    ids: 'status、get 的 agentId 填结果的 result.agentId。',
+    examples: {
+      start: { requestId: 'agent-001', goal: '整理三款降噪耳机的公开参数' },
+      status: { agentId: '<result.agentId>' },
+      get: { agentId: '<result.agentId>' },
+    },
+  },
+  'gemini.schedule': {
+    time: '没有统计。新建、修改、暂停、恢复、删除需要先用 consent-cli.js 做一次本地授权（见 docs/consent.md）；新建还要账号已关联 Google Tasks。',
+    ids: 'scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结果的 versionId。list 和 create 必须填 accountId（node src/accounts-cli.js list 查别名）。',
+    fields: { accountId: '账号别名；create、list 必填', kind: '直连账号只支持 chat（提醒）' },
+    examples: {
+      create: { requestId: 'schedule-001', accountId: '<账号别名>', kind: 'chat', prompt: '提醒我交周报',
+        timing: { mode: 'once', runAt: '2027-01-05T09:00:00+08:00' } },
+      list: { accountId: '<账号别名>' },
+      get: { scheduleId: '<scheduleId>' },
+      update: { requestId: 'schedule-002', scheduleId: '<scheduleId>', expectedVersionId: '<versionId>', changes: { title: '交周报' } },
+      pause: { requestId: 'schedule-003', scheduleId: '<scheduleId>', expectedVersionId: '<versionId>' },
+      resume: { requestId: 'schedule-004', scheduleId: '<scheduleId>', expectedVersionId: '<versionId>' },
+      delete: { requestId: 'schedule-005', scheduleId: '<scheduleId>', expectedVersionId: '<versionId>' },
+    },
+  },
+};
+
+export const toolNames = [echoTool.name, ...definitions.map(item => item.name)];
+
+function distance(a, b) {
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) {
+      next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    row = next;
+  }
+  return row[b.length];
+}
+
+// The closest tool to a mistyped name: chat, gemini_chat and gemini.chatt all mean gemini.chat.
+export function suggestTool(name) {
+  const wanted = String(name).toLowerCase().replaceAll('_', '.');
+  let best;
+  let score = 3;
+  for (const candidate of toolNames) {
+    const short = candidate.slice(candidate.indexOf('.') + 1);
+    const found = wanted === candidate || wanted === short ? 0
+      : Math.min(distance(wanted, candidate), short.length > 3 ? distance(wanted, short) : 3);
+    if (found < score) [best, score] = [candidate, found];
+  }
+  return best;
+}
+
+export function unknownTool(name) {
+  const near = suggestTool(name);
+  return `没有工具 ${name}。${near ? `是不是 ${near}？` : ''}\n可用的工具名：${toolNames.join('、')}`;
+}
+
+function typeText(json) {
+  if (json.const !== undefined) return '只能是 ' + json.const;
+  if (json.enum) return '只能是 ' + json.enum.join(' / ');
+  if (json.type === 'integer' || json.type === 'number') {
+    const min = json.exclusiveMinimum !== undefined ? json.exclusiveMinimum + 1 : json.minimum;
+    const bounded = value => value !== undefined && Math.abs(value) < Number.MAX_SAFE_INTEGER;
+    const range = bounded(min) && bounded(json.maximum) ? `，${min}–${json.maximum}`
+      : bounded(min) ? `，≥${min}` : '';
+    return (json.type === 'integer' ? '整数' : '数字') + range;
+  }
+  if (json.type === 'boolean') return 'true / false';
+  if (json.type === 'array') {
+    const size = json.maxItems !== undefined && json.minItems === json.maxItems ? `，正好 ${json.maxItems} 项`
+      : json.maxItems !== undefined ? `，${json.minItems ?? 0}–${json.maxItems} 项` : '';
+    return `数组（每项${typeText(json.items ?? {})}${size}）`;
+  }
+  if (json.type === 'object') return '对象';
+  return json.type === 'string' ? '文本' : '任意 JSON 值';
+}
+
+const fieldText = schema => typeText(z.toJSONSchema(schema, { io: 'input', unrepresentable: 'any' }));
+
+// Every operation of a tool as the command line can use it with the subscription accounts.
+export function operationsFor(name) {
+  if (name === echoTool.name) {
+    return [{ name: 'echo', supported: true, shape: echoTool.inputSchema.shape }];
+  }
+  const definition = definitions.find(item => item.name === name);
+  const direct = directOperations[name] ?? [];
+  return definition.operations.map(operation => ({
+    name: operation,
+    supported: direct.includes(operation),
+    ...definition.viewOf(operation, { direct }),
+  }));
+}
+
+export function exampleInput(name, operation) {
+  const fields = guides[name].examples[operation];
+  return fields && (name === echoTool.name ? fields : { operation, ...fields });
+}
+
+function split(shape) {
+  const entries = Object.entries(shape);
+  return {
+    required: entries.filter(([, schema]) => !schema.isOptional()),
+    optional: entries.filter(([, schema]) => schema.isOptional()),
+  };
+}
+
+const meaning = (name, field) => guides[name].fields?.[field] ?? meanings[field] ?? '';
+
+const command = (name, input) => `'${JSON.stringify(input)}' | node src/main.js run ${name} - --wait`;
+
+const encodingLines = [
+  '$OutputEncoding = [System.Text.UTF8Encoding]::new($false)      # 发中文必须；PowerShell 5.1 每个新窗口执行一次',
+  '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8        # 要用变量接住输出或接 ConvertFrom-Json 时再加',
+];
+
+function describe(name) {
+  return name === echoTool.name ? '回显文字，用来验证服务和命令行。'
+    : definitions.find(item => item.name === name).description;
+}
+
+export function helpText(name, operation) {
+  const all = operationsFor(name);
+  const chosen = operation === undefined ? all : all.filter(item => item.name === operation);
+  if (!chosen.length) throw new Error(`${name} 没有操作 ${operation}。可用操作：${all.map(item => item.name).join('、')}`);
+  const lines = [`${name}：${describe(name)}`, `耗时：${guides[name].time}`, `ID：${guides[name].ids}`];
+  for (const item of chosen) {
+    lines.push('', name === echoTool.name ? '参数' : `操作 ${item.name}${item.supported ? '' : `（${unsupported}）`}`);
+    const { required, optional } = split(item.shape);
+    for (const [label, entries] of [['必填', required], ['可选', optional]]) {
+      if (!entries.length) continue;
+      lines.push(`  ${label}：`);
+      for (const [field, schema] of entries) {
+        lines.push(`    ${field}（${fieldText(schema)}）${meaning(name, field) && ' ' + meaning(name, field)}`);
+      }
+    }
+    if (item.note) lines.push(`  注意：${item.note}`);
+    const input = item.supported && exampleInput(name, item.name);
+    if (input) lines.push('  示例（在项目目录里执行）：', '    ' + command(name, input));
+  }
+  lines.push('', 'PowerShell 里先执行：', ...encodingLines.map(line => '  ' + line),
+    '--wait 会一直等到出结果；不加则先返回任务号 id，之后用 node src/main.js get <任务号> --wait 查。');
+  return lines.join('\n');
+}
+
+const cell = value => String(value).replaceAll('|', '\\|');
+
+export function renderMarkdown() {
+  const lines = [
+    '# 各工具的字段和示例',
+    '',
+    '本页由 `src/cli-help.js` 生成（`node src/cli-help.js`），不要手改。命令行里 `node src/main.js help <工具名> [操作]` 给出同样的内容。',
+    '上手步骤见[服务已经在运行，怎么用 CLI](cli-quickstart.md)。',
+    '',
+    '示例在项目目录里执行，PowerShell 5.1、7 和 Git Bash 通用。PowerShell 里先执行：',
+    '',
+    '```powershell',
+    ...encodingLines,
+    '```',
+    '',
+    '- `requestId` 每个新请求换一个。照抄示例第二次执行，拿到的是上一次的任务；换了内容没换号会报 `Conflicting request ID`。',
+    '- 两种 `get` 不一样：`node src/main.js get <任务号>` 用 `run` 返回的 `id` 查任务；工具的 `get` 操作用对象 ID（`videoId`、`canvasId` 等）让服务回读 Gemini 上的成品。',
+    '- 下面的字段是本机订阅直连账号实际接受的。',
+  ];
+  for (const name of toolNames) {
+    const all = operationsFor(name);
+    lines.push('', `## ${name}`, '', `${describe(name)}耗时：${guides[name].time}`, '', guides[name].ids, '');
+    lines.push('| 操作 | 必填 | 可选 |', '| --- | --- | --- |');
+    const fields = new Map();
+    for (const item of all.filter(item => item.supported)) {
+      const { required, optional } = split(item.shape);
+      const names = entries => entries.map(([field]) => `\`${field}\``).join('、') || '无';
+      lines.push(`| \`${name === echoTool.name ? 'run' : item.name}\` | ${names(required)} | ${names(optional)} |`);
+      for (const [field, schema] of [...required, ...optional]) {
+        if (field === 'operation') continue;
+        const text = fieldText(schema);
+        const seen = fields.get(field) ?? new Set();
+        fields.set(field, seen.add(text));
+      }
+    }
+    lines.push('', '| 字段 | 取值 | 说明 |', '| --- | --- | --- |');
+    for (const [field, types] of fields) {
+      lines.push(`| \`${field}\` | ${cell([...types].join('；'))} | ${cell(meaning(name, field))} |`);
+    }
+    const notes = all.filter(item => item.supported && item.note);
+    if (notes.length) lines.push('', ...notes.map(item => `- \`${item.name}\`：${item.note}`));
+    lines.push('', '```powershell');
+    for (const item of all.filter(item => item.supported)) {
+      const input = exampleInput(name, item.name);
+      if (input) lines.push(command(name, input));
+    }
+    lines.push('```');
+    const refused = all.filter(item => !item.supported);
+    if (refused.length) {
+      lines.push('', `${unsupported}：${refused.map(item => `\`${item.name}\``).join('、')}。`);
+    }
+  }
+  return lines.join('\n') + '\n';
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  writeFileSync(fileURLToPath(new URL('../docs/cli-tools.md', import.meta.url)), renderMarkdown());
+}
