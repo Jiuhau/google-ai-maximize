@@ -79,19 +79,13 @@ def trusted_media(url):
 
 
 @contextmanager
-def transport(client, *, uploads=0, downloads=False):
-    """Open the session for a bounded number of uploads and/or trusted media downloads."""
-    from gemini_webapi.constants import Endpoint
+def downloading(client):
+    """Open the session for GETs of trusted media addresses, and nothing else.
 
-    session, remaining = client.client, [uploads]
-
-    def permit(method, url):
-        if method == "POST" and url == Endpoint.UPLOAD and remaining[0] > 0:
-            remaining[0] -= 1
-            return True
-        return downloads and method == "GET" and trusted_media(str(url))
-
-    session.permit = permit
+    Uploads have their own gate, opened by send_once for the files it is given.
+    """
+    session = client.client
+    session.permit = lambda method, url: method == "GET" and trusted_media(str(url))
     try:
         yield
     finally:
@@ -235,13 +229,12 @@ async def submit(feature, ctx):
     # Long generations stay silent well past the SDK's default stall limits.
     client.timeout = client.watchdog_timeout = session.timeout = feature.TIMEOUT
     try:
-        with transport(client, uploads=len(paths)):
-            session.rewrite = feature.rewrite(data)
-            try:
-                output = await send_once(client, chat, feature.prompt(data), check, files=paths,
-                                         timeout=feature.TIMEOUT, definite_refusal=True)
-            finally:
-                session.rewrite = None
+        session.rewrite = feature.rewrite(data)
+        try:
+            output = await send_once(client, chat, feature.prompt(data), check, files=paths,
+                                     timeout=feature.TIMEOUT, definite_refusal=True)
+        finally:
+            session.rewrite = None
         if not check.started:
             raise ValueError
         cid, rid, turn = chat.metadata[:3]

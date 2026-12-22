@@ -19,9 +19,12 @@ export function validateEnvelope(account, input, expectedModel, result) {
     && (result.model === undefined || (text(result.model) && result.model === (input.model ?? expectedModel ?? result.model))));
 }
 
-function grounding(input, result, answer) {
+// `partial`: the provider says it cannot tie the answer to sources. Whatever it did
+// return is still checked, but either list may be empty.
+function grounding(input, result, answer, partial = false) {
   const { sources, citations } = result;
-  check(text(answer) && list(sources) && list(citations) && unique(sources, 'sourceId'));
+  const present = partial ? Array.isArray : list;
+  check(text(answer) && present(sources) && present(citations) && unique(sources, 'sourceId'));
   check(!input.maxSources || sources.length <= input.maxSources);
   for (const source of sources) {
     check(text(source.sourceId) && text(source.title) && text(source.url));
@@ -48,7 +51,8 @@ function grounding(input, result, answer) {
 
 export function analysis(input, result, refs) {
   const { processedInputs, evidence } = result;
-  check(list(processedInputs) && unique(processedInputs, 'inputRef') && list(evidence));
+  const unlocated = result.evidenceUnavailable === true;
+  check(list(processedInputs) && unique(processedInputs, 'inputRef') && (unlocated ? Array.isArray(evidence) : list(evidence)));
   for (const row of processedInputs) {
     check(refs.includes(row.inputRef)
       && ['processed', 'complete', 'completed', 'success', 'evidenceVerified', 'attachmentVerified'].includes(row.status));
@@ -61,8 +65,8 @@ export function analysis(input, result, refs) {
       return positive(value) || text(value) || (value && typeof value === 'object' && Object.keys(value).length);
     }));
   }
-  const data = input.outputFormat === 'json' ? JSON.parse(result.text) : result.data;
-  return { processedInputs, evidence, ...(data !== undefined && { data }) };
+  const data = input.outputFormat === 'json' && !unlocated ? JSON.parse(result.text) : result.data;
+  return { processedInputs, evidence, ...(data !== undefined && { data }), ...(unlocated && { evidenceUnavailable: true }) };
 }
 
 function media(name, input, result, artifacts, refs) {
@@ -139,7 +143,8 @@ export function nativeResult(name, input, result, artifacts, refs) {
   }
   switch (name) {
     case 'gemini.search':
-      return { text: result.text, ...grounding(input, result, result.text), ...pick(result, 'externalConversationId model') };
+      return { text: result.text, ...grounding(input, result, result.text, result.groundingUnavailable === true),
+        ...pick(result, 'externalConversationId turnId model groundingUnavailable') };
     case 'gemini.research': {
       const { researchState, planText, reportText } = result;
       check(['planning', 'awaitingConfirmation', 'researching', 'completed', 'cancelled', 'failed', 'unknown'].includes(researchState));

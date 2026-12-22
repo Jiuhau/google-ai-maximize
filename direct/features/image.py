@@ -54,7 +54,7 @@ async def collect(ctx, turn, meta):
     else:
         return None
     files = []
-    with media.transport(client, downloads=True):
+    with media.downloading(client):
         for index, picture in enumerate(pictures[:4], 1):
             data = await fetch(client, picture)
             files.append(media.write_file(

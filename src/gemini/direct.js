@@ -5,10 +5,12 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BrowserError, chatId } from './browser/session.js';
 import { createReceipt } from './browser/receipt.js';
-import { directAlias, directIdentity } from './access/accounts.js';
+import { directAlias, directIdentity, directOperations } from './access/accounts.js';
 import { createResearch, research, researchOperations } from './direct-research.js';
 import { createMedia } from './direct/media.js';
 import { directFeatures, featureOperations } from './direct/registry.js';
+import { analyze, analysisPrompt, analysisResult, search, searchPrompt, searchResult } from './direct-find.js';
+import { decodeAsset } from './features/analyze.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const worker = join(root, 'direct', 'worker.py');
@@ -34,7 +36,10 @@ const messages = {
   PAID_FALLBACK_ENABLED: 'Direct Gemini paid fallback enabled.',
   MODEL_UNAVAILABLE: 'Direct Gemini model unavailable.',
   NOT_INSTALLED: 'Direct Gemini worker or Python dependency not installed.',
+  UPLOAD_FAILED: 'Direct Gemini file upload failed. Nothing was submitted.',
+  REPLY_LOST: 'Direct Gemini reply was cut off; outcome unknown. Do not resend.',
   INVALID_REQUEST: 'Invalid direct Gemini request.',
+  INVALID_FILE: 'Only one TXT (64 KiB), PDF or PNG (4 MiB) local file is supported.',
   TURN_MISMATCH: 'Direct Gemini conversation turn changed.',
   RATE_LIMITED: 'Direct Gemini rate limited.',
   WORKER_ERROR: 'Direct Gemini worker failed.',
@@ -102,10 +107,8 @@ function snapshot(value, account) {
     ...(models && { models: [...new Set(models)] }),
     capabilities: {
       [chat]: operations.filter(op => value.capabilities[chat].includes(op)),
-      ...(Array.isArray(value.capabilities[research]) && {
-        [research]: researchOperations.filter(op => value.capabilities[research].includes(op)),
-      }),
-      ...Object.fromEntries(Object.entries(featureOperations)
+      ...Object.fromEntries(Object.entries({ [research]: researchOperations, [search]: directOperations[search],
+        [analyze]: directOperations[analyze], ...featureOperations })
         .filter(([name]) => Array.isArray(value.capabilities[name]))
         .map(([name, ops]) => [name, ops.filter(op => value.capabilities[name].includes(op))])),
     },
@@ -130,7 +133,7 @@ function answer(value, input) {
   if (typeof value?.text !== 'string' || !value.text.trim()
       || !chatId(value.externalConversationId) || !token(value.turnId)
       || value.model !== input.model
-      || (input.operation === 'continue' && (value.externalConversationId !== input.externalConversationId
+      || (input.externalConversationId !== undefined && (value.externalConversationId !== input.externalConversationId
         || value.turnId === input.expectedTurnId))) {
     throw new DirectError('INVALID_RESPONSE', 'unknown');
   }
@@ -156,7 +159,9 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
   function run(request, callerSignal, beforeWrite) {
     // Reading a research conversation submits nothing, like a probe.
     const submits = request.action !== 'probe' && request.input.operation !== 'read';
-    const budget = timeoutMs ?? (submits ? 360000 : 180000);
+    // Conversation turns wait up to 240 s for a silent reply, see direct/sdk_bridge.py.
+    const budget = timeoutMs ?? (['chat', 'search', 'analyze'].includes(request.action) && submits ? 420000
+      : submits ? 360000 : 180000);
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(budget),
       ...(callerSignal ? [callerSignal] : [])]);
     let sent = false;
@@ -259,6 +264,19 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
           : input.externalConversationId !== undefined || input.expectedTurnId !== undefined)) {
       throw new DirectError('INVALID_REQUEST');
     }
+    const fields = { operation: op, prompt: input.prompt, requestId: input.requestId, model,
+      ...(op === 'continue' && { externalConversationId: input.externalConversationId, expectedTurnId: input.expectedTurnId }) };
+    const { result } = await submit(account, { action: 'chat', name, op, fields },
+      { signal, taskId, beforeSend, observeBefore }, verification);
+    return result;
+  }
+
+  // One generation request: fresh evidence, a local receipt, then exactly one worker.
+  async function submit(account, { action, name, op, fields }, { signal, taskId, beforeSend, observeBefore },
+    verification = false) {
+    const id = account.id;
+    const expectedIdentity = account.identity;
+    const { model } = fields;
     if (runningAccounts.has(id) || uncertainAccounts.has(id)) throw new DirectError('DUPLICATE_SUBMISSION', 'unknown');
     runningAccounts.add(id);
     try {
@@ -266,24 +284,22 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
       observeBefore?.(report);
       observations.delete(id);
       if (report.identity !== expectedIdentity) throw new DirectError('IDENTITY_MISMATCH');
-      authorize(report, model, op);
+      authorize(report, model, op, name);
       const receipt = createReceipt(home, taskId);
-      const fields = { operation: op, prompt: input.prompt, requestId: input.requestId, model,
-        ...(op === 'continue' && { externalConversationId: input.externalConversationId, expectedTurnId: input.expectedTurnId }) };
-      const value = await run({ action: 'chat', accountId: id, expectedIdentity, taskId, input: fields }, signal, () => {
+      const value = await run({ action, accountId: id, expectedIdentity, taskId, input: fields }, signal, () => {
         if (account.identity !== expectedIdentity) throw new DirectError('IDENTITY_MISMATCH');
-        authorize(report, model, op);
+        authorize(report, model, op, name);
         if (typeof beforeSend !== 'function') throw new DirectError('NOT_AUTHORIZED');
         const allowed = beforeSend();
         if (allowed?.then) Promise.resolve(allowed).catch(() => {});
         if (allowed === false || allowed?.then) throw new DirectError('NOT_AUTHORIZED');
-        try { receipt.begin(verification ? undefined : input.externalConversationId, model); }
+        try { receipt.begin(verification ? undefined : fields.externalConversationId, model); }
         catch { throw new DirectError('DUPLICATE_SUBMISSION', 'unknown'); }
       });
       const result = answer(value, fields);
       try { if (!verification) receipt.bind(result.externalConversationId); }
       catch { throw new DirectError('DUPLICATE_SUBMISSION', 'unknown'); }
-      return result;
+      return { result, value };
     } catch (error) {
       if (error?.remoteState === 'unknown') uncertainAccounts.add(id);
       throw error;
@@ -291,6 +307,47 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
       observations.delete(id);
       runningAccounts.delete(id);
     }
+  }
+
+  // Search and file analysis are single chat turns with their own prompt and result shape.
+  async function executeFind(account, name, input, options = {}) {
+    const id = accountId(account);
+    const op = input?.operation;
+    const model = input?.model ?? 'Auto';
+    const text = value => typeof value === 'string' && value.trim();
+    const follow = op === 'followUp';
+    if (!directIdentity.safeParse(account.identity).success || account.enabled !== true
+        || !directOperations[name].includes(op) || !account.verified?.[name]?.includes(op)
+        || (input.accountId !== undefined && input.accountId !== id) || Object.hasOwn(input, 'confirmed')
+        || ![input.requestId, options.taskId, name === search ? input.query : input.prompt].every(text)
+        || !modelName(model) || input.language !== undefined || input.sourceRefs?.length
+        || (follow ? !chatId(input.externalConversationId) || !token(input.expectedTurnId)
+          : input.externalConversationId !== undefined || input.expectedTurnId !== undefined)) {
+      throw new DirectError('INVALID_REQUEST');
+    }
+    const fields = { operation: op, requestId: input.requestId, model,
+      ...(follow && { externalConversationId: input.externalConversationId, expectedTurnId: input.expectedTurnId }) };
+    let material, inputRef;
+    if (name === search) {
+      // Same limits as the web adapter: no verifiable native filters exist.
+      if (input.domains !== undefined || input.dateFrom !== undefined || input.dateTo !== undefined
+          || input.maxSources !== undefined) throw new DirectError('INVALID_REQUEST');
+      fields.prompt = searchPrompt(input.query);
+    } else {
+      if (input.inputRefs?.length !== 1 || input.outputFormat === 'table'
+          || typeof options.readAsset !== 'function') throw new DirectError('INVALID_REQUEST');
+      inputRef = input.inputRefs[0];
+      let asset;
+      try {
+        asset = await options.readAsset(inputRef);
+        material = decodeAsset(asset);
+      } catch { throw new DirectError('INVALID_FILE'); }
+      fields.prompt = analysisPrompt(input.prompt, material);
+      fields.file = { name: asset.filename, data: asset.bytes.toString('base64') };
+    }
+    const { result, value } = await submit(account, { action: name === search ? 'search' : 'analyze', name, op, fields }, options);
+    return name === search ? searchResult(result, value)
+      : analysisResult(result, material, inputRef, input.expectedTurnId);
   }
 
   async function executeResearch(account, name, input, options = {}) {
@@ -348,7 +405,9 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
       accountId(account);
       return media.execute(account, directFeatures[name], input, options);
     }
-    return (name === research ? executeResearch : executeChat)(account, name, input, options);
+    const handler = name === research ? executeResearch
+      : name === search || name === analyze ? executeFind : executeChat;
+    return handler(account, name, input, options);
   }
 
   // Local acceptance only: two fixed synthetic prompts, no verified flag or

@@ -4,7 +4,7 @@ import asyncio
 import json
 import os
 import time
-from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, nullcontext, suppress
 from importlib import import_module
 from importlib.metadata import version
 from unittest.mock import patch
@@ -26,6 +26,11 @@ from gemini_webapi.utils import (
 )
 from loguru import logger
 
+# Plain conversation turns (chat, search, analysis): a web lookup can stay silent for
+# minutes, far beyond the SDK's 90 s stall watchdog.
+IDLE = 180  # seconds without reply data before giving up
+TIMEOUT = 240
+
 logger.remove()
 auth = import_module("gemini_webapi.utils.get_access_token")
 sdk = import_module("gemini_webapi.client")
@@ -46,14 +51,17 @@ def google_proxy():
 class BoundSession(AsyncSession):
     sent = False
     before_post = None
+    before_upload = None
+    uploads = 0  # upload requests still allowed for the files of the current message
     rejected = None
     # Feature hooks (direct/media.py). Both are None outside the single call that sets them.
     rewrite = None  # edits the generation request body and headers in place
-    permit = None  # allows one extra (method, url), such as an upload or a media download
+    permit = None  # allows extra (method, url) pairs: media downloads
 
     async def request(self, method, url, **kwargs):
         # Reject preflight/guest fallback before network I/O. No redirect may
-        # replay the POST. The pinned SDK uses just these three URLs here.
+        # replay the POST. The pinned SDK uses just these URLs here; the upload
+        # endpoint opens once per file the current message carries.
         if not self.cookies.get("__Secure-1PSID", domain=".google.com"):
             raise AuthError()
         if method == "POST" and url == Endpoint.GENERATE:
@@ -67,11 +75,31 @@ class BoundSession(AsyncSession):
             self.sent = True
             if self.rewrite:
                 self.rewrite(kwargs)
+        elif method == "POST" and url == Endpoint.UPLOAD:
+            return await self.upload(url, kwargs)
         elif ((method, url) not in (("GET", Endpoint.INIT), ("POST", Endpoint.BATCH_EXEC))
                 and not (self.permit and self.permit(method, url))):
             raise AuthError()
+            raise AuthError()
         kwargs["allow_redirects"] = False
         return await super().request(method, url, **kwargs)
+
+    async def upload(self, url, kwargs):
+        gate = self.before_upload
+        if gate is None or self.sent or self.uploads < 1:
+            raise AuthError()
+        self.uploads -= 1
+        try:
+            gate.check()
+            kwargs["allow_redirects"] = False
+            response = await super().request("POST", url, **kwargs)
+            if response.status_code != 200 or not response.text.strip():
+                raise Failure("UPLOAD_FAILED", "File upload was not accepted.")
+            await gate.refresh()
+        except Failure as exc:
+            self.rejected = exc
+            raise
+        return response
 
 
 class DirectClient(GeminiClient):
@@ -82,6 +110,7 @@ class DirectClient(GeminiClient):
     research_cid = None  # own conversation whose confirmation is being sent
     observed_cid = None  # conversation the interrupted stream already named
     frames = None  # (rcid, native candidate) pairs, kept only when a feature asks
+    candidates = None  # raw reply candidates of this request, for fields 2.1.1 drops
 
     async def init(self, **kwargs):
         if self.initialized_once:  # SDK decorators can reinitialize a closed session
@@ -105,6 +134,9 @@ class DirectClient(GeminiClient):
         return await super().read_chat(cid, limit=limit)
 
     def _parse_candidate(self, candidate_data, cid, rid, rcid):
+        if self.candidates is None:
+            self.candidates = {}
+        self.candidates[rcid] = candidate_data
         if self.frames is not None:
             self.frames.append((rcid, candidate_data))
         return super()._parse_candidate(candidate_data, cid, rid, rcid)
@@ -214,21 +246,44 @@ async def authenticated_account(vault, state):
         yield client
 
 
+@contextmanager
+def named_upload(name):
+    """2.1.1 names in-memory files input_N.txt, which would mislabel a PNG or PDF."""
+    upload = sdk.upload_file
+
+    async def named(file, **kwargs):
+        return await upload(file, filename=name, **kwargs)
+
+    with patch.object(sdk, "upload_file", named), patch.object(sdk, "parse_file_name", lambda file: name):
+        yield
+
+
 async def send_once(client, chat, prompt, before_post, *, deep_research=False, files=None,
-                    timeout=100, definite_refusal=False):
+                    upload_name=None, timeout=100, idle=None, definite_refusal=False):
+    """Send one message. `files` open the upload endpoint once each; `idle` widens the
+    SDK's stall watchdog; `upload_name` names a single in-memory file.
+    """
     session = client.client
+    if idle:
+        # A web search can stay silent far longer than the SDK's 90 s stall watchdog,
+        # which would cut the reply off and leave its outcome unknown.
+        client.timeout = client.watchdog_timeout = session.timeout = idle
     session.before_post = before_post
+    session.before_upload = before_post if files else None
+    session.uploads = len(files or ())
     client.generating = True
     if deep_research:
         client.research_cid = chat.cid or None
     # 2.1.1 forwards this kwarg through send_message into @running(retry=5).
     # BoundSession independently caps the number of generation requests.
     try:
-        async with asyncio.timeout(timeout):
-            return await chat.send_message(prompt, files=files or None, deep_research=deep_research,
-                                           current_retry=0)
+        with named_upload(upload_name) if upload_name else nullcontext():
+            async with asyncio.timeout(timeout):
+                return await chat.send_message(prompt, files=files or None,
+                                               deep_research=deep_research, current_retry=0)
     except UsageLimitExceededError:
-        # An explicit refusal from Google. Chat keeps it uncertain; research and features do not.
+        # An explicit refusal from Google: nothing is running remotely. Plain chat keeps
+        # its older, more cautious handling.
         if deep_research or definite_refusal:
             raise Failure("QUOTA_EXHAUSTED", "Gemini declined: usage limit reached.") from None
         raise
@@ -236,9 +291,12 @@ async def send_once(client, chat, prompt, before_post, *, deep_research=False, f
         # The SDK wraps exceptions from the transport in APIError.
         if session.rejected:
             raise session.rejected from None
+        if files and not before_post.started:
+            raise Failure("UPLOAD_FAILED", "File upload failed. Nothing was submitted.") from None
         raise
     finally:
-        session.before_post = None
+        session.before_post = session.before_upload = None
+        session.uploads = 0
 
 
 async def read_rows(client, cid, limit=10):

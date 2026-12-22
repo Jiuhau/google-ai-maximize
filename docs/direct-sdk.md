@@ -1,6 +1,6 @@
 # Gemini Apps 直连（Windows 本机自用）
 
-`gemini-webapi` 2.1.1 是独立安装的第三方依赖，沿用其 AGPL v3 许可。这里没有打包上游源码。Node 24 服务为每次调用启动一个 Python 3.13 进程，工作目录用项目根目录。支持文本新聊、续聊、[深度调研](direct-research.md)和[图片、画布、幻灯片](direct-media.md)。不使用付费 API、浏览器会话导入或匿名模式。
+`gemini-webapi` 2.1.1 是独立安装的第三方依赖，沿用其 AGPL v3 许可。这里没有打包上游源码。Node 24 服务为每次调用启动一个 Python 3.13 进程，工作目录用项目根目录。支持文本新聊、续聊、[深度调研](direct-research.md)、[联网搜索和文件分析](direct-find.md)和[图片、画布、幻灯片](direct-media.md)。不使用付费 API、浏览器会话导入或匿名模式。
 
 ## 独立环境
 
@@ -33,6 +33,7 @@ $py = Join-Path (Get-Location) 'direct\.venv\Scripts\python.exe'
 | `new` | 不带旧会话和轮次。成功返回 `text`、`externalConversationId`（原生 cid）、`turnId`（选中候选 rcid）、`model`。Auto 不推断实际型号。 |
 | `continue` | 传回 `externalConversationId` 和 `expectedTurnId`。恢复全部 metadata，包括 cid、rid、rcid 和上下文。用 SDK 只读核对最近一轮，任何不一致均停止。 |
 | `research` | 与 `chat` 相同的顶层字段，`input.operation` 为 `plan`、`confirm` 或 `read`。前两种各发送一条消息，`read` 只读已登记的调研会话。流程见[深度调研](direct-research.md)。 |
+| `search`、`analyze` | 与 `chat` 相同的顶层字段，各发送一条消息。`analyze` 先向上传地址发一次文件。见[搜索与分析](direct-find.md)。 |
 
 聊天独立读取一次新额度，要求 5 小时和每周剩余量均大于零，且明确禁止自动使用超额积分。底层发出生成请求前再次检查绑定、快照有效期和当前会话，落盘未决标记。未认证返回 `LOGIN_REQUIRED`。失败统一返回固定错误文案、`remoteState` 和 `retryable=false`。
 
