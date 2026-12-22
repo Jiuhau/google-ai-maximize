@@ -22,7 +22,8 @@ export async function followMedia(started, key, { read, describe, onProgress, re
     } catch (error) {
       if (signal?.aborted) throw error;
       if (error?.code === 'LOGIN_REQUIRED') return pause(describe(error));
-      if (++failures >= 10) return pause('连续多次未能读取生成进度。');
+      // Another task holding the account is expected; only the overall wait bounds that.
+      if (error?.code !== 'ACCOUNT_BUSY' && ++failures >= 10) return pause('连续多次未能读取生成进度。');
       continue;
     }
     progress();

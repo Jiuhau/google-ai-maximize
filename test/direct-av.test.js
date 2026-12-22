@@ -72,6 +72,10 @@ const script = `
     const id = request.input.externalConversationId;
     const base = { externalConversationId: id, turnId: 'rc_1', kind: fs.readFileSync(path.join(home, id), 'utf8') };
     const reads = log.filter(row => row.op === 'read').length;
+    if (reads < (remote.busy ?? 0)) {
+      return process.stdout.write(JSON.stringify({ ok: false,
+        error: { code: 'ACCOUNT_BUSY', remoteState: 'notStarted', retryable: false } }) + '\\n');
+    }
     if (remote.state !== 'completed' || reads < (remote.after ?? 0)) {
       const state = remote.state === 'completed' ? 'generating' : remote.state;
       return emit({ ...base, mediaState: state, notice: '说明 ' + state });
@@ -215,6 +219,14 @@ test('a restarted service reads the video back instead of resending it', async t
   assert.equal((await second.tasks.submit(video, input)).id, id);
   const read = await run(second.tasks, video, { operation: 'get', videoId: waiting.progress.videoId });
   assert.equal(read.result.mediaState, 'completed');
+  assert.equal(f.sends().length, 1);
+});
+
+test('other tasks holding the account do not end the wait', async t => {
+  const f = fixture(t, { busy: 14 });
+  const { tasks } = f.boot();
+  const { result } = await run(tasks, video, { operation: 'generate', prompt: 'x', requestId: 'busy' });
+  assert.equal(result.mediaState, 'completed');
   assert.equal(f.sends().length, 1);
 });
 
