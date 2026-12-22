@@ -120,9 +120,9 @@ async function fixture(t) {
   };
   const statuses = plan => Object.fromEntries(plan.conversations.map(item => [item.id, item.status]));
   // A task and the two receipt files of one send, as the service leaves them.
-  function sent(taskId, tool, operation, { before = null, after, status = 'failed', progress } = {}) {
+  function sent(taskId, tool, operation, { before = null, after, status = 'failed', progress, result } = {}) {
     store.save({ id: taskId, tool, status, accountId: 'alpha', createdAt: new Date().toISOString(),
-      input: { operation, prompt: taskId }, ...(progress && { progress }) });
+      input: { operation, prompt: taskId }, ...(progress && { progress }), ...(result && { result }) });
     if (after === undefined) return;
     const file = join(home, 'gemini-receipts', createHash('sha256').update(taskId).digest('hex'));
     mkdirSync(join(home, 'gemini-receipts'), { recursive: true });
@@ -300,6 +300,52 @@ test('music and video still waiting for a result keep their conversation', async
     progress: { externalConversationId: 'c_refused', mediaState: 'failed' } });
   assert.deepEqual(f.statuses(planCleanup(f.home, { ids })),
     { c_late: 'deletable', c_refused: 'deletable', c_undownloaded: 'skipped', c_unread: 'skipped' });
+});
+
+test('research, agent tasks and audio overviews keep their conversation until they end', async t => {
+  const f = await fixture(t);
+  await f.chat('bind');
+  const save = (id, tool, operation, { status = 'succeeded', input, ...fields }) => f.store.save({ id, tool, status,
+    accountId: 'alpha', createdAt: new Date().toISOString(), input: { operation, ...input }, ...fields });
+  const state = (cid, field, value) => ({ externalConversationId: cid, [field]: value });
+  // The wait ran out (the task succeeded) or the service stopped during it (only progress is left).
+  const open = [['c_planning', 'research', 'run', 'researchState', 'awaitingConfirmation'],
+    ['c_researching', 'research', 'run', 'researchState', 'researching'],
+    ['c_research_unknown', 'research', 'run', 'researchState', 'unknown'],
+    ['c_running', 'agent', 'start', 'agentState', 'running'],
+    ['c_confirm', 'agent', 'start', 'agentState', 'waitingForConfirmation']];
+  for (const [cid, tool, operation, field, value] of open) {
+    f.sent(cid, 'gemini.' + tool, operation, { after: cid, status: 'succeeded', result: state(cid, field, value) });
+  }
+  f.sent('c_stopped', 'gemini.agent', 'start', { after: 'c_stopped', status: 'interrupted',
+    progress: state('c_stopped', 'agentState', 'running') });
+  // Two overviews of one finished report: the first one ending says nothing about the second.
+  f.sent('c_audio', 'gemini.research', 'run', { after: 'c_audio', status: 'succeeded',
+    result: state('c_audio', 'researchState', 'completed') });
+  for (const [podcastId, value] of [['first', 'completed'], ['second', 'generating']]) {
+    save(podcastId, 'gemini.podcast', 'generate', { result: { ...state('c_audio', 'podcastState', value), podcastId } });
+  }
+  // The service's record of an object counts too, when no task kept the state.
+  f.sent('c_recorded', 'gemini.research', 'run', { after: 'c_recorded' });
+  const record = value => f.sql('gemini.sqlite', 'INSERT OR REPLACE INTO objects VALUES (?,?,?,?,?)', 'recorded', 'alpha',
+    'gemini.research', 'c_recorded', JSON.stringify({ externalConversationId: 'c_recorded', state: value }));
+  record('researching');
+
+  const ids = [...open.map(([cid]) => cid), 'c_stopped', 'c_audio', 'c_recorded'];
+  const waiting = await f.tasks.removeConversations({ ids });
+  assert.deepEqual(f.statuses(waiting), Object.fromEntries(ids.map(id => [id, 'skipped'])));
+  for (const item of waiting.conversations) assert.match(item.reason, /回读/);
+  assert.deepEqual(f.deletions(), []);
+
+  // Reading back a finished result or a definite failure releases each of them.
+  for (const [cid, tool, , field] of [...open, ['c_stopped', 'agent', 'start', 'agentState']]) {
+    save('read-' + cid, 'gemini.' + tool, 'get', { result: state(cid, field, cid === 'c_running' ? 'failed'
+      : cid === 'c_confirm' ? 'cancelled' : 'completed') });
+  }
+  save('read-second', 'gemini.podcast', 'get', { input: { podcastId: 'second' },
+    result: state('c_audio', 'podcastState', 'failed') });
+  record('completed');
+  assert.deepEqual(f.statuses(planCleanup(f.home, { ids })), Object.fromEntries(ids.map(id => [id, 'deletable'])));
 });
 
 test('reading an object whose conversation was deleted says why', async t => {

@@ -30,6 +30,16 @@ const answering = {
   ...Object.fromEntries(Object.values(directFeatures).filter(feature => !feature.deferred)
     .map(feature => [feature.name, feature.operations])),
 };
+// Results that can outlive their task: the ID naming one, and the field telling how far it got.
+const longRunning = {
+  'gemini.research': ['researchId', 'researchState'],
+  'gemini.agent': ['agentId', 'agentState'],
+  'gemini.podcast': ['podcastId', 'podcastState'],
+  'gemini.music': ['musicId', 'mediaState'],
+  'gemini.video': ['videoId', 'mediaState'],
+};
+// Anything else (running, awaiting confirmation, unknown...) may still produce something.
+const ended = ['completed', 'failed', 'cancelled'];
 const maxIds = 100;
 const maxRangeMs = 7 * 24 * 60 * 60 * 1000;
 const timeText = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)?$/;
@@ -181,9 +191,16 @@ export function planCleanup(home, selector = {}, options) {
   const busy = new Set();
   const unresolved = new Set();
   const openSchedules = new Set();
-  // Music and video: a file may still arrive until some task saw the file or Google's refusal.
-  const awaiting = new Set();
-  const answered = new Set();
+  // Long-running results by conversation: open once seen unfinished, closed once seen ended.
+  const open = new Map();
+  const closed = new Set();
+  // One conversation can hold several audio overviews; the other kinds have one each.
+  const note = (cid, tool, item, state) => {
+    if (!state) return;
+    const key = JSON.stringify([cid, tool, tool === 'gemini.podcast' ? item : '']);
+    if (ended.includes(state)) closed.add(key);
+    else open.set(key, cid);
+  };
   const pending = new Set(tables.pending.map(row => row.taskId));
   for (const task of tasks) {
     const cids = touched(task, records);
@@ -194,9 +211,11 @@ export function planCleanup(home, selector = {}, options) {
     for (const found of entries) {
       if (!cids.has(found.id) || found.accountId !== task.accountId) continue;
       found.taskIds.add(task.id);
-      const media = task.result?.mediaState ?? task.progress?.mediaState;
-      if (['completed', 'failed'].includes(media)) answered.add(found.id);
-      else if (['generating', 'unknown', 'downloadFailed'].includes(media)) awaiting.add(found.id);
+      if (longRunning[task.tool]) {
+        const [id, field] = longRunning[task.tool];
+        note(found.id, task.tool, task.result?.[id] ?? task.progress?.[id] ?? task.input?.[id],
+          task.result?.[field] ?? task.progress?.[field]);
+      }
       if (answering[task.tool]?.includes(task.input?.operation) && task.result?.turnId) {
         found.turnIds.add(task.result.turnId);
       }
@@ -208,7 +227,10 @@ export function planCleanup(home, selector = {}, options) {
   for (const object of objects) {
     const cid = object.meta.externalConversationId;
     if (object.tool === 'gemini.schedule' && cid && object.meta.state !== 'deleted') openSchedules.add(cid);
+    // The service's own record of research and agent tasks holds the last state it read.
+    if (['gemini.research', 'gemini.agent'].includes(object.tool)) note(cid, object.tool, '', object.meta.state);
   }
+  const unfinished = new Set([...open].filter(([key]) => !closed.has(key)).map(([, cid]) => cid));
 
   function judge(found) {
     const removal = tables.removals.find(row => row.accountId === found.accountId && row.externalId === found.id);
@@ -225,7 +247,7 @@ export function planCleanup(home, selector = {}, options) {
     if (busy.has(found.id)) return skip('还有任务在用这个对话');
     if (unresolved.has(found.id)) return skip('有结果未决的请求，先核对');
     if (openSchedules.has(found.id)) return skip('对话里的定时任务还没删除');
-    if (awaiting.has(found.id) && !answered.has(found.id)) return skip('音乐或视频还没有结果，先用 get 回读');
+    if (unfinished.has(found.id)) return skip('长任务还没有最终结果，先用 get 回读');
     return { status: 'deletable', attempted: Boolean(removal) };
   }
 
