@@ -39,7 +39,7 @@ node src/accounts-cli.js enable personal
 npm start
 ```
 
-新服务启动后，从另一个 PowerShell 先设置相同的 GAM_HOME，再用 node src/main.js pool gemini on 和 node src/main.js tool gemini.chat on 开启工具。双窗口均有正余量且额外扣费明确关闭才允许自动生成。费用未知也会阻止发送。账号操作详见 [直连账号管理](docs/direct-accounts.md)，登录与本地保护见 [SDK 说明](docs/direct-sdk.md)。
+新服务启动后，从另一个 PowerShell 先设置相同的 GAM_HOME，再用 node src/main.js pool gemini on 和 node src/main.js tool gemini.chat on 开启工具。双窗口均有正余量且额外扣费明确关闭才允许自动生成。费用未知也会阻止发送。账号操作详见 [直连账号管理](docs/direct-accounts.md)，登录与本地保护见 [SDK 说明](docs/direct-sdk.md)。长期运行（登录自启、AI 客户端接入、回退）见 [正式开通](docs/release-direct.md)。
 
 已通过隔离 CLI → Node → Python → 实装 SDK 两轮续聊及重复请求联测，HTTP 末端由脱敏 Wire 响应，执行了真实 SDK 的协议和 DPAPI。真实本机检查返回缺专用登录；尚无真实订阅额度或生成验收。复现隔离验证使用 `node direct/e2e.mjs`。
 
