@@ -70,9 +70,11 @@ Google 给出新会话号后，这个记录就清掉、账号放开，同时另�
 
 结果未知、服务还在取的任务是 `interrupted`、`remoteState: unknown`，读任务时带 `recovery.state: fetching`；取到后改为 `succeeded` 或 `failed`。CLI 的 `get <任务号> --wait` 会一直等到那时。`pending` 命令把这类任务列在 `fetching` 里。
 
-深度调研和 agent 任务等满上限还没做完时（[直连深度调研](direct-research.md#等待与中断)、[Agent](direct-tasks.md#agent)）也进这份记录，按对象 ID 回读，从到点时起算 2 小时。
+深度调研、agent、音乐、视频、播客任务等满上限还没做完时（[直连深度调研](direct-research.md#等待与中断)、[Agent](direct-tasks.md#agent)、[音乐与视频](direct-av.md)、[播客](direct-tasks.md#播客)）也进这份记录，按对象 ID 回读，从到点时起算 2 小时。
 
-等结果期间服务重启的任务（深度调研、agent、播客、音乐、视频，`progress` 里有对象 ID 和对话号），以及音视频、播客等满上限后以 `interrupted` 结束而还在期限内的任务，服务启动时重新记进这份记录，按对象 ID 只读回读，不重发。期限沿用原来的：原等待上限的到点时刻起算 2 小时，重启不重新计时；超过期限的只能手动 `get`。
+等结果期间服务重启的任务（深度调研、agent、播客、音乐、视频，`progress` 里有对象 ID 和对话号），以及等满上限后以 `interrupted` 结束、还在期限内却没有记录的任务，服务启动时重新记进这份记录，按对象 ID 只读回读，不重发。期限沿用原来的：原等待上限的到点时刻起算 2 小时，重启不重新计时；超过期限的只能手动 `get`。
+
+手动取消（`cancel`）的任务不续取、不改状态：接收回复时取消留下的记录直接丢弃。提交结果不明的取消任务仍按下面的自动核对放开账号，任务记录不变。
 
 新会话的回复超过 2 小时（且至少核对过 3 次）仍取不到：停止取回，任务保持结果未知，`recovery.state: gaveUp`，`error` 写明去哪里看（图片、Canvas、幻灯片、学习资料、音视频、调研、agent 另给对象 ID，可用 `get` 回读；其余到 Gemini 网页看）。一直读不到对话（登录失效、断网、账号忙）不按 2 小时算：`--wait` 到时不再等（`stalled`），服务低频再试，满 24 小时才停止。续问（`continue`、`followUp`、调研确认）丢回复时账号仍被占住，超过 2 小时改为 `recovery.state: stalled`（`--wait` 不再等），服务照常低频核对。
 
@@ -88,7 +90,7 @@ Google 给出新会话号后，这个记录就清掉、账号放开，同时另�
 
 | 核对到 | 处理 |
 | --- | --- |
-| 回复已完成 | 取回结果，任务改为 `succeeded`，放开账号。音乐、视频、调研等还没做完的：账号被占住的那种任务改为 `interrupted`，`progress` 里有回读用的 ID；账号早已放开的那种继续按 ID 回读到做完 |
+| 回复已完成 | 取回结果，任务改为 `succeeded`，放开账号。音乐、视频、调研等还没做完的：账号被占住的那种任务改为 `interrupted`，`progress` 里有回读用的 ID；账号早已放开的那种继续按 ID 回读到做完。前一种放开账号后服务同样按 ID 后台续取 |
 | 回复已完成但没有成品 | 任务 `failed`、`remoteState=completed`，放开账号 |
 | 成品已生成但取不下来 | 同上，`error` 和 `progress` 里有 ID，用 `get` 重新取件；音乐、视频为 `interrupted` |
 | 调研只出了计划 | 任务 `failed`、`remoteState=completed`，放开账号。不会自动确认计划 |

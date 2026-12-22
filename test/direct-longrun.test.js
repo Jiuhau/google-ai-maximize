@@ -300,7 +300,13 @@ test('a podcast still not there when the wait ends is undecided, not sent again 
   assert.match(task.error, new RegExp('podcastId=' + podcastId));
   assert.equal((await f.run('gemini.podcast', input)).id, task.id);
   assert.equal(f.sends().length, 1);
+  assert.equal(task.recovery.state, 'fetching');
+  assert.equal((await f.tasks.checkPending(task.id)).outcome, 'pending');
   f.update({ ready: 0 });
+  assert.equal((await f.tasks.checkPending(task.id)).outcome, 'done');
+  const done = f.tasks.getTask(task.id);
+  assert.deepEqual([done.status, done.result.podcastState, done.result.podcastId], ['succeeded', 'completed', podcastId]);
+  assert.deepEqual(f.tasks.lostReplies(), []);
   const read = await f.run('gemini.podcast', { operation: 'get', podcastId });
   assert.equal(read.status, 'succeeded', read.error);
   assert.equal(read.result.podcastState, 'completed');

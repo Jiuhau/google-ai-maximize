@@ -200,7 +200,7 @@ followUp 的 conversationId、expectedTurnId 取上次的 result.conversationId�
 
 生成、编辑视频或原生 GIF。耗时：75–105 秒，最多等 10 分钟。
 
-get 的 videoId 填结果的 result.videoId（任务 interrupted 时看 progress.videoId），只回读，不重新生成。
+get 的 videoId 填结果的 result.videoId（任务 interrupted 时看 progress.videoId，服务也会在后台继续取回），只回读，不重新生成。
 
 | 操作 | 必填 | 可选 |
 | --- | --- | --- |
@@ -217,7 +217,7 @@ get 的 videoId 填结果的 result.videoId（任务 interrupted 时看 progress
 | `videoId` | 文本 | 结果的 result.videoId（任务没成时看 progress.videoId），不是任务号 |
 
 - `generate`：model 只能 Auto；prompt 不超过 8000 字节
-- `get`：直连账号按 videoId 回读成片，不重新生成；生成任务以 interrupted 结束时表示结果未定，用 progress 里的 videoId 回读
+- `get`：直连账号按 videoId 回读成片，不重新生成；生成任务以 interrupted 结束时表示结果未定，服务会在后台继续只读回读，也可用 progress 里的 videoId 回读，不要重发
 
 ```powershell
 '{"operation":"generate","requestId":"video-001","prompt":"海浪拍打礁石"}' | node src/main.js run gemini.video - --wait
@@ -230,7 +230,7 @@ get 的 videoId 填结果的 result.videoId（任务 interrupted 时看 progress
 
 生成歌曲或纯音乐。耗时：90–100 秒，最多等 10 分钟。成品是 MP3。
 
-get 的 musicId 填结果的 result.musicId（任务 interrupted 时看 progress.musicId），只回读，不重新生成。
+get 的 musicId 填结果的 result.musicId（任务 interrupted 时看 progress.musicId，服务也会在后台继续取回），只回读，不重新生成。
 
 | 操作 | 必填 | 可选 |
 | --- | --- | --- |
@@ -250,7 +250,7 @@ get 的 musicId 填结果的 result.musicId（任务 interrupted 时看 progress
 
 - `song`：model 只能 Auto；genre/language 以提示词要求实现，不保证；歌词、时长要求只能写进 prompt；prompt 不超过 8000 字节
 - `instrumental`：model 只能 Auto；genre 以提示词要求实现，不保证；prompt 不超过 8000 字节
-- `get`：直连账号按 musicId 回读成片，不重新生成；生成任务以 interrupted 结束时表示结果未定，用 progress 里的 musicId 回读
+- `get`：直连账号按 musicId 回读成片，不重新生成；生成任务以 interrupted 结束时表示结果未定，服务会在后台继续只读回读，也可用 progress 里的 musicId 回读，不要重发
 
 ```powershell
 '{"operation":"song","requestId":"music-001","prompt":"一首关于秋天的短歌"}' | node src/main.js run gemini.music - --wait
@@ -277,7 +277,7 @@ generate 的 researchId 取做完的调研结果；get 的 podcastId 取结果�
 | `model` | 只能是 Auto | 模型名，一般不填；直连账号只能是 Auto |
 | `podcastId` | 文本 | 结果的 result.podcastId（任务没成时看 progress.podcastId），不是任务号 |
 
-- `generate`：model 只能 Auto；只能用本服务做过的调研 researchId；最多等 15 分钟，超过通常已经失败；interrupted 表示结果未定，用 get 回读，不要重发
+- `generate`：model 只能 Auto；只能用本服务做过的调研 researchId；最多等 15 分钟，超过通常已经失败；interrupted 表示结果未定，服务会在后台继续只读回读，也可用 get 回读，不要重发
 
 ```powershell
 '{"operation":"generate","requestId":"podcast-001","researchId":"<调研的 result.researchId>"}' | node src/main.js run gemini.podcast - --wait

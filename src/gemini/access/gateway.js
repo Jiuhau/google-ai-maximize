@@ -54,6 +54,10 @@ const runs = {
   [research]: { operation: 'run', field: 'researchState', open: ['planning', 'researching', 'unknown'], key: 'researchId', what: '这次调研' },
   'gemini.agent': { operation: 'start', field: 'agentState', open: ['running'], key: 'agentId', what: '这个多步任务' },
 };
+// Music, video and audio overviews: what may still be on the way when the sending request ends.
+const rendering = name => Object.hasOwn(renderKeys, name)
+  ? { key: renderKeys[name], field: 'mediaState', open: ['generating', 'unknown', 'downloadFailed'] }
+  : name === 'gemini.podcast' ? { key: 'podcastId', field: 'podcastState', open: ['generating'] } : undefined;
 // Only creating needs Google Tasks; reading and changing existing tasks are left alone.
 const createsSchedule = (name, operation) => name === 'gemini.schedule' && operation === 'create';
 
@@ -636,13 +640,14 @@ export function createAccess(home, provider, definitions, {
     return conclude(name, raw, result, context);
   }
 
-  // Research or an agent task still running when nobody follows it any more: it joins the lost
-  // replies, so the service goes on reading it by its own ID and closes the task when it is over.
+  // A result still being made when nobody follows it any more: it joins the lost replies, so the
+  // service goes on reading it by its own ID and closes the task when it is over.
   function keepFetching(name, operation, result, accountId, taskId) {
     const run = runs[name];
-    if (!taskId || run?.operation !== operation || !run.open.includes(result[run.field]) || !fetchable(accountId)) return;
+    const wait = run ? run.operation === operation && run : !queries.has(operation) && rendering(name);
+    if (!taskId || !wait || !wait.open.includes(result[wait.field]) || !fetchable(accountId)) return;
     history.awaitReply(accountId, taskId, result.externalConversationId);
-    history.follow(taskId, { key: run.key, id: result[run.key] });
+    history.follow(taskId, { key: wait.key, id: result[wait.key] });
   }
 
   // Whether a finished request is a success. Throws when it is not, or not yet.
@@ -710,10 +715,9 @@ export function createAccess(home, provider, definitions, {
     // The wait ended without an answer. That is neither success nor failure, so the task ends
     // interrupted, as after a restart, and its progress keeps the ID to read back.
     // An audio overview still not there after its follow is the same case.
-    const [key, field, open] = Object.hasOwn(renderKeys, name)
-      ? [renderKeys[name], 'mediaState', ['generating', 'unknown', 'downloadFailed']]
-      : name === 'gemini.podcast' ? ['podcastId', 'podcastState', ['generating']] : [];
-    if (key && !queries.has(raw.operation) && open.includes(result[field])) {
+    const wait = rendering(name);
+    if (wait && !queries.has(raw.operation) && wait.open.includes(result[wait.field])) {
+      const { key, field } = wait;
       context.onProgress?.({ [key]: result[key], externalConversationId: result.externalConversationId,
         [field]: result[field], checkedAt: new Date().toISOString() });
       const paid = result.mediaState === 'downloadFailed' ? '成片已生成（额度已用掉），只是下载失败。' : '';
@@ -1101,6 +1105,8 @@ export function createAccess(home, provider, definitions, {
     // Set when the task ends undecided although the service can go on reading its object.
     let resume;
     try {
+      // With a lost reply the row is kept or dropped below; an unresolved submission has none yet.
+      if (!lost) resume = () => keepFetching(name, input.operation, result, account.id, taskId);
       noteLimit(name, input.operation, result, account.id);
       let open = unfinished.find(([field, value]) => result[field] === value);
       // A reply can be over moments before its file is attached, so a media failure needs a second look.
@@ -1117,7 +1123,6 @@ export function createAccess(home, provider, definitions, {
         }
         onProgress?.({ [key]: result[key], externalConversationId: result.externalConversationId, [field]: value, checkedAt: new Date().toISOString() });
         const run = runs[name];
-        if (run) resume = () => keepFetching(name, input.operation, result, account.id, taskId);
         throw Object.assign(failure(503, run
           ? 'Google 已收到这次请求，还在进行，稍后用 get 或 status 回读，不要重发。' + key + '=' + result[key]
           : 'Google 已收到这次请求，还没做完。稍后用 ' + key + '=' + result[key] + ' 执行 get 回读，不要重发。', 'unknown'), { unsettled: true });
@@ -1147,7 +1152,7 @@ export function createAccess(home, provider, definitions, {
   // One free look at what became of an unresolved submission, or at a reply lost in a known
   // conversation. Nothing is ever sent again. Returns { outcome: pending | notSubmitted | done |
   // failed | abandoned | gone }, plus the result or the error.
-  async function settlePending(task, { writeArtifact, onProgress } = {}) {
+  async function settlePending(task, { writeArtifact, onProgress, cancelled } = {}) {
     checkOpen();
     const { id: taskId, tool: name, input } = task;
     const found = read().accounts.find(a => a.id === task.accountId);
@@ -1155,6 +1160,12 @@ export function createAccess(home, provider, definitions, {
     const awaiting = found && !blocking && !live.has(taskId) ? history.awaited(taskId) : undefined;
     if (!blocking && !awaiting) return { outcome: 'gone' };
     const lost = !blocking;
+    // The caller's cancel ends the fetching. Only an unresolved submission is still looked at,
+    // because its account stays held until it is settled.
+    if (lost && cancelled) {
+      history.dropAwaited(taskId);
+      return { outcome: 'gone' };
+    }
     if (!found.enabled || found.transport !== 'gemini-webapi') return { outcome: 'pending', finding: '这个账号不能自动核对。' };
     if (awaiting?.ref) return lookAgain(found, task, awaiting.ref, writeArtifact, onProgress);
     const marked = account => lost ? history.awaited(taskId) : history.pending(account.id)?.taskId === taskId;

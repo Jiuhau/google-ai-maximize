@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { acceptanceBinding, accountReader, assess } from '../src/gemini/access/accounts.js';
 import { createAccess } from '../src/gemini/access/gateway.js';
 import { followMedia } from '../src/gemini/access/media-follow.js';
+import { conversations } from '../src/gemini/access/conversations.js';
 import { definitions } from '../src/gemini/contracts.js';
 import { createDirectProvider } from '../src/gemini/direct.js';
 import { inspectMp3 } from '../src/gemini/features/media-bytes.js';
@@ -264,6 +265,72 @@ test('a restarted service goes on reading the unfinished video by itself, until 
     ['succeeded', 'completed', progress.videoId, undefined]);
   assert.equal(done.result.artifacts.length, 1);
   assert.deepEqual(second.tasks.lostReplies(), []);
+  assert.equal(f.sends().length, 1);
+});
+
+test('a wait that ends without a file goes on being read in the background, without a restart', async t => {
+  for (const [name, operation, key] of [[music, 'song', 'musicId'], [video, 'generate', 'videoId']]) {
+    for (const end of ['completed', 'failed']) {
+      const f = fixture(t, { state: 'generating' }, { mediaWaitMs: 100 });
+      const { tasks } = f.boot();
+      const task = await run(tasks, name, { operation, prompt: 'x', requestId: 'r' });
+      assert.deepEqual([task.status, task.remoteState, task.recovery?.state], ['interrupted', 'unknown', 'fetching']);
+      // The window after the wait is counted from where the wait ended.
+      const [row] = tasks.lostReplies();
+      assert.ok(Math.abs(Date.parse(row.openedAt) - Date.parse(task.updatedAt)) < 5000);
+      assert.equal((await tasks.checkPending(task.id)).outcome, 'pending');
+
+      f.update({ state: end, bytes: (name === video ? mp4() : mp3()).toString('base64') });
+      // A failure is believed the second time it is read.
+      if (end === 'failed') assert.equal((await tasks.checkPending(task.id)).outcome, 'pending');
+      assert.equal((await tasks.checkPending(task.id)).outcome, end === 'completed' ? 'done' : 'failed');
+      const done = tasks.getTask(task.id);
+      assert.deepEqual([done.status, done.recovery], [end === 'completed' ? 'succeeded' : 'failed', undefined]);
+      if (end === 'completed') {
+        assert.deepEqual([done.result[key], done.result.artifacts.length], [task.progress[key], 1]);
+      } else assert.match(done.error, /^Gemini 没能生成这/);
+      assert.deepEqual(tasks.lostReplies(), []);
+      assert.equal(f.sends().length, 1);
+    }
+  }
+});
+
+test('a task the caller cancelled is never fetched again, not even after a restart', async t => {
+  const f = fixture(t, { state: 'generating' });
+  const first = f.boot();
+  const input = { operation: 'generate', prompt: 'x', requestId: 'c-1' };
+  const { id } = await first.tasks.submit(video, input);
+  await until(() => first.tasks.getTask(id).progress?.videoId, 'No progress');
+  const cancelled = first.tasks.cancel(id);
+  assert.ok(cancelled.cancelledAt && cancelled.progress.videoId);
+  await first.close();
+
+  f.update({ state: 'completed' });
+  const second = f.boot();
+  second.tasks.watchPending({ everyMs: 1e9 });
+  assert.deepEqual(second.tasks.lostReplies(), []);
+  assert.equal((await second.tasks.checkPending(id)).outcome, 'gone');
+  assert.deepEqual(second.tasks.getTask(id), cancelled);
+  // A cancel while the reply was still arriving leaves a record of it: dropped, never read.
+  const history = conversations(f.home);
+  history.awaitReply('alpha', id, cid);
+  assert.equal(second.tasks.getTask(id).recovery, undefined);
+  const reads = f.log().filter(r => r.op === 'read').length;
+  assert.equal((await second.tasks.checkPending(id)).outcome, 'gone');
+  assert.deepEqual([second.tasks.lostReplies(), second.tasks.getTask(id)], [[], cancelled]);
+  assert.equal(f.log().filter(r => r.op === 'read').length, reads);
+  history.close();
+  await second.close();
+
+  // The same for a record cancelled before the time of the cancel was stored.
+  const { cancelledAt, ...old } = cancelled;
+  const store = createStore(join(f.home, 'tasks.sqlite'), []);
+  store.save(old);
+  store.close();
+  const third = f.boot();
+  third.tasks.watchPending({ everyMs: 1e9 });
+  assert.deepEqual(third.tasks.lostReplies(), []);
+  assert.deepEqual(third.tasks.getTask(id), old);
   assert.equal(f.sends().length, 1);
 });
 

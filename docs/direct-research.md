@@ -33,7 +33,7 @@ MCP 调用参数相同，用 `tasks:///<任务编号>` 查询。
 - 到点仍没有报告时，任务以 `interrupted`、`remoteState=unknown` 结束，不算成功也不算失败：`error` 写「调研还在进行」，让用 `get` 或 `status` 回读、不要重发，并带 `researchId`（`progress` 里也有）。连续 10 次读取失败、登录失效、Gemini 回复了却没有进行中的调研时同样按结果未定结束，`error` 写明原因。
 - 这样结束的任务由服务按 `researchId` 在后台继续只读回读（`recovery.state: fetching`，`get <任务号> --wait` 会接着等），拿到报告后任务改为 `succeeded`。再过 2 小时仍没有就停止（`gaveUp`），见[未决提交](accounts.md#未决提交)。
 - Gemini 明确没做成（例如不出计划、只回一段话，或确认一直没被接受）时任务是 `failed`、`remoteState=completed`，`error` 带 Gemini 的回复和 `researchId`。
-- 等待期间服务重启，任务显示 `interrupted`，启动后服务自动按 `researchId` 在后台继续只读回读，截止时间仍是原来的（原等待上限再加 2 小时），不重发。超过期限的任务用 `progress.researchId` 执行 `get`。取消本地任务不会停止远端调研。
+- 等待期间服务重启，任务显示 `interrupted`，启动后服务自动按 `researchId` 在后台继续只读回读，截止时间仍是原来的（原等待上限再加 2 小时），不重发。超过期限的任务用 `progress.researchId` 执行 `get`。取消本地任务不会停止远端调研；取消过的任务服务不再取回，重启后也一样。
 - 计划或确认的回复中途丢失时，服务读取该会话判断结果，不重发。仍不明确则保持未决并阻止该账号的新提交，由后台[自动核对](accounts.md#未决提交)。确认发出 10 分钟后会话仍停在计划，按未开始处理。
 - 首次发送后连会话 ID 都没有收到时，后台按发送时间和原文在最近的对话里找，找到就接上。
 
