@@ -29,10 +29,7 @@ EXTENSIONS = {"html": "html", "css": "css", "javascript": "js", "js": "js", "typ
 FENCE = re.compile(r"^```[^\n]*\n(.*?)\n?```$", re.DOTALL)
 
 
-def default_model(models):
-    """Tool modes travel with a model header, so Auto needs a concrete model."""
-    return next((model for name, model in models.items() if "flash" in name.lower()),
-                next(iter(models.values()), None))
+default_model = media.flash_model
 
 
 def layout(inner, headers):

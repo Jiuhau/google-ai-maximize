@@ -152,7 +152,6 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
   const observations = new Map();
   const deepResearch = createResearch(home, { run, probe, DirectError, diagnostic: directDiagnostic, settleDelayMs,
     authorize: (report, model, op) => authorize(report, model, op, research) });
-
   const media = createMedia(home, { run, probe, DirectError, settleDelayMs, authorize,
     running: runningAccounts, uncertain: uncertainAccounts, observations });
 

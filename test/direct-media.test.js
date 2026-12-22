@@ -199,7 +199,8 @@ test('exhausted quota hides creation but keeps reading', () => {
   const status = assess(account, { identity, authenticated: true, model: 'Auto', paidFallbackDisabled: true,
     capabilities: account.verified, checkedAt: now, expiresAt: now + 10000,
     windows: [{ kind: '5h', remainingPercent: 0 }, { kind: 'week', remainingPercent: 5 }] });
-  assert.deepEqual(status.supportedOperations, { 'gemini.canvas': ['get'], 'gemini.slides': ['get'] });
+  assert.deepEqual(status.supportedOperations, { 'gemini.canvas': ['get'], 'gemini.slides': ['get'],
+    'gemini.music': ['get'], 'gemini.video': ['get'] });
 });
 
 test('image dimensions come from the bytes', () => {

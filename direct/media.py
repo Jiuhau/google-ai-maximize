@@ -23,6 +23,17 @@ MODEL_HEADER = "x-goog-ext-525001261-jspb"
 WEB_PAYLOAD_LENGTH = 99
 
 
+class StillRendering(ValueError):
+    """The address exists but Google has not finished the file (HTTP 206)."""
+
+
+def flash_model(models):
+    """Tool modes travel with a model header, so Auto needs a concrete model."""
+    return next((model for name, model in models.items()
+                 if "flash" in name.lower() and "lite" not in name.lower()),
+                next(iter(models.values()), None))
+
+
 # ---- request rewrite -------------------------------------------------------
 
 def rewrite_generate(edit):
@@ -103,10 +114,16 @@ async def download(client, url, limit=MAX_FILE):
         if response.status_code in (301, 302, 303, 307, 308):
             url = urljoin(url, response.headers["location"])
             continue
+        if response.status_code == 206:
+            raise StillRendering("Media is still rendering")
         body = response.content
-        if response.status_code != 200 or not body or len(body) > limit:
-            raise ValueError("Media download failed")
+        if response.status_code != 200:
+            raise ValueError(f"HTTP {response.status_code}")
+        if not body or len(body) > limit:
+            raise ValueError("Media file is empty or too large")
         kind = str(response.headers.get("content-type") or "").split(";")[0].strip().lower()
+        if kind == "text/html" or "json" in kind:  # an error page, never a media file
+            raise ValueError(f"HTTP 200 {kind}")
         if kind == "text/plain" and len(body) < 4096 and body.startswith(b"https://"):
             url = body.decode("ascii").strip()
             continue
@@ -127,8 +144,8 @@ def staging(path):
     return resolved
 
 
-def write_file(stage, name, data):
-    if not FILE_NAME.fullmatch(name) or not data or len(data) > MAX_FILE:
+def write_file(stage, name, data, limit=MAX_FILE):
+    if not FILE_NAME.fullmatch(name) or not data or len(data) > limit:
         raise ValueError("Invalid artifact")
     with (stage / name).open("xb") as stream:
         stream.write(data)
@@ -194,6 +211,8 @@ def validate(feature, data, state):
     if (not isinstance(files, list) or len(files) > MAX_INPUTS or len(set(map(str, files))) != len(files)
             or not all(isinstance(n, str) and FILE_NAME.fullmatch(n) for n in files)):
         raise bad
+    if not getattr(feature, "accepts", lambda data: True)(data):
+        raise bad
     if state["pending"]:
         raise Failure("PENDING", "Prior submission is unresolved.", "unknown")
     if digest(data["requestId"]) in state["requests"]:
@@ -208,8 +227,28 @@ def settle(state, record):
     record["stage"] = "done"
 
 
+def track_conversation(chat):
+    """The SDK restores chat metadata after a broken stream. Remember the first ID it saw."""
+    seen = []
+
+    class Tracked(type(chat)):
+        __slots__ = ()  # same layout as the SDK class, so the instance can be switched
+
+        def __setattr__(self, name, value):
+            super().__setattr__(name, value)
+            if not seen and name in ("metadata", "cid") and valid(self.cid):
+                seen.append(self.cid)
+
+    chat.__class__ = Tracked
+    return seen
+
+
 async def submit(feature, ctx):
-    """Send exactly one generation request, then hand its reply to the feature."""
+    """Send exactly one generation request, then hand its reply to the feature.
+
+    A DEFERRED feature renders after the reply: the conversation is recorded as soon as
+    it is known, and only later reads decide the outcome. Nothing is resent.
+    """
     from sdk_bridge import send_once
 
     client, state, data = ctx.client, ctx.state, ctx.data
@@ -221,7 +260,13 @@ async def submit(feature, ctx):
         raise Failure("MODEL_UNAVAILABLE", "Model unavailable for this account.")
     model = ctx.models[name] if name != "Auto" else feature.default_model(ctx.models)
     chat = client.start_chat(model=model)
+    seen = track_conversation(chat)
+    deferred = getattr(feature, "DEFERRED", False)
     key = digest(data["requestId"])
+
+    def fresh(cid):
+        return valid(cid) and not any(cid in state.get(kind, {}) for kind in ("chats", "media", "research"))
+
     check = await ctx.gate(key)
     meta = feature.meta(data)
     client.frames = []
@@ -237,9 +282,8 @@ async def submit(feature, ctx):
             session.rewrite = None
         if not check.started:
             raise ValueError
-        cid, rid, turn = chat.metadata[:3]
-        if (not all(valid(v) for v in (cid, rid, turn)) or output.rcid != turn
-                or cid in state["chats"] or cid in state.get("media", {})):
+        cid, rid, turn = chat.metadata[:3] if not deferred else (chat.cid, None, None)
+        if not fresh(cid) or not deferred and (not all(map(valid, (rid, turn))) or output.rcid != turn):
             raise ValueError
     except (Exception, asyncio.CancelledError) as exc:
         if not check.started:
@@ -250,20 +294,24 @@ async def submit(feature, ctx):
             state["pending"] = None
             ctx.vault.save(state)
             raise
-        cid = client.observed_cid or chat.cid
-        if not valid(cid) or cid in state["chats"] or cid in state.get("media", {}):
+        cid = client.observed_cid or (seen[0] if seen else chat.cid)
+        if not fresh(cid):
             raise Failure("UNCERTAIN", "Generation outcome unknown. Do not resend.", "unknown") from None
-        # Conversation known: keep the pending marker and let `read` decide. Never resend.
-        state.setdefault("media", {})[cid] = dict(tool=feature.NAME, key=key, stage="pending", meta=meta)
-        ctx.vault.save(state)
-        return dict(state="pending", externalConversationId=cid)
+        if not deferred:
+            # Conversation known: keep the pending marker and let `read` decide. Never resend.
+            state.setdefault("media", {})[cid] = dict(tool=feature.NAME, key=key, stage="pending", meta=meta)
+            ctx.vault.save(state)
+            return dict(state="pending", externalConversationId=cid)
 
     # The outcome is known from here on: a parsing or download failure must not block the account.
     record = dict(tool=feature.NAME, key=key, meta=meta)
     state.setdefault("media", {})[cid] = record
-    state["chats"][cid] = chat.metadata
+    if not deferred:
+        state["chats"][cid] = chat.metadata
     settle(state, record)
     ctx.vault.save(state)
+    if deferred:
+        return dict(state="submitted", externalConversationId=cid)
     frames = [frame for rcid, frame in client.frames if rcid == turn]
     client.frames = None
     return await deliver(feature, ctx, Turn(cid, rid, turn, frames), record)
@@ -277,6 +325,11 @@ async def read(feature, ctx, record):
     cid, wanted = ctx.data["externalConversationId"], ctx.data.get("versionId")
     rows = await read_rows(ctx.client, cid)
     row = next((r for r in rows if wanted in (None, r[1])), None)
+    if getattr(feature, "DEFERRED", False):
+        if not row:
+            return dict(state="unknown", externalConversationId=cid)
+        payload = await feature.collect(ctx, Turn(cid, row[0], row[1], [row[2]]), record["meta"])
+        return dict(externalConversationId=cid, turnId=row[1], **payload)
     if not row:
         if record["stage"] == "pending":
             return dict(state="pending", externalConversationId=cid)

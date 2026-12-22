@@ -8,10 +8,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chatId } from '../browser/session.js';
 import { createReceipt } from '../browser/receipt.js';
 import { directIdentity } from '../access/accounts.js';
+import { maxMediaBytes } from '../features/media-bytes.js';
 
 const maxFile = 20 * 1024 * 1024;
 const fileName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/;
 const inputTypes = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
+const renderStates = ['generating', 'completed', 'failed', 'unknown', 'downloadFailed'];
 
 export function createMedia(home, { run, probe, authorize, DirectError, running, uncertain, observations,
   settleDelayMs = 10000, settleAttempts = 6 }) {
@@ -25,14 +27,14 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
     finally { rmSync(stage, { recursive: true, force: true }); }
   }
 
-  function collect(reply, stage, state) {
+  function collect(reply, stage, state, limit) {
     if (!Array.isArray(reply.files) || !reply.files.length || reply.files.length > 8) {
       throw new DirectError('INVALID_RESPONSE', state);
     }
     return reply.files.map(({ name, sizeBytes, sha256 }) => {
       let bytes;
       try {
-        if (!fileName.test(name) || statSync(join(stage, name)).size > maxFile) throw new Error();
+        if (!fileName.test(name) || statSync(join(stage, name)).size > limit) throw new Error();
         bytes = readFileSync(join(stage, name));
       } catch { throw new DirectError('INVALID_RESPONSE', state); }
       if (bytes.length !== sizeBytes || createHash('sha256').update(bytes).digest('hex') !== sha256) {
@@ -47,12 +49,25 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
   function build(feature, input, reply, stage, writeArtifact, state) {
     const invalid = () => new DirectError('INVALID_RESPONSE', state);
     if (!chatId(reply.externalConversationId) || !chatId(reply.turnId)) throw invalid();
-    const files = collect(reply, stage, state);
+    // Rendered audio and video outgrow the ordinary file limit.
+    const files = collect(reply, stage, state, feature.deferred ? maxMediaBytes : maxFile);
     function write(filename, bytes, mimeType) {
       const path = writeArtifact(filename, bytes);
       return { path, filename, mimeType, sizeBytes: bytes.length };
     }
     return feature.result({ input, reply, files, write, invalid });
+  }
+
+  // A deferred feature reports how far rendering got, with a file only once it is done.
+  function rendered(feature, input, reply, stage, writeArtifact, state, mediaState = reply.state) {
+    const id = reply.externalConversationId;
+    if (!chatId(id) || !renderStates.includes(mediaState) || (reply.turnId !== undefined && !chatId(reply.turnId))) {
+      throw new DirectError('INVALID_RESPONSE', state);
+    }
+    return { externalId: id, externalConversationId: id, mediaState,
+      ...(reply.turnId && { turnId: reply.turnId }),
+      ...(typeof reply.notice === 'string' && reply.notice.trim() && { notice: reply.notice.slice(0, 600) }),
+      ...(mediaState === 'completed' && build(feature, input, reply, stage, writeArtifact, state)) };
   }
 
   async function execute(account, feature, input,
@@ -75,6 +90,8 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
       if (running.has(id)) throw new DirectError('ACCOUNT_BUSY');
       return withStage(async stage => {
         const reply = await read(stage, input.externalConversationId, input.versionId);
+        // Reading a rendered result settles nothing, so a lost submission stays blocked.
+        if (feature.deferred) return rendered(feature, input, reply, stage, writeArtifact, 'notStarted');
         if (reply.state !== 'done') {
           throw new DirectError(reply.state === 'pending' ? 'WORKER_TIMEOUT' : 'NO_DELIVERABLE');
         }
@@ -120,6 +137,10 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
         const conversation = reply.externalConversationId;
         if (!chatId(conversation)) throw new DirectError('INVALID_RESPONSE', 'unknown');
         try { receipt.bind(conversation); } catch { throw new DirectError('DUPLICATE_SUBMISSION', 'unknown'); }
+        if (feature.deferred) {
+          if (reply.state !== 'submitted') throw new DirectError('INVALID_RESPONSE', 'unknown');
+          return rendered(feature, input, reply, stage, writeArtifact, 'unknown', 'generating');
+        }
         // An interrupted reply is settled by reading the conversation, never by resending.
         // A finished reply without a file gets one more free look (a download may have failed).
         const attempts = reply.state === 'pending' ? settleAttempts : reply.state === 'failed' ? 1 : 0;

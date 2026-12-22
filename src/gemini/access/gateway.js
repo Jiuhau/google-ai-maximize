@@ -6,6 +6,8 @@ import { conversations, failure } from './conversations.js';
 import { permissionDiagnostic } from '../browser/session.js';
 import { requiresConsent, consumeConsent } from '../consent.js';
 import { materials, outputs, references } from './materials.js';
+import { followMedia } from './media-follow.js';
+import { renderKeys } from '../direct/registry.js';
 
 const displayBudget = 150;
 const research = 'gemini.research';
@@ -61,6 +63,7 @@ function probePermissionReason(status) {
 export function createAccess(home, provider, definitions, {
   loadDirect = async () => (await import('../direct.js')).createDirectProvider(home),
   researchPollMs = 60_000, researchWaitMs = 30 * 60_000,
+  mediaPollMs = 15_000, mediaWaitMs = 10 * 60_000,
 } = {}) {
   let direct;
   function adapter(account) {
@@ -322,8 +325,33 @@ export function createAccess(home, provider, definitions, {
     return pause('调研仍在进行。');
   }
 
+  // One free look at a direct music/video conversation; the finished file is saved with this task.
+  function readMedia(account, name, id, { signal, writeArtifact }) {
+    return enqueue(account, async () => {
+      checkOpen(signal);
+      const current = read().accounts.find(a => a.id === account.id && a.identity === account.identity);
+      if (!current?.enabled) throw failure(503, 'Bound Gemini account unavailable');
+      const input = { operation: 'get', [renderKeys[name]]: id };
+      const previous = history.lookup(name, input, account.id);
+      const files = outputs(writeArtifact);
+      const verified = { ...current.verified, [name]: ['get'] };
+      const result = await (await adapter(current)).execute({ ...structuredClone(current), verified }, name,
+        { operation: 'get', externalId: previous.externalId, externalConversationId: previous.externalConversationId },
+        { signal, writeArtifact: files.write });
+      return history.finish({ account: current, previous, name, input, result, outputs: files,
+        refs: previous.refs ?? [], readOnly: true });
+    });
+  }
+
   async function execute(name, raw, context) {
     const result = await dispatch(name, raw, context);
+    if (Object.hasOwn(renderKeys, name) && raw.operation !== 'get' && result.mediaState === 'generating') {
+      const account = read().accounts.find(a => a.id === context.accountId);
+      const signal = context.signal ? AbortSignal.any([context.signal, shutdown.signal]) : shutdown.signal;
+      return account ? followMedia(result, renderKeys[name], { ...context, signal, describe: directProbeReason,
+        pollMs: mediaPollMs, waitMs: mediaWaitMs,
+        read: () => readMedia(account, name, result[renderKeys[name]], { ...context, signal }) }) : result;
+    }
     if (name !== research || raw.operation !== 'run' || !['researching', 'unknown'].includes(result.researchState)) return result;
     const account = read().accounts.find(a => a.id === context.accountId);
     const signal = context.signal ? AbortSignal.any([context.signal, shutdown.signal]) : shutdown.signal;

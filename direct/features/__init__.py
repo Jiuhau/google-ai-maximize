@@ -3,15 +3,18 @@
 A module provides NAME, OPERATIONS (send), READS (public free operations), TIMEOUT,
 default_model(models), meta(data), rewrite(data), prompt(data) and
 `async collect(ctx, turn, meta)`, which returns the payload or None when the reply
-carries no deliverable. Contract: docs/direct-media.md.
+carries no deliverable. Optional: `accepts(data)`, `chat_options(data)` and `DEFERRED`.
+Contract: docs/direct-media.md.
 """
 
-from features import canvas, image, slides
+from features import canvas, image, music, slides, video
 
 ACTIONS = {
     "image": image,
     "canvas": canvas,
     "slides": slides,
+    "music": music,
+    "video": video,
 }
 
 

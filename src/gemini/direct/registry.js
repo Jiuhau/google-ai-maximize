@@ -3,13 +3,19 @@
 // modules must stay free of imports from the access layer. Contract: docs/direct-media.md.
 import canvas from './canvas.js';
 import image from './image.js';
+import music from './music.js';
 import slides from './slides.js';
+import video from './video.js';
 
-export const directFeatures = Object.freeze(Object.fromEntries([image, canvas, slides]
+export const directFeatures = Object.freeze(Object.fromEntries([image, canvas, slides, music, video]
   .map(feature => [feature.name, feature])));
 
 export const featureOperations = Object.freeze(Object.fromEntries(Object.values(directFeatures)
   .map(feature => [feature.name, Object.freeze([...feature.operations, ...feature.reads])])));
+
+// Features whose file is rendered after the reply, with the public key that reads it back.
+export const renderKeys = Object.freeze(Object.fromEntries(Object.values(directFeatures)
+  .filter(feature => feature.deferred).map(feature => [feature.name, feature.deferred])));
 
 // Public operations that submit nothing, so an empty quota must not hide them.
 export const featureReads = Object.freeze(Object.fromEntries(Object.values(directFeatures)

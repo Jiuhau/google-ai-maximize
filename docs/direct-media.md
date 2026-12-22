@@ -1,6 +1,6 @@
 # 直连媒体层与图片、画布、幻灯片
 
-`gemini.image`、`gemini.canvas`、`gemini.slides` 在 `transport=gemini-webapi` 账号上走 SDK。三项共用一层公共代码，其他产出文件的工具（音乐、视频、学习等）按本页接入。
+`gemini.image`、`gemini.canvas`、`gemini.slides` 在 `transport=gemini-webapi` 账号上走 SDK。产出文件的工具共用这一层公共代码，另有[音乐与视频](direct-av.md)和[学习工具](direct-learning.md)。
 
 ## 操作
 
@@ -53,11 +53,16 @@ node src/accounts-cli.js accept personal gemini.image generate --record <记录�
 | --- | --- |
 | `web_tool(mode, edit)` | 返回请求改写钩子：扩到 99 位的网页版布局，设 `inner[49]=mode`（画布 2、视频 11、音乐 21），模型头加工具能力位。`edit(inner, headers)` 写功能专有字段 |
 | `rewrite_generate(edit)` | 只改请求、不套网页版布局 |
-| `transport(client, uploads=N, downloads=True)` | 在会话守卫上临时放行 N 次上传和受信任域名的下载，离开即撤销 |
-| `download(client, url)` | 逐跳跟随跳转取文件字节，只接受 `google.com`、`googleusercontent.com` 的 HTTPS 地址 |
-| `write_file(stage, name, data)` | 写成品，返回 `{name, sizeBytes, sha256}`，单个最多 20 MiB |
+| `downloading(client)` | 在会话守卫上临时放行受信任域名的下载，离开即撤销 |
+| `download(client, url, limit)` | 逐跳跟随跳转取文件字节，只接受 `google.com`、`googleusercontent.com` 的 HTTPS 地址；HTTP 206 抛 `StillRendering` |
+| `write_file(stage, name, data, limit)` | 写成品，返回 `{name, sizeBytes, sha256}`，默认单个最多 20 MiB |
+| `flash_model(models)` | 工具模式下 `Auto` 选用的模型 |
 
 `collect(ctx, turn, meta)` 从原生回复里取成品：`turn.frames` 是同一候选的全部数据帧（部分内容只出现在某几帧），回读时只有历史里的一份。返回 `{"files": [...], ...}`，没有成品返回 `None`。`meta(data)` 的返回值存进加密状态，回读时原样传回。`rewrite(data)` 返回钩子或 `None`。
+
+可选项：`accepts(data)` 在发送前校验本功能的字段；`chat_options(data)` 传给 `start_chat`；`DEFERRED = True` 表示回复之后才出片，发送只登记会话并返回 `submitted`，`collect` 返回带 `state` 的进度（Node 模块同时声明 `deferred: '<对外 ID 字段>'`）。
+
+上传不由功能模块开放：`send_once(files=…)` 按文件数放行上传地址，每次上传前后复核额度。
 
 `sdk_bridge.py` 提供的底层：`BoundSession.rewrite` / `permit` 两个钩子、`DirectClient.frames` 原始帧捕获、`send_once(files=…, timeout=…, definite_refusal=True)`、`read_rows(client, cid)`。
 

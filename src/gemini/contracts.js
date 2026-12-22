@@ -115,6 +115,8 @@ const query = fields => op(fields, undefined, true);
 const operationNotes = {
   'research.run': '自动确认计划并等到报告完成，通常 5–20 分钟；进行中的任务 progress 含 researchId，中断后用 get 回读，不要重发',
   'research.followUp': 'expectedTurnId 取上次结果的 turnId',
+  'music.get': '直连账号按 musicId 回读成片，不重新生成',
+  'video.get': '直连账号按 videoId 回读成片，不重新生成',
   'research.plan': 'review 默认；auto 须 authorizationId，禁止素材及来源；review 禁 authorizationId',
   'analyze.analyze': 'inputRefs/sourceRefs 至少一项非空；直连账号只收一个 inputRefs，可直接填本机 TXT/PDF/PNG 绝对路径',
   'analyze.followUp': '直连账号须再次给出同一个文件的 inputRefs',
@@ -223,10 +225,12 @@ export const definitions = [
         onlyFields(value, ctx, ['imageRefs', 'videoRef', 'durationSeconds']);
       }
     }),
+    get: query({ videoId: text }),
   }),
   define('music', '创作', '生成歌曲或纯音乐。', {
     song: op({ prompt: text, ...opt({ lyrics: text, language: text, genre: text, durationSeconds: positive, model: text }) }),
     instrumental: op({ prompt: text, ...opt({ genre: text, durationSeconds: positive, model: text }) }),
+    get: query({ musicId: text }),
   }),
   define('podcast', '创作', '根据指定资料生成音频概览。', {
     generate: op({ ...materials, ...opt({ prompt: text, language: text, durationSeconds: positive, style: text, model: text }) }, requireMaterials),
