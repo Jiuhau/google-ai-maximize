@@ -5,6 +5,7 @@ import { nativeResult, validateEnvelope } from './native.js';
 const keys = {
   'gemini.research': 'researchId', 'gemini.canvas': 'canvasId', 'gemini.slides': 'presentationId',
   'gemini.learning': 'learningId', 'gemini.agent': 'agentId', 'gemini.schedule': 'scheduleId',
+  'gemini.podcast': 'podcastId',
 };
 const valid = value => typeof value === 'string' && value.trim() && !/[\p{Cc}]/u.test(value);
 const missing = () => failure(404, 'Gemini object unavailable');
@@ -138,7 +139,9 @@ export function objects(db) {
     } else {
       db.prepare('INSERT INTO objects VALUES (?,?,?,?,?)').run(id, account.id, name, externalId, JSON.stringify(meta));
     }
-    if (changed) db.prepare('INSERT INTO revisions VALUES (?,?,?,?)').run(id, versionId, parentVersionId, meta.state ?? null);
+    // Resuming a scheduled task returns it to an earlier content version; every other object only moves on.
+    const revision = name === 'gemini.schedule' ? 'INSERT OR IGNORE' : 'INSERT';
+    if (changed) db.prepare(revision + ' INTO revisions VALUES (?,?,?,?)').run(id, versionId, parentVersionId, meta.state ?? null);
     if (versionId) Object.assign(linked, { versionId, parentVersionId });
     return linked;
   }
@@ -157,7 +160,10 @@ export function objects(db) {
     function one(row, prior) {
       validateEnvelope(account, input, undefined, row);
       const data = nativeResult(name, input, row, artifacts, refs);
-      if (keys[name]) Object.assign(data, record(account, name, input, prior, row, data, taskId));
+      // Only research-based (direct) podcasts are objects that can be read back.
+      if (keys[name] && (name !== 'gemini.podcast' || row.sourceResearch === true)) {
+        Object.assign(data, record(account, name, input, prior, row, data, taskId));
+      }
       return data;
     }
     let output;

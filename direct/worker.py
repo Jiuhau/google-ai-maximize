@@ -12,6 +12,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import features
+import longrun
 import media
 import research
 from vault import Failure, Vault, digest, valid
@@ -162,9 +163,10 @@ async def submit(client, vault, state, data, previous, models, expected):
 
 async def run(request):
     if not isinstance(request, dict) or request.get("action") not in (
-            "probe", "chat", "research", *features.ACTIONS):
+            "probe", "chat", "research", *features.ACTIONS, *longrun.ACTIONS):
         raise Failure("INVALID_REQUEST", "Expected probe, chat, research or a feature.")
     feature = features.ACTIONS.get(request["action"])
+    task = longrun.ACTIONS.get(request["action"])  # podcast, schedule, agent
     vault = Vault(request.get("accountId"))
     with vault.locked():
         state = vault.load()
@@ -172,7 +174,11 @@ async def run(request):
         expected = request.get("expectedIdentity")
         if request["action"] != "probe":
             check_binding(state, expected)
-            if feature:
+            if task:
+                task.validate(data, state)
+                # Only the podcast writes a file; the others get no directory.
+                stage = media.staging(request.get("stagingDir")) if task is longrun.ACTIONS["podcast"] else None
+            elif feature:
                 previous = media.validate(feature, data, state)
                 stage = media.staging(request.get("stagingDir"))
             else:
@@ -189,8 +195,13 @@ async def run(request):
                             models=list(models), capabilities={
                                 "gemini.chat": ["new", "continue"],
                                 "gemini.research": ["run", "followUp", "status", "get"],
-                                **features.capabilities(),
+                                **features.capabilities(), **longrun.capabilities(),
                             }, **sample)
+            if task:
+                return await task.run(media.Context(
+                    client, vault, state, data, models, expected, stage,
+                    lambda key, mark=lambda: None: dispatch_gate(
+                        client, vault, state, expected, key, mark)))
             if feature:
                 context = media.Context(
                     client, vault, state, data, models, expected, stage,

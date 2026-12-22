@@ -50,6 +50,7 @@ function onlyFields(value, ctx, fields) {
   }
 }
 const timing = z.strictObject({
+  // Never left to the server: Google would take the exit IP's zone.
   timeZone: text.refine(value => {
     try {
       new Intl.DateTimeFormat('en', { timeZone: value });
@@ -57,7 +58,7 @@ const timing = z.strictObject({
     } catch {
       return false;
     }
-  }, '请输入 IANA 时区'),
+  }, '请输入 IANA 时区').default('Asia/Shanghai'),
   mode: choice('once', 'daily', 'weekly', 'monthly'),
   ...opt({
     runAt: instant,
@@ -117,7 +118,7 @@ const operationNotes = {
   'research.followUp': 'expectedTurnId 取上次结果的 turnId',
   'research.plan': 'review 默认；auto 须 authorizationId，禁止素材及来源；review 禁 authorizationId',
   'analyze.analyze': 'inputRefs/sourceRefs 至少一项非空',
-  'podcast.generate': 'inputRefs/sourceRefs 至少一项非空',
+  'podcast.generate': 'researchId（本服务做过的调研，仅订阅直连）或 inputRefs/sourceRefs 至少一项；直连不接受其他选项，通常数分钟到数十分钟，中断后用 get 回读，不要重发',
   'image.edit': '编辑已有成品须 expectedVersionId',
   'image.blend': 'imageRefs 至少两项',
   'video.edit': '编辑已有成品须 expectedVersionId',
@@ -228,7 +229,9 @@ export const definitions = [
     instrumental: op({ prompt: text, ...opt({ genre: text, durationSeconds: positive, model: text }) }),
   }),
   define('podcast', '创作', '根据指定资料生成音频概览。', {
-    generate: op({ ...materials, ...opt({ prompt: text, language: text, durationSeconds: positive, style: text, model: text }) }, requireMaterials),
+    generate: op({ ...materials, ...opt({ researchId: text, prompt: text, language: text, durationSeconds: positive, style: text, model: text }) },
+      (value, ctx) => { if (value.researchId === undefined) requireMaterials(value, ctx); }),
+    get: query({ podcastId: text }),
   }),
   define('canvas', '创作', '创建、更新和查看 Canvas 及其版本。', {
     create: op({ kind: choice('document', 'code', 'app'), prompt: text, ...materials, ...modelLanguage, ...opt({ title: text }) }),

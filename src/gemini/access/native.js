@@ -177,10 +177,18 @@ export function nativeResult(name, input, result, artifacts, refs) {
       return { slides: slides.map(row => pick(row, 'slideId index title')) };
     }
     case 'gemini.learning': return learning(input, result);
+    case 'gemini.podcast': {
+      // Direct podcasts come from a research report, not from imported materials, and take minutes.
+      if (result.sourceResearch !== true) return media(name, input, result, artifacts, refs);
+      const { podcastState, durationMs } = result;
+      check(['generating', 'completed', 'failed'].includes(podcastState));
+      if (podcastState === 'completed') check(positive(durationMs) && list(artifacts)
+        && artifacts.every(file => file.mimeType.startsWith('audio/')));
+      return pick(result, 'podcastState durationMs turnId notice');
+    }
     case 'gemini.image':
     case 'gemini.video':
-    case 'gemini.music':
-    case 'gemini.podcast': return media(name, input, result, artifacts, refs);
+    case 'gemini.music': return media(name, input, result, artifacts, refs);
     case 'gemini.agent': {
       const { agentState, steps, pendingAction, inputRequest } = result;
       if (operation === 'status' && result.objectKind === 'taskThread' && result.externalRunId === null) {
@@ -196,7 +204,7 @@ export function nativeResult(name, input, result, artifacts, refs) {
       if (agentState === 'waitingForInput') check(text(inputRequest?.inputRequestId) && inputRequest.schema);
       if (agentState === 'completed') check(text(result.summary) && list(steps)
         && steps.every(s => text(s.stepId) && text(s.summary) && list(s.evidenceRefs)));
-      return pick(result, 'agentState externalRunId steps pendingAction inputRequest summary progress');
+      return pick(result, 'agentState externalRunId steps pendingAction inputRequest summary progress notice');
     }
     case 'gemini.schedule': {
       if (operation === 'history') {
@@ -217,7 +225,7 @@ export function nativeResult(name, input, result, artifacts, refs) {
       if (expected) check(state === expected);
       const requested = input.timing ?? input.changes?.timing;
       if (requested) check(isDeepStrictEqual(requested, timing));
-      return pick(result, 'kind state title prompt timing nextRunAt lastRunAt runningInstanceState');
+      return pick(result, 'kind state title prompt timing timeZone scheduledAt nextRunAt lastRunAt runningInstanceState');
     }
     default: throw new Error('Unsupported result');
   }

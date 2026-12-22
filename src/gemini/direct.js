@@ -9,6 +9,9 @@ import { directAlias, directIdentity } from './access/accounts.js';
 import { createResearch, research, researchOperations } from './direct-research.js';
 import { createMedia } from './direct/media.js';
 import { directFeatures, featureOperations } from './direct/registry.js';
+// Podcast, scheduled tasks and agent live in longrun/.
+import { createLongrun } from './longrun/index.js';
+import { longrunOperations } from './longrun/registry.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const worker = join(root, 'direct', 'worker.py');
@@ -43,6 +46,7 @@ const messages = {
   NOT_AUTHORIZED: 'Direct Gemini authorization unavailable.',
   DUPLICATE_SUBMISSION: 'Direct Gemini submission needs reconciliation.',
   NO_DELIVERABLE: 'Gemini replied without the requested file.',
+  WRITE_REJECTED: 'Gemini did not apply the change.',
 };
 
 export class DirectError extends BrowserError {
@@ -105,7 +109,7 @@ function snapshot(value, account) {
       ...(Array.isArray(value.capabilities[research]) && {
         [research]: researchOperations.filter(op => value.capabilities[research].includes(op)),
       }),
-      ...Object.fromEntries(Object.entries(featureOperations)
+      ...Object.fromEntries(Object.entries({ ...featureOperations, ...longrunOperations })
         .filter(([name]) => Array.isArray(value.capabilities[name]))
         .map(([name, ops]) => [name, ops.filter(op => value.capabilities[name].includes(op))])),
     },
@@ -113,6 +117,9 @@ function snapshot(value, account) {
       kind, remainingPercent, ...(resetAt !== undefined && { resetAt }),
     })),
     paidFallbackDisabled, checkedAt, expiresAt: deadline,
+    // Scheduled runs are billed by the same account-wide credit switch.
+    ...(Array.isArray(value.capabilities['gemini.schedule'])
+      && { schedulePaidFallbackDisabled: paidFallbackDisabled === true }),
   };
 }
 
@@ -151,6 +158,8 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
     authorize: (report, model, op) => authorize(report, model, op, research) });
 
   const media = createMedia(home, { run, probe, DirectError, settleDelayMs, authorize,
+    running: runningAccounts, uncertain: uncertainAccounts, observations });
+  const longrun = createLongrun(home, { run, probe, DirectError, settleDelayMs, authorize,
     running: runningAccounts, uncertain: uncertainAccounts, observations });
 
   function run(request, callerSignal, beforeWrite) {
@@ -218,7 +227,9 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
           if (response.ok === true && response.result && typeof response.result === 'object') {
             resolveResult(response.result);
           } else if (response.ok === false && response.error?.retryable === false
-              && ['unknown', 'notStarted'].includes(response.error.remoteState)) {
+              && (['unknown', 'notStarted'].includes(response.error.remoteState)
+                // A remote change that is read back and found not applied.
+                || (response.error.code === 'WRITE_REJECTED' && response.error.remoteState === 'completed'))) {
             reject(new DirectError(response.error.code,
               submits ? response.error.remoteState : 'notStarted'));
           } else throw new Error();
@@ -344,6 +355,10 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
   }
 
   function execute(account, name, input, options) {
+    if (Object.hasOwn(longrunOperations, name)) {
+      accountId(account);
+      return longrun.execute(account, name, input, options);
+    }
     if (Object.hasOwn(directFeatures, name)) {
       accountId(account);
       return media.execute(account, directFeatures[name], input, options);

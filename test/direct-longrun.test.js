@@ -1,0 +1,289 @@
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
+import { acceptanceBinding } from '../src/gemini/access/accounts.js';
+import { conversations } from '../src/gemini/access/conversations.js';
+import { createAccess } from '../src/gemini/access/gateway.js';
+import { outputs } from '../src/gemini/access/materials.js';
+import { definitions } from '../src/gemini/contracts.js';
+import { createDirectProvider } from '../src/gemini/direct.js';
+import { longrunOperations } from '../src/gemini/longrun/registry.js';
+import { scheduleRequest, zoned } from '../src/gemini/longrun/schedule.js';
+import { createStore } from '../src/store.js';
+import { createTasks } from '../src/tasks.js';
+
+const identity = 'c'.repeat(64);
+
+// A worker with real pipes over a tiny remote world kept in remote.json.
+const script = `
+  const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+  const home = process.env.GAM_HOME, logFile = path.join(home, 'log.jsonl'), worldFile = path.join(home, 'remote.json');
+  let raw = '';
+  process.stdin.on('data', d => raw += d).on('end', () => {
+    const request = JSON.parse(raw);
+    const world = JSON.parse(fs.readFileSync(worldFile, 'utf8'));
+    const save = () => { fs.writeFileSync(worldFile + '.w', JSON.stringify(world)); fs.renameSync(worldFile + '.w', worldFile); };
+    const emit = result => process.stdout.write(JSON.stringify({ ok: true, result }) + '\\n');
+    const fail = (code, remoteState) => process.stdout.write(JSON.stringify({ ok: false,
+      error: { code, remoteState, retryable: false, message: 'x' } }) + '\\n');
+    if (request.action === 'probe') {
+      const now = Date.now();
+      return emit({ identity: '${identity}', authenticated: true, model: 'Auto',
+        capabilities: { 'gemini.chat': ['new', 'continue'], 'gemini.research': ['run', 'followUp', 'status', 'get'],
+          'gemini.podcast': ['generate', 'get'], 'gemini.agent': ['start', 'status', 'get'],
+          'gemini.schedule': ['create', 'list', 'get', 'update', 'pause', 'resume', 'delete'] },
+        windows: [{ kind: '5h', remainingPercent: world.quota }, { kind: 'week', remainingPercent: 80 }],
+        paidFallbackDisabled: world.paid !== true, checkedAt: now, expiresAt: now + 10000 });
+    }
+    const input = request.input, op = input.operation;
+    fs.appendFileSync(logFile, JSON.stringify({ action: request.action, input }) + '\\n');
+    if (request.action === 'podcast') {
+      const base = { externalId: 'r_9', externalConversationId: input.externalConversationId, turnId: 'rc_9' };
+      if (op === 'generate') return emit({ ...base, state: 'generating' });
+      world.reads = (world.reads || 0) + 1;
+      save();
+      if (world.reads < world.ready) return emit({ ...base, state: 'generating' });
+      const bytes = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypM4A audio-bytes and padding here')]);
+      fs.writeFileSync(path.join(request.stagingDir, 'audio-overview.m4a'), bytes);
+      return emit({ ...base, state: 'done', durationMs: 61000, mimeType: 'audio/mp4', files: [{ name: 'audio-overview.m4a',
+        sizeBytes: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') }] });
+    }
+    if (request.action === 'agent') {
+      const base = { externalConversationId: 'c_agent', turnId: 'rc_a' };
+      if (op === 'start') return emit({ externalConversationId: 'c_agent', state: 'running' });
+      const steps = [{ stepId: 's1', summary: '查找天气', evidenceRefs: ['Google Search'] }];
+      if (world.agent === 'confirm') return emit({ ...base, state: 'needsConfirmation', cancelled: true, notice: '要发邮件', steps });
+      return emit({ ...base, state: 'completed', summary: '今天晴。', steps });
+    }
+    const view = task => {
+      const versionId = crypto.createHash('sha256').update(JSON.stringify(task)).digest('hex').slice(0, 32);
+      return { externalId: 't-1', externalConversationId: 'c_task', title: '喝水提醒', prompt: task.prompt,
+        timeZone: task.timeZone, epoch: task.epoch, state: task.state, versionId };
+    };
+    const done = task => emit(task ? { ...view(task), state: 'done', taskState: task.state }
+      : { externalId: 't-1', state: 'done', taskState: 'deleted', versionId: 'd'.repeat(32) });
+    if (op === 'read') return input.externalId ? done(world.task)
+      : emit({ state: 'done', schedules: world.task ? [view(world.task)] : [] });
+    if (op === 'create') {
+      world.pendingTask = { prompt: input.prompt, timeZone: input.when.timeZone, epoch: input.when.epoch, state: 'active' };
+      save();
+      return emit({ state: 'pending', externalConversationId: 'c_task' });
+    }
+    if (op === 'finish') {
+      world.finishes = (world.finishes || 0) + 1;
+      if (world.never || world.finishes < 2) { save(); return emit({ state: 'pending' }); }
+      world.task = world.pendingTask;
+      save();
+      return done(world.task);
+    }
+    if (world.ignore) return fail('WRITE_REJECTED', 'completed');
+    if (op === 'delete') delete world.task;
+    if (op === 'pause') world.task.state = 'paused';
+    if (op === 'resume') world.task.state = 'active';
+    if (op === 'update') Object.assign(world.task, { epoch: input.when.epoch, timeZone: input.when.timeZone });
+    save();
+    done(world.task);
+  });
+`;
+
+function fixture(t, world = {}) {
+  const home = mkdtempSync(join(tmpdir(), 'gam-direct-longrun-'));
+  const file = join(home, 'remote.json');
+  writeFileSync(file, JSON.stringify({ quota: 50, ready: 1, ...world }));
+  const update = fields => {
+    writeFileSync(file + '.new', JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), ...fields }));
+    renameSync(file + '.new', file);
+  };
+  const log = () => existsSync(join(home, 'log.jsonl'))
+    ? readFileSync(join(home, 'log.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+  const account = { id: 'alpha', transport: 'gemini-webapi', identity, enabled: true, verified: {}, acceptance: {} };
+  const operations = { 'gemini.chat': ['new', 'continue'], 'gemini.research': ['get'], ...longrunOperations };
+  for (const [name, ops] of Object.entries(operations)) {
+    account.verified[name] = [...ops];
+    for (const op of ops) account.acceptance[name + '.' + op] = {
+      binding: acceptanceBinding(account, name, op), record: 'offline', confirmedAt: new Date().toISOString() };
+  }
+  writeFileSync(join(home, 'accounts.json'), JSON.stringify({ accounts: [account] }));
+  const direct = createDirectProvider(home, { settleDelayMs: 5,
+    spawnProcess: (python, args, options) => spawn(process.execPath, ['-e', script], options) });
+  const access = createAccess(home, { probe() { throw new Error('browser'); } }, definitions,
+    { loadDirect: async () => direct, longPollMs: 5 });
+  const store = createStore(join(home, 'tasks.sqlite'), access.tools);
+  const tasks = createTasks(store, home, access);
+  t.after(async () => {
+    tasks.close();
+    await access.close();
+    store.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  async function run(name, input) {
+    const { id } = await tasks.submit(name, input);
+    for (const deadline = Date.now() + 60000; Date.now() < deadline; await delay(10)) {
+      const task = tasks.getTask(id);
+      if (!['queued', 'running'].includes(task.status)) return task;
+    }
+    assert.fail('Task did not finish');
+  }
+  // Synthetic local approval row, as test/pool-consent.test.js does. Hash built independently.
+  function approve(name, input) {
+    const sort = value => Array.isArray(value) ? value.map(sort) : value && typeof value === 'object'
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, sort(value[key])])) : value;
+    const digest = createHash('sha256').update(JSON.stringify(sort({ accountId: 'alpha', name, input }))).digest('hex');
+    const db = new DatabaseSync(join(home, 'consent.sqlite'));
+    db.exec('CREATE TABLE IF NOT EXISTS consents (requestId TEXT PRIMARY KEY, digest TEXT NOT NULL, alias TEXT NOT NULL UNIQUE,'
+      + ' issuedAt INTEGER NOT NULL, expiresAt INTEGER NOT NULL, consumed INTEGER NOT NULL DEFAULT 0 CHECK(consumed IN (0,1)))');
+    db.prepare('INSERT INTO consents (requestId,digest,alias,issuedAt,expiresAt) VALUES (?,?,?,?,?)')
+      .run(input.requestId, digest, 'alias-' + input.requestId, Date.now() - 1000, Date.now() + 60000);
+    db.close();
+    return run(name, input);
+  }
+  // A research this service already finished.
+  function research() {
+    const db = conversations(home);
+    db.bind(account);
+    const result = db.finish({ account, name: 'gemini.research', input: { operation: 'run' }, readOnly: true,
+      outputs: outputs(), refs: [], result: { externalId: 'c_research', externalConversationId: 'c_research',
+        researchState: 'completed', reportText: '报告', sources: [], citations: [], groundingUnavailable: true } });
+    db.close();
+    return result.researchId;
+  }
+  const sends = () => log().filter(row => !['read', 'finish'].includes(row.input.operation));
+  return { home, run, approve, research, log, sends, update };
+}
+
+const tomorrow = () => zoned(Math.floor(Date.now() / 86_400_000) * 86_400 + 90_000, 'Asia/Shanghai');
+
+describe('direct podcast, schedule and agent', { concurrency: 3 }, () => {
+test('schedule requests keep the wall clock of an explicit zone and refuse what cannot be kept', () => {
+  const create = (timing, extra = {}) => scheduleRequest({ operation: 'create', requestId: 'r', kind: 'chat', prompt: 'p', timing, ...extra });
+  const made = create({ timeZone: 'Asia/Shanghai', mode: 'once', runAt: '2099-12-23T09:30:00+08:00' });
+  assert.deepEqual(made.when, { date: [2099, 12, 23], time: [9, 30], timeZone: 'Asia/Shanghai',
+    epoch: Date.parse('2099-12-23T01:30:00Z') / 1000 });
+  assert.equal(zoned(made.when.epoch, 'Asia/Tokyo'), '2099-12-23T10:30:00+09:00');
+  for (const refused of [
+    create({ timeZone: 'Asia/Shanghai', mode: 'daily', localTime: '09:00', startDate: '2099-12-23' }),
+    create({ timeZone: 'Asia/Shanghai', mode: 'once', runAt: '2000-01-01T09:00:00+08:00' }),
+    create({ timeZone: 'Asia/Shanghai', mode: 'once', runAt: '2099-12-23T09:00:30+08:00' }),
+    create({ timeZone: 'Asia/Shanghai', mode: 'once', runAt: '2099-12-23T09:00:00+08:00' }, { kind: 'tasks' }),
+    create({ timeZone: 'Asia/Shanghai', mode: 'once', runAt: '2099-12-23T09:00:00+08:00' }, { constraints: 'x' }),
+  ]) assert.equal(refused, undefined);
+});
+
+test('podcast from a research report waits and delivers the audio file', async t => {
+  const f = fixture(t, { ready: 3 });
+  const researchId = f.research();
+  const task = await f.run('gemini.podcast', { operation: 'generate', researchId, requestId: 'one' });
+  assert.equal(task.status, 'succeeded', task.error);
+  assert.equal(task.result.podcastState, 'completed');
+  assert.equal(task.result.durationMs, 61000);
+  const [artifact] = task.result.artifacts;
+  assert.match(readFileSync(artifact.path, 'utf8'), /audio-bytes/);
+  assert.equal(artifact.mimeType, 'audio/mp4');
+  assert.deepEqual(f.sends().map(row => row.input.externalConversationId), ['c_research']);
+  const again = await f.run('gemini.podcast', { operation: 'get', podcastId: task.result.podcastId });
+  assert.equal(again.status, 'succeeded', again.error);
+  assert.equal(again.result.podcastState, 'completed');
+});
+
+test('podcast options that cannot be honoured never reach the worker', async t => {
+  const f = fixture(t);
+  const researchId = f.research();
+  const task = await f.run('gemini.podcast', { operation: 'generate', researchId, requestId: 'one', style: '轻松' });
+  assert.equal(task.status, 'failed');
+  assert.equal(task.remoteState, 'notStarted');
+  assert.deepEqual(f.sends(), []);
+});
+
+test('scheduled task: create reconciled from the list, then every change', async t => {
+  const f = fixture(t);
+  const timing = { timeZone: 'Asia/Shanghai', mode: 'once', runAt: tomorrow() };
+  const created = await f.approve('gemini.schedule', { operation: 'create', accountId: 'alpha', requestId: 'c', kind: 'chat',
+    prompt: '提醒我喝水', timing });
+  assert.equal(created.status, 'succeeded', created.error);
+  assert.deepEqual(created.result.timing, timing);
+  assert.equal(created.result.state, 'active');
+  assert.equal(f.log().filter(row => row.input.operation === 'finish').length, 2);
+  assert.equal(f.sends().length, 1);
+  const { scheduleId } = created.result;
+
+  const listed = await f.run('gemini.schedule', { operation: 'list', accountId: 'alpha' });
+  assert.equal(listed.status, 'succeeded', listed.error);
+  assert.deepEqual(listed.result.schedules.map(row => [row.scheduleId, row.nextRunAt]), [[scheduleId, timing.runAt]]);
+
+  let versionId = listed.result.schedules[0].versionId;
+  const change = async (operation, requestId, extra = {}) => {
+    const task = await f.approve('gemini.schedule', { operation, requestId, scheduleId, expectedVersionId: versionId, ...extra });
+    assert.equal(task.status, 'succeeded', task.error);
+    versionId = task.result.versionId;
+    return task.result;
+  };
+  const later = { timeZone: 'Asia/Shanghai', mode: 'once', runAt: timing.runAt.replace('T09:00', 'T10:15') };
+  assert.deepEqual((await change('update', 'u', { changes: { timing: later } })).timing, later);
+  assert.equal((await change('pause', 'p')).nextRunAt, null);
+  assert.equal((await change('resume', 'r')).nextRunAt, later.runAt);
+  assert.equal((await change('delete', 'd')).state, 'deleted');
+  const empty = await f.run('gemini.schedule', { operation: 'list', accountId: 'alpha' });
+  assert.deepEqual(empty.result.schedules, []);
+});
+
+test('schedule writes need local consent, and an ignored write is not reported as done', async t => {
+  const f = fixture(t, { ignore: true,
+    task: { prompt: 'p', timeZone: 'Asia/Shanghai', epoch: 4_000_000_000, state: 'active' } });
+  const listed = await f.run('gemini.schedule', { operation: 'list', accountId: 'alpha' });
+  const [{ scheduleId, versionId }] = listed.result.schedules;
+  const input = { operation: 'delete', requestId: 'd', scheduleId, expectedVersionId: versionId };
+  const denied = await f.run('gemini.schedule', input);
+  assert.equal(denied.status, 'failed');
+  assert.deepEqual(f.sends(), []);
+  const ignored = await f.approve('gemini.schedule', { ...input, requestId: 'e' });
+  assert.equal(ignored.status, 'failed');
+  assert.equal(ignored.remoteState, 'completed');
+});
+
+test('a creation that never shows up stays unresolved and is not resent', async t => {
+  const f = fixture(t, { never: true });
+  const create = requestId => f.approve('gemini.schedule', { operation: 'create', accountId: 'alpha', requestId,
+    kind: 'chat', prompt: 'p', timing: { timeZone: 'Asia/Shanghai', mode: 'once', runAt: tomorrow() } });
+  const first = await create('one');
+  assert.equal(first.status, 'failed');
+  assert.equal(first.remoteState, 'unknown');
+  await assert.rejects(create('two'));
+  assert.equal(f.sends().length, 1);
+});
+
+test('agent runs to a result with steps', async t => {
+  const f = fixture(t);
+  const task = await f.approve('gemini.agent', { operation: 'start', requestId: 'a', goal: '查天气', accountId: 'alpha' });
+  assert.equal(task.status, 'succeeded', task.error);
+  assert.equal(task.result.agentState, 'completed');
+  assert.equal(task.result.summary, '今天晴。');
+  assert.equal(task.result.steps.length, 1);
+  const status = await f.run('gemini.agent', { operation: 'status', agentId: task.result.agentId });
+  assert.equal(status.status, 'succeeded', status.error);
+});
+
+test('agent step that needs confirmation is reported and never confirmed', async t => {
+  const f = fixture(t, { agent: 'confirm' });
+  const task = await f.approve('gemini.agent', { operation: 'start', requestId: 'a', goal: '发邮件', accountId: 'alpha' });
+  assert.equal(task.status, 'succeeded', task.error);
+  assert.equal(task.result.agentState, 'waitingForConfirmation');
+  assert.equal(task.result.pendingAction.cancelled, true);
+  assert.match(task.result.notice, /默认取消/);
+  assert.equal(f.sends().length, 1);
+});
+
+test('paid fallback keeps every send back while reads stay available', async t => {
+  const f = fixture(t, { paid: true,
+    task: { prompt: 'p', timeZone: 'Asia/Shanghai', epoch: 4_000_000_000, state: 'active' } });
+  const listed = await f.run('gemini.schedule', { operation: 'list', accountId: 'alpha' });
+  assert.equal(listed.status, 'succeeded', listed.error);
+  await assert.rejects(f.approve('gemini.agent', { operation: 'start', requestId: 'a', goal: 'g', accountId: 'alpha' }));
+  assert.deepEqual(f.sends(), []);
+});
+});
