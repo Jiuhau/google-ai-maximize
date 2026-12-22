@@ -7,6 +7,8 @@ import { assess, acceptanceSchema, acceptanceBinding, effectiveVerified, directA
 import { definitions } from './contracts.js';
 import { loadFeatures, probeNativeModes, supportsTransfer } from './features/index.js';
 import { inspectAccount, eligibility } from './provider.js';
+import { conversations } from './access/conversations.js';
+import { tasksMark } from './longrun/tasks-link.js';
 import { openSession, checkTarget, permissionDiagnostic, BrowserError } from './browser/session.js';
 
 export class OnboardError extends Error {}
@@ -256,6 +258,14 @@ function status(account, sample, blocked) {
 export async function manageAccounts(home, command, { open = openSession, inspect = inspectAccount, probeModes = probeNativeModes, directProvider, confirm, verificationProgress } = {}) {
   const filename = path.join(home, 'accounts.json');
   if (command.action === 'list') return load(snapshot(filename)).accounts.map(localStatus);
+  // Only drops one local hint, so it works while the service runs.
+  if (command.action === 'tasks-reset') {
+    const { id } = command;
+    if (!load(snapshot(filename)).accounts.some(a => a.id === id)) fail('Account alias not found.');
+    const history = conversations(home);
+    try { history.unlimit(id, tasksMark); } finally { history.close(); }
+    return { id, googleTasks: 'reset' };
+  }
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   const lockFile = path.join(home, 'instance-lock.sqlite');
   regularFile(lockFile);

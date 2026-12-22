@@ -58,6 +58,7 @@ const messages = {
   NO_DELIVERABLE: 'Gemini replied without the requested file.',
   TOOL_LIMIT: 'Gemini refused this tool: daily usage limit reached.',
   WRITE_REJECTED: 'Gemini did not apply the change.',
+  TASKS_NOT_CONNECTED: 'Google Tasks is not connected to Gemini. No task was created.',
 };
 
 export class DirectError extends BrowserError {

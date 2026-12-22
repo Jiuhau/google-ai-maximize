@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { manageAccounts, OnboardError } from './gemini/onboard.js';
 
-const usage = 'Usage: accounts-cli.js list | add <alias> --browser <unique-label> [--profile 0] | direct-check <alias> | direct-add <alias> | check <alias> | enable <alias> | disable <alias> | prioritize <alias> | accept <alias> <tool> <operation> --record <reference> | revoke <alias> <tool> <operation>';
+const usage = 'Usage: accounts-cli.js list | add <alias> --browser <unique-label> [--profile 0] | direct-check <alias> | direct-add <alias> | check <alias> | enable <alias> | disable <alias> | tasks-reset <alias> | prioritize <alias> | accept <alias> <tool> <operation> --record <reference> | revoke <alias> <tool> <operation>';
 
 async function confirmAcceptance(scope) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) return false;
@@ -39,7 +39,7 @@ export async function runAccountsCli(args, {
       const add = action === 'add' && positionals.length === 2 && values.browser
         && !values.record && new Set(options.map(token => token.name)).size === options.length;
       const list = action === 'list' && positionals.length === 1 && !options.length;
-      const manage = ['direct-check', 'direct-add', 'check', 'enable', 'disable', 'prioritize'].includes(action)
+      const manage = ['direct-check', 'direct-add', 'check', 'enable', 'disable', 'prioritize', 'tasks-reset'].includes(action)
         && positionals.length === 2 && !options.length;
       const accept = action === 'accept' && positionals.length === 4 && options.length === 1 && values.record;
       const revoke = action === 'revoke' && positionals.length === 4 && !options.length;
