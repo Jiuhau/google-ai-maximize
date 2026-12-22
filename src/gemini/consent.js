@@ -1,9 +1,9 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, openSync, writeSync } from 'node:fs';
+import { closeSync, openSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { DatabaseSync } from 'node:sqlite';
-import { ReadStream, isatty } from 'node:tty';
+import { ReadStream, WriteStream, isatty } from 'node:tty';
 import { definitions } from './contracts.js';
 import { failure } from './access/conversations.js';
 
@@ -133,6 +133,31 @@ function assertNoCredentialFields(value) {
   }
 }
 
+// The controlling terminal, whatever stdin and stdout are redirected to. Windows needs the
+// device paths: Node reads a bare CONIN$ as a file name. The output handle needs read
+// access to count as a terminal, and a terminal stream to show non-ASCII text correctly.
+export function openTerminal() {
+  const windows = process.platform === 'win32';
+  let inputFd, outputFd, input, output;
+  const close = () => {
+    input?.destroy();
+    output?.destroy();
+    if (!input && inputFd !== undefined) closeSync(inputFd);
+    if (!output && outputFd !== undefined) closeSync(outputFd);
+  };
+  try {
+    inputFd = openSync(windows ? '\\\\.\\CONIN$' : '/dev/tty', 'r');
+    outputFd = openSync(windows ? '\\\\.\\CONOUT$' : '/dev/tty', 'r+');
+    if (!isatty(inputFd) || !isatty(outputFd)) throw denied();
+    input = new ReadStream(inputFd);
+    output = new WriteStream(outputFd);
+    return { input, output, close };
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
+
 // This is the sole issuance entry point. Read approval from the controlling
 // terminal, separately from the stdin stream that carried the proposed request.
 export async function requestConsent(home, envelope) {
@@ -140,15 +165,12 @@ export async function requestConsent(home, envelope) {
       || Object.keys(envelope).sort().join(',') !== 'accountId,input,name') throw denied();
   const { digest, field, payload } = binding(envelope.accountId, envelope.name, envelope.input, true);
   assertNoCredentialFields(payload);
-  let inputFd, outputFd, terminal, reader;
+  let terminal, reader;
   try {
-    inputFd = openSync(process.platform === 'win32' ? 'CONIN$' : '/dev/tty', 'r');
-    outputFd = openSync(process.platform === 'win32' ? 'CONOUT$' : '/dev/tty', 'w');
-    if (!isatty(inputFd) || !isatty(outputFd)) throw denied();
-    terminal = new ReadStream(inputFd);
-    reader = createInterface({ input: terminal, terminal: false });
+    terminal = openTerminal();
+    reader = createInterface({ input: terminal.input, terminal: false });
     const challenge = randomBytes(4).toString('hex');
-    writeSync(outputFd, '\n待授权操作（请检查所有内容）\n' + display(payload)
+    terminal.output.write('\n待授权操作（请检查所有内容）\n' + display(payload)
       + '\n确认本次执行请输入 APPROVE ' + challenge + '，其他输入拒绝。\n');
     const answer = await reader.question('', { signal: AbortSignal.timeout(lifetimeMs) });
     if (answer !== 'APPROVE ' + challenge) throw denied();
@@ -166,8 +188,6 @@ export async function requestConsent(home, envelope) {
     throw denied();
   } finally {
     reader?.close();
-    terminal?.destroy();
-    if (!terminal && inputFd !== undefined) closeSync(inputFd);
-    if (outputFd !== undefined) closeSync(outputFd);
+    terminal?.close();
   }
 }
