@@ -61,6 +61,7 @@ export function directProbeReason(error) {
     case 'UPLOAD_FAILED': return 'UPLOAD_FAILED: 文件上传失败，未提交。';
     case 'INVALID_FILE': return 'INVALID_FILE: 只接受一个本机 TXT（≤64 KiB）、PDF 或 PNG（≤4 MiB）。';
     case 'INVALID_RESPONSE': return 'SDK probe returned invalid evidence';
+    case 'NO_DELIVERABLE': return 'NO_DELIVERABLE: Gemini 的回复里没有成品（拒答或事后撤回），账号不受影响。';
     case 'UNUSABLE_REPLY': return 'Gemini replied but the result is unusable; quota was used';
     default: return 'SDK account probe failed. Check existing dedicated SDK session configuration.';
   }
