@@ -219,6 +219,7 @@ class MediaTests(unittest.TestCase):
                 extra = dict(kind="app") if action == "canvas" else {}
                 result = self.call(action, "create", prompt="x", requestId=action, **extra)["result"]
                 self.assertEqual((result["state"], "files" in result), ("incomplete", False))
+                self.assertIn("notice", result)  # what Gemini said travels with it
                 self.assertIsNone(self.saved()["pending"])
                 read = self.call(action, "read", externalConversationId=CID)["result"]
                 self.assertEqual(read["state"], "incomplete")
@@ -366,6 +367,7 @@ class MediaTests(unittest.TestCase):
         inner = self.wire.generate[0][0]
         self.assertEqual(inner[49], 2)
         self.assertIn("一共正好 3 页", inner[0][0])
+        self.assertIn("不要另外加图片来源", inner[0][0])
 
         self.assertEqual(slides.pages("# 标题页\n内容\n---\n## 第二页\n---\n**第三页**"),
                          ("markdown", "md", ["标题页", "第二页", "第三页"]))

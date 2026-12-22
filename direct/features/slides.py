@@ -36,7 +36,8 @@ def prompt(data):
     count, theme, title = data.get("slideCount"), data.get("theme"), data.get("title")
     return "".join((
         "请使用 Canvas 制作一份演示文稿（幻灯片）。",
-        f"一共正好 {count} 页。" if count else "",
+        # Unasked, Gemini appends an "Image Sources" page to decks that use web pictures.
+        f"一共正好 {count} 页，不要另外加图片来源、参考资料或致谢页（要注明来源就写在对应页面里）。" if count else "",
         f"视觉风格：{theme}。" if theme else "",
         f"标题：{title}。" if title else "",
         "主题与要求：\n", data["prompt"],
