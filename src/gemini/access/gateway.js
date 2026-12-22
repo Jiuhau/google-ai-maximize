@@ -22,6 +22,10 @@ const queries = new Set(['get', 'versions', 'status', 'list', 'history']);
 // Replies one account may still be receiving while it already takes the next request. With this
 // many open, a further one keeps the account until it is over.
 const maxOpenReplies = 3;
+// Lookups one account may run beside its other work, each in a worker of its own.
+const maxSideReads = 2;
+// A side read that turns out to need the account to itself takes its turn after all.
+const needsTurn = Symbol('needsTurn');
 const states = ['mediaState', 'researchState', 'agentState', 'podcastState'];
 // Finished turns that delivered nothing, each with its own reason and next step.
 const explained = new Set(['REFUSED', 'TOOL_LIMIT', 'CAPACITY_BUSY', 'NO_DELIVERABLE', 'INCOMPLETE_DELIVERABLE',
@@ -124,6 +128,8 @@ export function createAccess(home, provider, definitions, {
   const creations = new Map();
   // Queued or running work per account other than eligibility probes: a new probe would wait for it.
   const occupied = new Map();
+  // Side reads per account: how many run, and who waits to.
+  const sideReads = new Map();
   // Resolved by the next finished inspection of an account, whoever asked for it.
   const inspections = new Map();
   // The submission each account is sending right now. Its pending row is not a block.
@@ -176,6 +182,33 @@ export function createAccess(home, provider, definitions, {
     };
   }
 
+  // A free, read-only request need not wait for a generation: a subscription worker can look
+  // without taking the account. Web accounts share one page and keep their queue.
+  function besides(account, operation) {
+    return account.transport === 'gemini-webapi' && queries.has(operation) && occupied.has(account.id);
+  }
+
+  // Run `work` outside the account queue. Returns needsTurn when it turns out to need the queue.
+  function aside(account, work) {
+    let lane = sideReads.get(account.id);
+    if (!lane) sideReads.set(account.id, lane = { running: 0, waiting: [] });
+    const next = (async () => {
+      if (lane.running < maxSideReads) lane.running++;
+      else await new Promise(resolve => lane.waiting.push(resolve));
+      try { return await work(); } catch (error) {
+        if (error === needsTurn || error?.code === 'ACCOUNT_BUSY') return needsTurn;
+        throw error;
+      } finally {
+        const waiting = lane.waiting.shift();
+        if (waiting) waiting();
+        else lane.running--;
+      }
+    })();
+    inFlight.add(next);
+    next.catch(() => {}).finally(() => inFlight.delete(next));
+    return next;
+  }
+
   function disabled(account) {
     if (!account.enabled) return 'Disabled';
     if (![...implemented].some(([name, ops]) => ops.some(op => account.verified[name]?.includes(op)))) {
@@ -226,23 +259,24 @@ export function createAccess(home, provider, definitions, {
       input: { operation: 'get', researchId: previous.id }, outputs: outputs(), readOnly: true });
   }
 
-  async function inspect(account, signal) {
-    const status = await evaluate(account, signal);
+  async function inspect(account, signal, shared) {
+    const status = await evaluate(account, signal, shared);
     last.set(account, status);
     inspections.get(account.id)?.resolve(status);
     inspections.delete(account.id);
     return status;
   }
 
-  async function evaluate(account, signal) {
+  async function evaluate(account, signal, shared) {
     checkCurrent(account, signal);
     const reason = disabled(account) ?? history.blocked(account)
       ?? (account.transport === 'gemini-webapi' ? undefined : stuck(account) && 'Previous submission unresolved');
     if (reason) return unavailable(account, reason);
     try {
-      const result = await (await adapter(account)).probe(structuredClone(account), { signal });
+      const result = await (await adapter(account)).probe(structuredClone(account), { signal, ...(shared && { shared }) });
       return assess(account, result, implemented);
     } catch (error) {
+      if (shared && error?.code === 'ACCOUNT_BUSY') throw needsTurn;
       return unavailable(account, account.transport === 'gemini-webapi'
         ? directProbeReason(error)
         : permissionDiagnostic(error) ?? 'Account probe failed');
@@ -286,6 +320,14 @@ export function createAccess(home, provider, definitions, {
     }
     const known = last.get(account);
     if (usable(known)) return { status: known, ok: true };
+    if (besides(account, input.operation)) {
+      const side = await aside(account, () => inspect(account, shutdown.signal, true));
+      checkOpen();
+      if (side !== needsTurn) {
+        const status = restrict(account, side);
+        return { status, ok: usable(status) };
+      }
+    }
     // Usually the work ahead is itself just checking eligibility: take that answer.
     let next = inspections.get(account.id);
     if (!next) inspections.set(account.id, next = Promise.withResolvers());
@@ -452,6 +494,10 @@ export function createAccess(home, provider, definitions, {
         continue;
       }
       history.bind(account);
+      // A lookup that need not wait does not count as work on the account either.
+      if (account.transport === 'gemini-webapi' && queries.has(input.operation)) {
+        return { accountId: account.id, concurrent: true };
+      }
       claim?.(account.id);
       return { accountId: account.id };
     }
@@ -648,8 +694,9 @@ export function createAccess(home, provider, definitions, {
       throw failure(503, 'Bound Gemini account unavailable');
     }
     const combined = signal ? AbortSignal.any([signal, shutdown.signal]) : shutdown.signal;
-    cache.delete(account);
-    let settled = count(working, account.id);
+    // Set for a lookup running beside the account queue, see aside().
+    let shared = false;
+    let settled = () => {};
     let received;
     // Gives up the place in the account queue this request holds. Undefined while it holds none.
     let release;
@@ -697,16 +744,14 @@ export function createAccess(home, provider, definitions, {
         }
       });
     }
-    live.add(taskId);
-    return enqueue(account, async free => {
-      release = free;
+    async function perform() {
       checkCurrent(account, combined);
       let previous = history.lookup(name, input, account.id);
       const source = podcastSource(name, input, account.id);
       if (source && account.transport !== 'gemini-webapi') throw failure(503, 'Bound Gemini account unavailable');
       const assets = await materials(home, account, input, previous?.refs, name);
       const origin = history.source(account.id, input, assets.digests);
-      let status = restrict(account, await inspect(account, combined));
+      let status = restrict(account, await inspect(account, combined, shared));
       checkCurrent(account, combined);
       if (!allowed(status, name, input)) throw failure(503, probePermissionReason(status) ?? 'Gemini eligibility changed');
       scheduleGuard(home, name, input, previous, status);
@@ -774,8 +819,9 @@ export function createAccess(home, provider, definitions, {
         if (source) request.externalConversationId = source.externalConversationId;
         response = await (await adapter(account)).execute(structuredClone(account), name, request,
           { signal: combined, writeArtifact: files.write, readAsset, taskId, beforePrepare, beforeSend, beforeConfirm, checkpoint, confirmed,
-            opened, exclusive });
+            ...(shared ? { shared } : { opened, exclusive }) });
       } catch (error) {
+        if (shared && error?.code === 'ACCOUNT_BUSY') throw needsTurn;
         const diagnostic = account.transport !== 'gemini-webapi' ? permissionDiagnostic(error)
           : dispatched && error?.remoteState === 'unknown' ? directSubmissionReason(error) : directProbeReason(error);
         // A read repeats how that generation ended. It records no limit of its own.
@@ -806,6 +852,8 @@ export function createAccess(home, provider, definitions, {
       try {
         if ((consentRequired || (account.transport === 'gemini-webapi' && !readOnly)) && !dispatched) throw failure(503, 'Missing dispatch check', 'unknown');
         assets.verify();
+        // Another look at the same object may have been recorded while this one ran beside it.
+        if (shared) previous = history.lookup(name, input, account.id);
         return finish(response, false);
       } catch {
         if (readOnly) throw failure(503, 'Unconfirmed Gemini query result');
@@ -813,6 +861,22 @@ export function createAccess(home, provider, definitions, {
         throw failure(503, marked ? unresolvedText(account, taskId, '返回的结果没有通过核对。')
           : 'Google 已收到并回复，但结果没有通过核对，没有交付。不要重发；这个账号照常接新任务。', 'unknown');
       }
+    }
+    if (besides(account, input.operation)) {
+      const result = await aside(account, () => {
+        shared = true;
+        return perform();
+      });
+      if (result !== needsTurn) return result;
+      shared = false;
+      checkOpen(signal);
+    }
+    cache.delete(account);
+    settled = count(working, account.id);
+    live.add(taskId);
+    return enqueue(account, async free => {
+      release = free;
+      return perform();
     }).finally(() => {
       live.delete(taskId);
       if (sending.get(account.id) === taskId) sending.delete(account.id);

@@ -11,7 +11,7 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 import timing
-from vault import Failure, login_required, session_set, split_key
+from vault import Failure, busy, login_required, session_set, split_key
 
 if version("gemini-webapi") != "2.1.1":
     raise Failure("SDK_VERSION", "Install the locked direct environment.")
@@ -321,6 +321,8 @@ async def authenticated_account(vault, state):
         if client is None:
             if not dedicated:
                 raise login_required()
+            if vault.shared:  # renewing the session needs the account and its browser profile
+                raise busy()
             from dedicated_browser import collect
             try:
                 candidate = vault.credentials(*await collect(vault))
@@ -335,7 +337,7 @@ async def authenticated_account(vault, state):
                 raise login_required() from None
         # Responses may carry newer values for cookies we already hold. Rotation by
         # the SDK alone is not relied on (device binding); this only keeps what Google sent.
-        if dedicated and candidate.get("cookies"):
+        if dedicated and candidate.get("cookies") and not vault.shared:
             current = {}
             for key in candidate["cookies"]:
                 name, domain = split_key(key)

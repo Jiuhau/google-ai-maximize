@@ -36,9 +36,9 @@ export function researchResult(value, invalid) {
 export function createResearch(home, { run, probe, authorize, DirectError, diagnostic, settleDelayMs = 10000 }) {
   const invalid = state => () => new DirectError('INVALID_RESPONSE', state);
 
-  async function read(account, externalConversationId, signal) {
+  async function read(account, externalConversationId, signal, shared) {
     return researchResult(await run({ action: 'research', accountId: account.id, expectedIdentity: account.identity,
-      input: { operation: 'read', externalConversationId } }, signal), invalid('notStarted'));
+      ...(shared && { shared }), input: { operation: 'read', externalConversationId } }, signal), invalid('notStarted'));
   }
 
   async function settle(account, id, signal, pendingState, turn) {

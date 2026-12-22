@@ -19,7 +19,11 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 '{"operation":"search","requestId":"search-001","query":"Windows 11 最新正式版版本号"}' | node src/main.js run gemini.search -
 ```
 
-结果字段与网页版一致：`text`、`model`、`externalConversationId`、`sources`、`citations`，另有 `turnId`。SDK 没有搜索开关，服务在问题前加一句联网搜索的要求。
+结果字段与网页版一致：`text`、`model`、`externalConversationId`、`sources`、`citations`，另有 `turnId`。
+
+每次搜索都打开网页版「上传和工具 → 在 Google 上搜索」对应的开关（请求里的工具编号 13）。`model` 为 `Auto` 时用网页默认的「自动」模式，指定了模型就用指定的。问题前仍加一句联网搜索的要求，只作补充。
+
+以前只靠这句话，`Auto` 又不带模型标识，Google 会按轻量的「日常帮助」模式处理，由模型自己决定搜不搜。2026-12-23 有一次它没有搜索，直接回「我是一个文本 AI，这超出了我的能力范围。」同一账号的网页版问同一个问题，打开开关后 8 秒带来源答完。
 
 来源只取 Google 在回复里给出的结构化数据，正文里的 Markdown 链接不算。SDK 2.1.1 不解析 Gemini Apps 实际使用的位置，服务自己读取原始回复（2026-12-22 观察到的结构）：
 

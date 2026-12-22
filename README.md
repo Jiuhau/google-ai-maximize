@@ -48,7 +48,7 @@ npm start
 node src\main.js tool gemini.podcast on
 ```
 
-已通过隔离 CLI → Node → Python → 实装 SDK 两轮续聊及重复请求联测，HTTP 末端由脱敏 Wire 响应，执行了真实 SDK 的协议和 DPAPI。复现隔离验证使用 `node direct/e2e.mjs`。真实订阅账号的验收结果写在各分工具文档里。
+已通过隔离 CLI → Node → Python → 实装 SDK 两轮续聊及重复请求联测，HTTP 末端由脱敏 Wire 响应，执行了真实 SDK 的协议和 DPAPI。复现隔离验证使用 `node direct/e2e.mjs`，`npm test` 也会跑它；没有 `direct/.venv`（例如工作树里）时跳过，用环境变量 `GAM_DIRECT_PYTHON` 指向已有环境的 `python.exe` 即可运行。真实订阅账号的验收结果写在各分工具文档里。
 
 ## 首次使用前的准备
 

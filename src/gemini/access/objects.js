@@ -8,10 +8,11 @@ export const keys = {
   'gemini.music': 'musicId', 'gemini.video': 'videoId',
   'gemini.podcast': 'podcastId', 'gemini.image': 'imageId',
 };
-// Only direct accounts give music and video a remote identity that can be read back.
-// An image is an object only while it is being fetched again with `get`.
-const anonymous = (name, row, input) => name === 'gemini.image' ? input.operation !== 'get'
-  : (name === 'gemini.music' || name === 'gemini.video') && row.externalId === undefined;
+// Only direct accounts give images, music and video a remote identity that can be read back.
+// Elsewhere an image is an object only while it is being fetched again with `get`.
+const anonymous = (account, name, row, input) => ['gemini.image', 'gemini.music', 'gemini.video'].includes(name)
+  && (row.externalId === undefined
+    || (name === 'gemini.image' && account.transport !== 'gemini-webapi' && input.operation !== 'get'));
 const valid = value => typeof value === 'string' && value.trim() && !/[\p{Cc}]/u.test(value);
 const missing = () => failure(404, 'Gemini object unavailable');
 const conflict = () => failure(409, 'Gemini object version or state changed');
@@ -166,7 +167,7 @@ export function objects(db) {
       validateEnvelope(account, input, undefined, row);
       const data = nativeResult(name, input, row, artifacts, refs);
       // Only research-based (direct) podcasts are objects that can be read back.
-      if (keys[name] && !anonymous(name, row, input) && (name !== 'gemini.podcast' || row.sourceResearch === true)) {
+      if (keys[name] && !anonymous(account, name, row, input) && (name !== 'gemini.podcast' || row.sourceResearch === true)) {
         Object.assign(data, record(account, name, input, prior, row, data, taskId));
       }
       return data;

@@ -7,7 +7,7 @@ confirmation and, by default, cancelled by deleting its own conversation.
 
 import media
 from longrun.common import at, bad, check_new, foreign, history, rpc, send, settle, uncertain, web_model
-from vault import Failure, digest, valid
+from vault import Failure, busy, digest, valid
 
 NAME = "gemini.agent"
 CAPABILITIES = ("start", "status", "get")
@@ -53,17 +53,32 @@ async def task_status(client, cid):
 
 
 def steps(turn):
-    found = []
+    """One entry per step. A step arrives as two blocks with the same title, opened (state 1) and
+    closed (state 2, with its outcome); the untitled blocks between them hold its tool calls."""
+    found, current = [], None
     for block in at(turn, 3, 4) or []:
         step = at(block, 12)
         title = at(step, 2, 0, 2)
-        if not isinstance(title, str) or not title.strip():
+        titled = isinstance(title, str) and bool(title.strip())
+        if titled and not (current and current["open"] and current["title"] == title):
+            current = dict(title=title, open=True, detail=None, tools=[])
+            found.append(current)
+        if not current or not (titled or current["open"]):
             continue
-        detail, tool = at(step, 3), at(step, 6, 0, 0)
-        summary = f"{title}：{detail}" if isinstance(detail, str) and detail.strip() else title
-        found.append(dict(stepId=f"s{len(found) + 1}", summary=summary[:2000],
-                          evidenceRefs=[tool if valid(tool) else "gemini"]))
-    return found
+        if titled:
+            closed = at(step, 2, 0, 1) == 2
+            for detail in ((at(step, 9), at(step, 3)) if closed else (at(step, 3),)):
+                if isinstance(detail, str) and detail.strip():
+                    current["detail"] = detail.strip()
+                    break
+            current["open"] = not closed
+        for tool in (at(step, 0, 0, 4), at(step, 6, 0, 0)):
+            if valid(tool) and tool not in current["tools"]:
+                current["tools"].append(tool)
+    return [dict(stepId=f"s{number}",
+                 summary=(f"{item['title']}：{item['detail']}" if item["detail"] else item["title"])[:2000],
+                 evidenceRefs=item["tools"] or ["gemini"])
+            for number, item in enumerate(found, 1)]
 
 
 async def observe(ctx, cid, record):
@@ -104,6 +119,8 @@ async def run(ctx):
         record = state["agents"][cid]
         result = await observe(ctx, cid, record)
         if result["state"] == "needsConfirmation":
+            if ctx.vault.shared:  # cancelling changes Google's side: take the account first
+                raise busy()
             # Default cancel: discard the task together with whatever it wanted to do.
             try:
                 await rpc(ctx.client, "GzXR5e", [cid])

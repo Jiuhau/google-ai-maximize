@@ -122,7 +122,7 @@ export function createMedia(home, { run, probe, authorize, begin, DirectError, r
   }
 
   async function execute(account, feature, input,
-    { signal, taskId, beforeSend, writeArtifact, readAsset, opened, exclusive } = {}) {
+    { signal, taskId, beforeSend, writeArtifact, readAsset, opened, exclusive, shared } = {}) {
     const id = account.id;
     const op = input?.operation;
     const reading = feature.reads.includes(op);
@@ -134,11 +134,12 @@ export function createMedia(home, { run, probe, authorize, begin, DirectError, r
     }
     const envelope = { action: feature.action, accountId: id, expectedIdentity: account.identity };
     const read = (stage, externalConversationId, versionId) => run({ ...envelope, stagingDir: stage,
+      ...(reading && shared && { shared }),
       input: { operation: 'read', externalConversationId, ...(versionId && { versionId }) } }, signal);
 
     if (reading) {
       if (!chatId(input.externalConversationId)) throw new DirectError('INVALID_REQUEST');
-      if (running.has(id)) throw new DirectError('ACCOUNT_BUSY');
+      if (running.has(id) && !shared) throw new DirectError('ACCOUNT_BUSY');
       return withStage(home, async stage => {
         const reply = await read(stage, input.externalConversationId, input.versionId);
         // Reading a rendered result settles nothing, so a lost submission stays blocked.
@@ -146,7 +147,7 @@ export function createMedia(home, { run, probe, authorize, begin, DirectError, r
         if (reply.state === 'pending') throw new DirectError('WORKER_TIMEOUT');
         if (reply.state === 'downloadFailed') throw undownloaded(reply, 'notStarted');
         if (reply.state !== 'done') throw undelivered(reply, 'notStarted');
-        uncertain.delete(id);
+        if (!shared) uncertain.delete(id);
         return build(feature, input, reply, stage, writeArtifact, 'notStarted');
       });
     }

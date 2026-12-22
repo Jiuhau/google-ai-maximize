@@ -27,6 +27,14 @@ from vault import Failure, Vault, digest, valid
 PREPARE = {"probe": 60}
 PREPARE_SUBMIT = 90
 
+
+def read_only(request):
+    """Whether this request only looks: it may then run beside the worker holding the account."""
+    action, data = request["action"], request.get("input")
+    return action == "probe" or (action in ("research", *features.ACTIONS, *longrun.ACTIONS)
+                                 and isinstance(data, dict) and data.get("operation") == "read")
+
+
 # Set once a request of this process has left: from then on an unexpected error is never "not started".
 posted = False
 
@@ -180,20 +188,28 @@ async def dispatch_gate(client, vault, state, expected, key, mark=lambda: None):
 
 
 async def submit(client, vault, state, data, previous, models, expected,
-                 *, attachment=None, extra=None):
-    """One conversation turn. `extra` marks search and analysis, which report precise causes."""
+                 *, attachment=None, extra=None, rewrite=None, default_model=None):
+    """One conversation turn. `extra` marks search and analysis, which report precise causes.
+
+    `rewrite` switches on a web tool in the request; `default_model` is what Auto then stands for.
+    """
     from sdk_bridge import IDLE, TIMEOUT, send_once
 
     model = data.get("model", "Auto")
-    chat = await restore(client, previous, select_model(model, models))
+    chat = await restore(client, previous, select_model(model, models) or default_model)
     key = digest(data["requestId"])
     before_post = await dispatch_gate(client, vault, state, expected, key)
 
+    session = client.client  # the SDK drops its own reference when it closes on an error
     try:
-        output = await send_once(
-            client, chat, data["prompt"], before_post, timeout=TIMEOUT, idle=IDLE,
-            files=[attachment[1]] if attachment else None,
-            upload_name=attachment[0] if attachment else None, definite_refusal=bool(extra))
+        session.rewrite = rewrite
+        try:
+            output = await send_once(
+                client, chat, data["prompt"], before_post, timeout=TIMEOUT, idle=IDLE,
+                files=[attachment[1]] if attachment else None,
+                upload_name=attachment[0] if attachment else None, definite_refusal=bool(extra))
+        finally:
+            session.rewrite = None
         if not before_post.started:
             raise ValueError
         cid, rid, turn = chat.metadata[:3]
@@ -239,9 +255,13 @@ async def handle(request, limit, announce=None):
     feature = features.ACTIONS.get(request["action"])
     task = longrun.ACTIONS.get(request["action"])  # podcast, schedule, agent
     vault = Vault(request.get("accountId"))
-    with vault.locked():
+    shared = request.get("shared") is True
+    if shared and not read_only(request):
+        raise Failure("INVALID_REQUEST", "Only a read may run beside another worker.")
+    with vault.reading() if shared else vault.locked():
         state = vault.load()
-        vault.absorb(state)
+        if not shared:  # a shared load has merged the notes without touching them
+            vault.absorb(state)
         # Only for messages that open a conversation or confirm a research plan (see direct.js).
         vault.announce = announce if request.get("early") is True else None
         data = request.get("input")
@@ -313,7 +333,8 @@ async def handle(request, limit, announce=None):
                     lambda key, mark: dispatch_gate(client, vault, state, expected, key, mark), now)
             options = {}
             if request["action"] == "search":
-                options = dict(extra=ask.grounding)
+                options = dict(extra=ask.grounding, rewrite=media.web_tool(ask.SEARCH_TOOL),
+                               default_model=media.flash_model(models))
             elif request["action"] == "analyze":
                 options = dict(attachment=attachment[:2], extra=ask.remember(attachment[2]))
             return await submit(client, vault, state, data, previous, models, expected, **options)

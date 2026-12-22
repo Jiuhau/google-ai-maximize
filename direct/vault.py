@@ -7,6 +7,7 @@ import math
 import secrets
 import re
 import tempfile
+import time
 from contextlib import contextmanager, suppress
 from copy import deepcopy
 from pathlib import Path
@@ -20,6 +21,21 @@ class Failure(Exception):
 
 def login_required():
     return Failure("LOGIN_REQUIRED", "专用会话已失效，请运行 direct-check.cmd --login 重新登录。")
+
+
+def busy():
+    return Failure("ACCOUNT_BUSY", "Account in use by another worker.")
+
+
+def shared_file(work):
+    """Readers take no lock, so on Windows a replace or delete can meet an open file. Both
+    sides only need a moment: try again."""
+    for _ in range(100):
+        try:
+            return work()
+        except PermissionError:
+            time.sleep(.02)
+    return work()
 
 
 HOST = "gemini.google.com"
@@ -71,6 +87,8 @@ class Vault:
     announce = None  # tells the caller that the account is free again, see worker.dispatch_gate
     _lock = None
     _base = None  # the state as it was when the account was given back
+    shared = False  # reading beside the worker that holds the account, see `reading`
+    _seen = None  # in that mode, the state as loaded: nothing may differ from it
 
     def __init__(self, account):
         if (not isinstance(account, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", account)
@@ -96,12 +114,27 @@ class Vault:
             try:
                 msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError:
-                raise Failure("ACCOUNT_BUSY", "Account in use by another worker.") from None
+                raise busy() from None
             self._lock = lock
             try:
                 yield
             finally:
                 self._lock = None
+
+    @contextmanager
+    def reading(self):
+        """Read without taking the account, so a long generation does not hold a lookup back.
+
+        Nothing is written in this mode: the saved state belongs to whoever holds the account.
+        A step that would change it ends with ACCOUNT_BUSY and is repeated in its turn.
+        """
+        if not self.path.is_file():
+            raise login_required()
+        self.shared = True
+        try:
+            yield
+        finally:
+            self.shared = False
 
     def give_back(self, state):
         """Save, then let the next request use the account while this one receives its reply.
@@ -118,34 +151,54 @@ class Vault:
 
     def absorb(self, state):
         """Take over what earlier requests noted after giving the account back."""
+        notes = self._notes()
+        self._apply(state, notes)
+        if notes:
+            self.save(state)
+            for _, path, _ in notes:
+                # A note that stays is applied again later, over newer records: try hard.
+                with suppress(PermissionError):
+                    shared_file(lambda: path.unlink(missing_ok=True))
+
+    def _notes(self):
         notes = []
         for path in self.path.parent.glob(self.path.stem + ".*.late"):
             with suppress(Exception):
                 notes.append((path.stat().st_mtime_ns, path, self._read(path)))
-        for _, _, note in sorted(notes, key=lambda item: item[0]):
+        return sorted(notes, key=lambda item: item[0])
+
+    @staticmethod
+    def _apply(state, notes):
+        for _, _, note in notes:
             for section, rows in note.items():
                 state[section] = {**(state.get(section) or {}), **rows}
-        if notes:
-            self.save(state)
-            for _, path, _ in notes:
-                path.unlink(missing_ok=True)
 
     def _read(self, path):
         import win32crypt
 
-        _, clear = win32crypt.CryptUnprotectData(path.read_bytes(), self.entropy, None, None, 1)
+        blob = shared_file(path.read_bytes)
+        _, clear = win32crypt.CryptUnprotectData(blob, self.entropy, None, None, 1)
         return json.loads(clear)
 
     def load(self):
         try:
+            # Notes first: whoever absorbs one in between has already saved it in the state.
+            notes = self._notes() if self.shared else []
             state = self._read(self.path)
             if state["version"] != 1 or not valid(state["sid"]):
                 raise ValueError
+            if self.shared:
+                self._apply(state, notes)
+                self._seen = deepcopy(state)
             return state
         except Exception:
             raise login_required() from None
 
     def save(self, state):
+        if self.shared:
+            if state != self._seen:
+                raise busy()
+            return
         if self._base is None:
             return self._write(self.path, state)
         note = {}
@@ -170,7 +223,7 @@ class Vault:
             tmp.flush()
             os.fsync(tmp.fileno())
             tmp.close()
-            os.replace(tmp.name, path)
+            shared_file(lambda: os.replace(tmp.name, path))
 
     def credentials(self, sid, timestamp, timestamp_expires=None, cookies=None):
         if not valid(sid) or not isinstance(timestamp, str) or any(
