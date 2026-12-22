@@ -25,7 +25,6 @@
 **暂时关闭（2026-12-22）。** Google 端持续失败，当天 7 次都在约 30 分钟时失败，本机正式服务已关掉 `gemini.podcast`。开关存在数据目录里，重启服务后仍然关闭。关闭期间它不在 MCP 工具清单和 `tools --available` 里，`tools` 显示 `Tool disabled`。要重新打开，在仓库根目录执行，不用重启服务：
 
 ```powershell
-$env:GAM_HOME = Join-Path $env:LOCALAPPDATA 'Google AI Maximize Direct'
 node src\main.js tool gemini.podcast on
 ```
 

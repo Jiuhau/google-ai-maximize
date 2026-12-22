@@ -1,10 +1,9 @@
-import os from 'node:os';
-import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { randomBytes } from 'node:crypto';
 import { directAlias } from '../src/gemini/access/accounts.js';
 import { createDirectProvider } from '../src/gemini/direct.js';
 import { manageAccounts, OnboardError } from '../src/gemini/onboard.js';
+import { dataHome } from '../src/data-home.js';
 
 const labels = { '5h': '5 小时', week: '每周' };
 const changes = { unknown: '未知', unchanged: '未变', resetOrIncrease: '重置或增加', decreaseObserved: '观察到减少' };
@@ -46,9 +45,7 @@ if (!directAlias.safeParse(alias).success || extra.length) {
   console.error('用法：node direct/verify.mjs <本地账号别名>');
   process.exitCode = 2;
 } else {
-  const home = path.resolve(process.env.GAM_HOME || path.join(
-    process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
-    'Google AI Maximize'));
+  const home = dataHome();
   delete process.env.GAM_DIRECT_PYTHON;
   const provider = createDirectProvider(home);
   try {

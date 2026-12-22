@@ -4,11 +4,7 @@
 
 ## 用法
 
-先设数据目录（正式服务）：
-
-```powershell
-$env:GAM_HOME = Join-Path $env:LOCALAPPDATA 'Google AI Maximize Direct'
-```
+数据目录按[默认规则](../README.md#数据目录)确定，正式服务不用设 `GAM_HOME`。
 
 **默认只列出，不删除。** 只读本机记录，服务开不开都行：
 

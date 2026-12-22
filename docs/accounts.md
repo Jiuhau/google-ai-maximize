@@ -50,7 +50,7 @@
 node src/accounts-cli.js tasks-connect <账号>
 ```
 
-命令用该账号的专用浏览器打开两页：一页说明要点哪里、授权范围是什么，一页是 Gemini 的 Google Tasks 连接页。你做完（或决定不关联）后关掉整个浏览器窗口，命令无界面再读一次这个页面核验，不向 Gemini 发消息。确认已关联时自动清除「未连接 Tasks」记录。服务运行中也能用；服务正在用这个账号时会提示稍后再试。目录与服务一致：未设置 `GAM_HOME` 时用专用登录的默认目录 `%LOCALAPPDATA%\Google AI Maximize Direct`；代理同专用登录，未设置 `GAM_PROXY` 时用 `http://127.0.0.1:7897`。
+命令用该账号的专用浏览器打开两页：一页说明要点哪里、授权范围是什么，一页是 Gemini 的 Google Tasks 连接页。你做完（或决定不关联）后关掉整个浏览器窗口，命令无界面再读一次这个页面核验，不向 Gemini 发消息。确认已关联时自动清除「未连接 Tasks」记录。服务运行中也能用；服务正在用这个账号时会提示稍后再试。数据目录按[默认规则](../README.md#数据目录)确定；代理同专用登录，未设置 `GAM_PROXY` 时用 `http://127.0.0.1:7897`。
 
 手动做法：登录 [gemini.google.com](https://gemini.google.com)，点左侧「自定义」→「关联应用」→「Google Workspace」，在应用列表里选「Google Tasks」，点「关联」（直达页：<https://gemini.google.com/customize/connectors/connector_google_tasks>）。名称按 2026-12-22 的中文界面记录。
 
@@ -77,7 +77,8 @@ node src/accounts-cli.js tasks-connect <账号>
 | 核对到 | 处理 |
 | --- | --- |
 | 回复已完成 | 取回结果，任务改为 `succeeded`，放开账号。音乐、视频、调研等还没做完的，任务改为 `interrupted`，`progress` 里有回读用的 ID |
-| 回复已完成但没有成品，或成品取不下来 | 任务 `failed`、`remoteState=completed`，放开账号 |
+| 回复已完成但没有成品 | 任务 `failed`、`remoteState=completed`，放开账号 |
+| 成品已生成但取不下来 | 同上，`error` 和 `progress` 里有 ID，用 `get` 重新取件；音乐、视频为 `interrupted` |
 | 调研只出了计划 | 任务 `failed`、`remoteState=completed`，放开账号。不会自动确认计划 |
 | 还在生成 | 继续等。30 分钟还没结束标记的，按现有内容处理 |
 | 请求没离开本机 | 任务 `failed`、`remoteState=notStarted`，立即放开 |
@@ -88,7 +89,7 @@ node src/accounts-cli.js tasks-connect <账号>
 
 ### 人工核对（服务不用停）
 
-`GAM_HOME` 与服务一致，在仓库根目录运行：
+在仓库根目录运行，数据目录与服务一致（未设置 `GAM_HOME` 时两边按[同一默认规则](../README.md#数据目录)确定）：
 
 ```powershell
 node src/main.js pending                          # 哪个账号、哪个任务、核对过几次、上次的结论

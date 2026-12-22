@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { dataHome } from '../../data-home.js';
 
 // Standalone offline command. No imports from the server, tools or provider.
 function maintain(home, args) {
@@ -36,10 +36,7 @@ function maintain(home, args) {
 }
 
 try {
-  const home = path.resolve(process.env.GAM_HOME || path.join(
-    process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
-    'Google AI Maximize',
-  ));
+  const home = dataHome();
   console.log(JSON.stringify(maintain(home, process.argv.slice(2))));
 } catch (error) {
   console.error(error.code ? 'Local maintenance failed' : error.message);

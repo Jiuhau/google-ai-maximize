@@ -23,14 +23,13 @@ Google 请求使用项目自有代理 `GAM_PROXY`（未设置时沿用 `HTTPS_PR
 
 首次登录在本机交互终端运行 `.\direct-check.cmd --login`。输入 YES 确认后，服务使用本机 Chrome（未安装时使用 Edge）打开自己的专用浏览器目录。本人登录 Gemini，关闭该专用窗口后回到终端按回车。程序随后无界面启动同一目录，使用仅绑定本机回环地址的随机调试端口读取 SDK 所需会话，关闭浏览器，只读核对认证状态及模型，成功后通过当前 Windows 用户 DPAPI 加密保存。此过程无需复制凭据或发送消息。
 
-默认账号别名为 `personal`，快捷入口使用隔离数据目录 `%LOCALAPPDATA%\Google AI Maximize Direct`，优先采用已设置的绝对 `GAM_HOME`。专用浏览器数据在该目录的 `direct\browser-profiles\personal\data`。服务、账号管理、登录、检查及验收须使用同一 Windows 用户和同一目录。会话失效时直接使用专用目录无界面重新获取（Chrome 的设备绑定会话需要整套 `__Secure-*` 会话 cookie，仅 1PSID/1PSIDTS 会被 Google 重定向到登录页，所以保存并发送整套，不保存 `_ga` 等无关项；不再依赖 SDK 单独轮换 1PSIDTS）。旧格式（只有两项）的保存会在下次使用时自动重取；仍失效则报告 `LOGIN_REQUIRED`，请重新执行登录命令。若会话身份改变，使用新别名重新登记，以保护既有会话和未决请求。
+默认账号别名为 `personal`，数据目录按[统一规则](#数据目录)确定，默认是 `%LOCALAPPDATA%\Google AI Maximize Direct`。专用浏览器数据在该目录的 `direct\browser-profiles\personal\data`。服务、账号管理、登录、检查及验收须使用同一 Windows 用户和同一目录。会话失效时直接使用专用目录无界面重新获取（Chrome 的设备绑定会话需要整套 `__Secure-*` 会话 cookie，仅 1PSID/1PSIDTS 会被 Google 重定向到登录页，所以保存并发送整套，不保存 `_ga` 等无关项；不再依赖 SDK 单独轮换 1PSIDTS）。旧格式（只有两项）的保存会在下次使用时自动重取；仍失效则报告 `LOGIN_REQUIRED`，请重新执行登录命令。若会话身份改变，使用新别名重新登记，以保护既有会话和未决请求。
 
 本人已有专用授权且只读检查通过后，在对应服务停止时运行 `.\direct-check.cmd --verify`（同等命令为 `node direct/verify.mjs personal`）。只在交互式终端明确确认后，使用固定的随机数字提示最多发送两轮，期间每轮重新核对专用绑定、余额和费用。两轮回答匹配时返回记录编号，记录保存在本机私有目录；中途失败也保留已有证据，首次发送后任一窗口耗尽即停止。重复尝试会停止，需要本人核对。该命令不登记或启用账号。
 
-旧服务占用默认目录时可以保留它运行，新建隔离目录。以下连续示例在同一 PowerShell 中使用同一目录。先完成专用登录及只读检查。两轮分别记录发送前和发送后全新额度证据、时间、费用及回答匹配情况，观察到剩余量减少仍需独立核实扣量。获得独立验收证据并核实后再运行后续账号管理命令（替换记录编号，已登记账号跳过 direct-add）。服务锁不允许同一目录同时启动两个服务或验收。
+旧服务占用默认目录时可以保留它运行，新建隔离目录。这时两边都要把 `GAM_HOME` 设成这个新目录。以下连续示例使用默认目录，不用设。先完成专用登录及只读检查。两轮分别记录发送前和发送后全新额度证据、时间、费用及回答匹配情况，观察到剩余量减少仍需独立核实扣量。获得独立验收证据并核实后再运行后续账号管理命令（替换记录编号，已登记账号跳过 direct-add）。服务锁不允许同一目录同时启动两个服务或验收。
 
 ```powershell
-$env:GAM_HOME = Join-Path $env:LOCALAPPDATA 'Google AI Maximize Direct'
 .\direct-check.cmd --login
 .\direct-check.cmd --check
 .\direct-check.cmd --verify
@@ -41,12 +40,11 @@ node src/accounts-cli.js enable personal
 npm start
 ```
 
-新服务启动后，从另一个 PowerShell 先设置相同的 GAM_HOME，再用 node src/main.js pool gemini on 和 node src/main.js tool gemini.chat on 开启工具。双窗口均有正余量且额外扣费明确关闭才允许自动生成。费用未知也会阻止发送。账号操作详见 [直连账号管理](docs/direct-accounts.md)，登录与本地保护见 [SDK 说明](docs/direct-sdk.md)。长期运行（登录自启、AI 客户端接入、回退）见 [正式开通](docs/release-direct.md)。
+新服务启动后，从另一个 PowerShell 用 node src/main.js pool gemini on 和 node src/main.js tool gemini.chat on 开启工具。双窗口均有正余量且额外扣费明确关闭才允许自动生成。费用未知也会阻止发送。账号操作详见 [直连账号管理](docs/direct-accounts.md)，登录与本地保护见 [SDK 说明](docs/direct-sdk.md)。长期运行（登录自启、AI 客户端接入、回退）见 [正式开通](docs/release-direct.md)。
 
 **播客暂时关闭。** 本机正式服务已关掉 `gemini.podcast`：Google 端持续失败，2026-12-22 当天 7 次都在约 30 分钟时失败。要重新打开，在仓库根目录执行下面两行，不用重启服务。详见[播客说明](docs/direct-tasks.md#播客)。
 
 ```powershell
-$env:GAM_HOME = Join-Path $env:LOCALAPPDATA 'Google AI Maximize Direct'
 node src\main.js tool gemini.podcast on
 ```
 
@@ -66,7 +64,7 @@ node src\main.js tool gemini.podcast on
 node src/accounts-cli.js tasks-connect <账号>
 ```
 
-命令用该账号的专用浏览器打开两页：一页说明要点哪里、授权范围是什么，一页是 Gemini 的 Google Tasks 连接页。你做完（或决定不关联）后关掉整个浏览器窗口，命令无界面再读一次这个页面核验，不向 Gemini 发消息。确认已关联时自动清除「未连接 Tasks」记录。服务运行中也能用；服务正在用这个账号时会提示稍后再试。目录与服务一致：未设置 `GAM_HOME` 时用专用登录的默认目录 `%LOCALAPPDATA%\Google AI Maximize Direct`；代理同专用登录，未设置 `GAM_PROXY` 时用 `http://127.0.0.1:7897`。
+命令用该账号的专用浏览器打开两页：一页说明要点哪里、授权范围是什么，一页是 Gemini 的 Google Tasks 连接页。你做完（或决定不关联）后关掉整个浏览器窗口，命令无界面再读一次这个页面核验，不向 Gemini 发消息。确认已关联时自动清除「未连接 Tasks」记录。服务运行中也能用；服务正在用这个账号时会提示稍后再试。数据目录按[统一规则](#数据目录)确定；代理同专用登录，未设置 `GAM_PROXY` 时用 `http://127.0.0.1:7897`。
 
 手动做法：登录 [gemini.google.com](https://gemini.google.com)，点左侧「自定义」→「关联应用」→「Google Workspace」，在应用列表里选「Google Tasks」，点「关联」（直达页：<https://gemini.google.com/customize/connectors/connector_google_tasks>）。名称按 2026-12-22 的中文界面记录。
 
@@ -201,7 +199,17 @@ Read-Host 'Task thread ID' | node src/agent-bind-cli.js demo
 
 ## 5. 接入本机客户端和处理失败
 
-建议先用本机回显确认服务，再接 MCP。Codex 等 stdio 客户端使用下列配置示意，把参数换成项目内转接器的绝对路径。客户端和服务须使用同一个 `GAM_HOME`。没有设置时默认使用 `%LOCALAPPDATA%\Google AI Maximize`。
+建议先用本机回显确认服务，再接 MCP。Codex 等 stdio 客户端使用下列配置示意，把参数换成项目内转接器的绝对路径。客户端和服务须使用同一个 `GAM_HOME`。没有设置时两边按下面的统一规则取同一个目录。
+
+## 数据目录
+
+服务、命令行、账号管理、登录、stdio 转接器和自启守护脚本用同一条规则，只取一个目录，不合并、不搬移数据：
+
+1. 设了 `GAM_HOME`：就用它。
+2. 没设：`%LOCALAPPDATA%\Google AI Maximize Direct`（正式服务目录，新用户也用它）。
+3. 例外：正式目录里还没有账号（没有 `accounts.json`，也没有 `direct` 文件夹），而旧默认目录 `%LOCALAPPDATA%\Google AI Maximize` 里有，就继续用旧目录，老用户不用改任何东西。
+
+两个目录都有账号时用正式目录，服务启动时会提示旧目录没有读取。旧目录里只有回显任务记录的不算有账号；要查看它，把 `GAM_HOME` 指过去。
 
 ```toml
 [mcp_servers.google_ai_maximize]
