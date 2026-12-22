@@ -44,5 +44,6 @@ test('only explicit usage-limit wording counts as a daily tool limit', () => {
     '今日生成已达上限，明天再来。', "You've reached your daily limit.", 'Your limit will reset at 5 PM.',
     '抱歉，你的图片生成已达到上限。']) assert.equal(toolLimitReached(text), true, text);
   for (const text of ['这是一份关于速率上限的说明。', '页数超过了上限，请减少页数。', '出了点问题。请重试。', '当前工具调用次数已用尽',
+    '抱歉，当前视频生成需求激增，系统已达到容量上限，请稍后再试。', '视频生成已达到容量上限，请稍后再试。',
     'I can’t create that image.', undefined, '']) assert.equal(toolLimitReached(text), false, String(text));
 });

@@ -116,8 +116,8 @@ const query = fields => op(fields, undefined, true);
 const operationNotes = {
   'research.run': '自动确认计划并等到报告完成，通常 5–20 分钟；进行中的任务 progress 含 researchId，中断后用 get 回读，不要重发',
   'research.followUp': 'expectedTurnId 取上次结果的 turnId',
-  'music.get': '直连账号按 musicId 回读成片，不重新生成',
-  'video.get': '直连账号按 videoId 回读成片，不重新生成',
+  'music.get': '直连账号按 musicId 回读成片，不重新生成；生成任务以 interrupted 结束时表示结果未定，用 progress 里的 musicId 回读',
+  'video.get': '直连账号按 videoId 回读成片，不重新生成；生成任务以 interrupted 结束时表示结果未定，用 progress 里的 videoId 回读',
   'research.plan': 'review 默认；auto 须 authorizationId，禁止素材及来源；review 禁 authorizationId',
   'analyze.analyze': 'inputRefs/sourceRefs 至少一项非空；直连账号只收一个 inputRefs，可直接填本机 TXT/PDF/PNG 绝对路径',
   'analyze.followUp': '直连账号须再次给出同一个文件的 inputRefs',

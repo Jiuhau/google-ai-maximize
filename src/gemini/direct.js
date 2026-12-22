@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +19,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const worker = join(root, 'direct', 'worker.py');
 const chat = 'gemini.chat';
 const operations = ['new', 'continue'];
+const removalStates = ['deleted', 'changed', 'unreadable', 'stillPresent', 'unconfirmed'];
 const limit = 8 * 1024 * 1024;
 // A cached quota snapshot (15 s at most) must outlive the gap to its pre-send recheck: staging
 // input files, local records and starting the worker. That is usually under a second; 5 s leaves
@@ -62,6 +63,18 @@ const messages = {
   WRITE_REJECTED: 'Gemini did not apply the change.',
   TASKS_NOT_CONNECTED: 'Google Tasks is not connected to Gemini. No task was created.',
 };
+
+// One line per worker: how long each stage took, never what was asked or answered.
+// `timing.jsonl` and one older file, at most about 1 MB each. Losing a line must not fail a task.
+export function recordTiming(home, line) {
+  try {
+    const directory = join(resolve(home), 'logs');
+    const file = join(directory, 'timing.jsonl');
+    mkdirSync(directory, { recursive: true });
+    if (statSync(file, { throwIfNoEntry: false })?.size > 1024 * 1024) renameSync(file, file + '.old');
+    appendFileSync(file, JSON.stringify(line) + '\n', { mode: 0o600 });
+  } catch { /* Diagnostics only. */ }
+}
 
 export class DirectError extends BrowserError {
   constructor(code, remoteState = 'notStarted') {
@@ -186,6 +199,8 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(budget),
       ...(callerSignal ? [callerSignal] : [])]);
     let sent = false;
+    let stages;
+    const startedAt = Date.now();
     const task = new Promise((resolveResult, reject) => {
       const state = () => submits && sent ? 'unknown' : 'notStarted';
       const fail = code => reject(new DirectError(code, state()));
@@ -241,6 +256,7 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
           const line = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
           if (!/^[^\r\n]+\r?\n$/.test(line)) throw new Error();
           const response = JSON.parse(line);
+          stages = response.timing;
           if (response.ok === true && response.result && typeof response.result === 'object') {
             resolveResult(response.result);
           } else if (response.ok === false && response.error?.retryable === false
@@ -254,7 +270,13 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
       });
     });
     active.add(task);
-    return task.finally(() => active.delete(task));
+    return task.finally(() => {
+      active.delete(task);
+      if (!sent) return;
+      recordTiming(home, { at: new Date(startedAt).toISOString(), accountId: request.accountId, action: request.action,
+        ...(request.input?.operation && { operation: request.input.operation }), totalMs: Date.now() - startedAt,
+        stages: Object.fromEntries(Object.entries(stages ?? {}).filter(([, ms]) => Number.isSafeInteger(ms))) });
+    });
   }
 
   async function probe(account, { signal, fresh = false } = {}) {
@@ -540,10 +562,36 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
     return record;
   }
 
+  // Deletes conversations the caller has already vetted against the service's records. The worker
+  // still leaves alone any that hold turns the service did not produce, and reads each back.
+  async function removeConversations(account, items, { signal } = {}) {
+    const id = accountId(account);
+    if (!directIdentity.safeParse(account.identity).success || account.enabled !== true
+        || !Array.isArray(items) || !items.length || !items.every(item => chatId(item.id))) {
+      throw new DirectError('INVALID_REQUEST');
+    }
+    if (runningAccounts.has(id)) throw new DirectError('ACCOUNT_BUSY');
+    runningAccounts.add(id);
+    try {
+      const value = await run({ action: 'delete', accountId: id, expectedIdentity: account.identity,
+        input: { operation: 'delete', conversations: items.map(item => ({ id: item.id,
+          turnIds: [...item.turnIds ?? []], attempted: item.attempted === true })) } }, signal);
+      const replies = value.conversations;
+      if (!Array.isArray(replies) || replies.length !== items.length
+          || replies.some((reply, index) => reply?.id !== items[index].id || !removalStates.includes(reply.status))) {
+        throw new DirectError('INVALID_RESPONSE', 'unknown');
+      }
+      return replies.map(({ id, status }) => ({ id, status }));
+    } finally {
+      observations.delete(id);
+      runningAccounts.delete(id);
+    }
+  }
+
   async function close() {
     lifetime.abort();
     observations.clear();
     await Promise.allSettled([...active]);
   }
-  return { probe, execute, verifyTwoTurns, close };
+  return { probe, execute, removeConversations, verifyTwoTurns, close };
 }

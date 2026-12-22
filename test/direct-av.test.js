@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { acceptanceBinding, accountReader, assess } from '../src/gemini/access/accounts.js';
 import { createAccess } from '../src/gemini/access/gateway.js';
+import { followMedia } from '../src/gemini/access/media-follow.js';
 import { definitions } from '../src/gemini/contracts.js';
 import { createDirectProvider } from '../src/gemini/direct.js';
 import { inspectMp3 } from '../src/gemini/features/media-bytes.js';
@@ -76,6 +77,8 @@ const script = `
       return process.stdout.write(JSON.stringify({ ok: false,
         error: { code: 'ACCOUNT_BUSY', remoteState: 'notStarted', retryable: false } }) + '\\n');
     }
+    // A reply that is over before its file shows up.
+    if (reads < (remote.early ?? 0)) return emit({ ...base, state: 'failed', notice: '说明 early' });
     if (remote.state !== 'completed' || reads < (remote.after ?? 0)) {
       const state = remote.state === 'completed' ? 'generating' : remote.state;
       return emit({ ...base, state, notice: '说明 ' + state });
@@ -234,21 +237,45 @@ test('other tasks holding the account do not end the wait', async t => {
   assert.equal(f.sends().length, 1);
 });
 
-test('waiting limits, refusals and failed downloads end with a readable state', async t => {
-  for (const [remote, options, state, notice] of [
-    [{ state: 'generating' }, { mediaWaitMs: 80 }, 'generating', /仍在生成。 稍后用 videoId 执行 get 回读，不要重发/],
-    [{ state: 'downloadFailed' }, {}, 'downloadFailed', /说明 downloadFailed 稍后用 videoId/],
-  ]) {
-    const f = fixture(t, remote, options);
-    const { tasks } = f.boot();
-    const { status, result } = await run(tasks, video, { operation: 'generate', prompt: 'x', requestId: 'r' });
-    assert.equal(status, 'succeeded');
-    assert.equal(result.mediaState, state);
-    assert.match(result.notice, notice);
-    assert.ok(result.videoId);
-    assert.equal(result.artifacts, undefined);
-    assert.equal(f.sends().length, 1);
+test('a wait that ends without an answer is interrupted, never a success, and can be read back', async t => {
+  for (const [name, operation, key] of [[music, 'song', 'musicId'], [video, 'generate', 'videoId']]) {
+    for (const [remote, options, state, notice] of [
+      [{ state: 'generating' }, { mediaWaitMs: 400 }, 'generating',
+        '仍在生成。（Gemini 回复：说明 generating） 稍后用 ' + key + ' 执行 get 回读，不要重发。'],
+      [{ state: 'downloadFailed' }, {}, 'downloadFailed', '说明 downloadFailed 稍后用 ' + key + ' 执行 get 回读，不要重发。'],
+    ]) {
+      const f = fixture(t, remote, options);
+      const { tasks } = f.boot();
+      const input = { operation, prompt: 'x', requestId: 'r' };
+      const task = await run(tasks, name, input);
+      assert.deepEqual([task.status, task.remoteState, task.retryable, task.result],
+        ['interrupted', 'unknown', false, undefined]);
+      assert.equal(task.progress.mediaState, state);
+      const id = task.progress[key];
+      assert.equal(task.error, '结果未定，还没有拿到文件：' + notice + key + '=' + id);
+      // The same request returns the same task. A read is free and the account takes new work.
+      assert.equal((await tasks.submit(name, input)).id, task.id);
+      f.update({ state: 'completed', bytes: (name === video ? mp4() : mp3()).toString('base64') });
+      const read = await run(tasks, name, { operation: 'get', [key]: id });
+      assert.deepEqual([read.status, read.result.mediaState, read.result.artifacts.length], ['succeeded', 'completed', 1]);
+      assert.equal(f.sends().length, 1);
+      assert.equal((await run(tasks, name, { ...input, requestId: 'r2' })).status, 'succeeded');
+    }
   }
+});
+
+test('a failure seen just before the wait ends is still reported as a failure', async () => {
+  const failed = { videoId: 'v', mediaState: 'failed', notice: '原话' };
+  const result = await followMedia({ videoId: 'v', mediaState: 'generating' }, 'videoId',
+    { pollMs: 1, waitMs: 200, read: async () => { await delay(250); return failed; } });
+  assert.deepEqual(result, failed);
+});
+
+test('a failure seen only once is looked at again, in case the file is just late', async t => {
+  const f = fixture(t, { early: 1 });
+  const { tasks } = f.boot();
+  const { status, result } = await run(tasks, video, { operation: 'generate', prompt: 'x', requestId: 'r' });
+  assert.deepEqual([status, result.mediaState], ['succeeded', 'completed']);
 });
 
 test('a generation Gemini gave up on fails the task and any later read, without resending', async t => {
@@ -282,9 +309,9 @@ test('a generation Gemini gave up on fails the task and any later read, without 
 test('a file that is not the expected media is not delivered', async t => {
   const f = fixture(t, { state: 'generating', bytes: Buffer.from('<html>').toString('base64') }, { mediaWaitMs: 40 });
   const { tasks } = f.boot();
-  const { result } = await run(tasks, video, { operation: 'generate', prompt: 'x', requestId: 'r' });
+  const { progress } = await run(tasks, video, { operation: 'generate', prompt: 'x', requestId: 'r' });
   f.update({ state: 'completed' });
-  const read = await run(tasks, video, { operation: 'get', videoId: result.videoId });
+  const read = await run(tasks, video, { operation: 'get', videoId: progress.videoId });
   assert.equal(read.status, 'failed');
   assert.deepEqual(f.leftovers(), []);
 });

@@ -7,6 +7,7 @@ NAME = "gemini.video"
 OPERATIONS = ("generate",)
 READS = ("get",)
 TIMEOUT = av.TIMEOUT
+HOLD = av.HOLD
 DEFERRED = True
 ASPECTS = {"16:9": (1, 16), "9:16": (2, 17)}  # aspect code, web tool chip
 

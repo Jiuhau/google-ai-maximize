@@ -3,10 +3,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { accountReader, activatesSchedule, assess, routes, unavailable, directProbeReason } from './accounts.js';
 import { conversations, failure } from './conversations.js';
+import { planCleanup, recordRemoval } from '../cleanup.js';
 import { permissionDiagnostic } from '../browser/session.js';
 import { requiresConsent, consumeConsent } from '../consent.js';
 import { materials, outputs, references } from './materials.js';
-import { followMedia } from './media-follow.js';
+import { followMedia, nextLook } from './media-follow.js';
 import { renderKeys } from '../direct/registry.js';
 import { longrunFollows } from '../longrun/registry.js';
 import { compare, rank } from './selection.js';
@@ -17,6 +18,16 @@ const displayBudget = 150;
 const research = 'gemini.research';
 const queries = new Set(['get', 'versions', 'status', 'list', 'history']);
 const states = ['mediaState', 'researchState', 'agentState', 'podcastState'];
+// One worker run deletes at most this many, then lets other work on the account continue.
+const removalBatch = 10;
+// What the worker saw for each conversation, as a result and its explanation.
+const removalOutcomes = {
+  deleted: ['deleted', '已删除，回读确认读不到了'],
+  changed: ['skipped', '对话里有服务记录之外的新内容（可能在网页上接着聊过），没有删'],
+  unreadable: ['skipped', '读不到这个对话（可能已在网页上删掉），没有做任何改动'],
+  stillPresent: ['failed', '发了删除请求，回读时对话还在'],
+  unconfirmed: ['failed', '发了删除请求，回读失败，结果不明；再执行一次即可核对'],
+};
 // Only creating needs Google Tasks; reading and changing existing tasks are left alone.
 const createsSchedule = (name, operation) => name === 'gemini.schedule' && operation === 'create';
 
@@ -418,7 +429,9 @@ export function createAccess(home, provider, definitions, {
     progress();
     releaseAccount?.();
     while (Date.now() - begun < researchWaitMs) {
-      await delay(researchPollMs, null, { signal });
+      // Failed and quiet looks are counted, so they keep the full spacing.
+      await delay(failures || quiet ? researchPollMs
+        : Math.max(nextLook(begun, researchPollMs), Math.min(researchPollMs, 20_000)), null, { signal });
       try {
         latest = await enqueue(account, async () => {
           checkOpen(signal);
@@ -504,6 +517,16 @@ export function createAccess(home, provider, definitions, {
       const said = result.notice ? '（Gemini 回复：' + result.notice.slice(0, 300) + '）' : '';
       throw failure(503, 'Gemini 没能生成这' + (name === 'gemini.video' ? '段视频' : '首音乐') + said
         + '。没有文件，额度可能已用掉；服务不会自动重发。', 'completed');
+    }
+    // The wait ended without an answer. That is neither success nor failure, so the task ends
+    // interrupted, as after a restart, and its progress keeps the ID to read back.
+    if (Object.hasOwn(renderKeys, name) && !queries.has(raw.operation)
+        && ['generating', 'unknown', 'downloadFailed'].includes(result.mediaState)) {
+      const key = renderKeys[name];
+      context.onProgress?.({ [key]: result[key], externalConversationId: result.externalConversationId,
+        mediaState: result.mediaState, checkedAt: new Date().toISOString() });
+      throw Object.assign(failure(503, '结果未定，还没有拿到文件：' + (result.notice
+        ?? '稍后用 ' + key + ' 执行 get 回读，不要重发。') + key + '=' + result[key], 'unknown'), { unsettled: true });
     }
     return result;
   }
@@ -671,6 +694,58 @@ export function createAccess(home, provider, definitions, {
     return { direct, mixed };
   }
 
+  // Local maintenance, reached only through the service's own HTTP route: no tool or MCP call
+  // leads here. Each batch waits its turn in the account queue, so it never competes for a session.
+  async function removeConversations(selector) {
+    checkOpen();
+    const plan = planCleanup(home, selector, { apply: true });
+    const batches = [];
+    for (const item of plan.conversations.filter(item => item.status === 'deletable')) {
+      const last = batches.at(-1);
+      if (last?.accountId === item.accountId && last.ids.length < removalBatch) last.ids.push(item.id);
+      else batches.push({ accountId: item.accountId, ids: [item.id] });
+    }
+    const outcomes = new Map();
+    for (const { accountId, ids } of batches) {
+      const key = id => JSON.stringify([accountId, id]);
+      const account = read().accounts.find(item => item.id === accountId);
+      let sent = [];
+      try {
+        await enqueue(account, async () => {
+          checkCurrent(account, shutdown.signal);
+          // A task may have started on one of them while this batch was waiting.
+          const fresh = planCleanup(home, { ids, accountId }, { apply: true }).conversations;
+          for (const item of fresh) if (item.status !== 'deletable') outcomes.set(key(item.id), item);
+          sent = fresh.filter(item => item.status === 'deletable');
+          if (!sent.length) return;
+          const replies = await (await adapter(account)).removeConversations(structuredClone(account),
+            sent.map(({ id, turnIds, attempted }) => ({ id, turnIds, attempted })), { signal: shutdown.signal });
+          for (const { id, status } of replies) {
+            const [state, reason] = removalOutcomes[status];
+            if (state === 'deleted') recordRemoval(home, accountId, id, new Date().toISOString());
+            else if (status === 'stillPresent' || status === 'unconfirmed') recordRemoval(home, accountId, id);
+            outcomes.set(key(id), { status: state, reason });
+          }
+        });
+      } catch (error) {
+        const lost = error?.remoteState === 'unknown';
+        const reason = lost ? '删除结果不明，再执行一次同样的命令即可核对。' : directProbeReason(error);
+        for (const id of ids) {
+          if (outcomes.has(key(id))) continue;
+          if (lost && sent.some(item => item.id === id)) recordRemoval(home, accountId, id);
+          outcomes.set(key(id), { status: 'failed', reason });
+        }
+      }
+    }
+    return {
+      ...plan,
+      conversations: plan.conversations.map(item => {
+        const outcome = outcomes.get(JSON.stringify([item.accountId, item.id]));
+        return outcome ? { ...item, status: outcome.status, reason: outcome.reason } : item;
+      }),
+    };
+  }
+
   async function availableTools() {
     const { accounts, tools: states, probePending } = await listing(listWaitMs);
     const available = states.flatMap((tool, i) => tool.available
@@ -690,5 +765,5 @@ export function createAccess(home, provider, definitions, {
     return closing;
   }
 
-  return { tools, describe, availableTools, prepare, admissionDiagnostic, invalidate, close };
+  return { tools, describe, availableTools, prepare, admissionDiagnostic, invalidate, removeConversations, close };
 }

@@ -15,6 +15,9 @@ const patterns = [
   /(?:上限|限额)[^。！？\n]{0,16}(?:重置|明天再)/,
 ];
 
+// Google running out of capacity for everyone. It passes on its own and says nothing about this account.
+const capacity = /容量(?:上限|不足)|需求(?:激增|过高|量过?大)|(?:at|over|reached) (?:\w+ )?capacity|high demand/i;
+
 export function toolLimitReached(text) {
-  return typeof text === 'string' && patterns.some(pattern => pattern.test(text));
+  return typeof text === 'string' && !capacity.test(text) && patterns.some(pattern => pattern.test(text));
 }

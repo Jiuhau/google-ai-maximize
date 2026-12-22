@@ -10,11 +10,13 @@ from importlib.metadata import version
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
+import timing
 from vault import Failure, login_required, session_set, split_key
 
 if version("gemini-webapi") != "2.1.1":
     raise Failure("SDK_VERSION", "Install the locked direct environment.")
 
+from curl_cffi import CurlOpt
 from curl_cffi.requests import AsyncSession
 from gemini_webapi import GeminiClient
 from gemini_webapi.constants import GRPC, AccountStatus, Endpoint
@@ -30,6 +32,14 @@ from loguru import logger
 # minutes, far beyond the SDK's 90 s stall watchdog.
 IDLE = 180  # seconds without reply data before giving up
 TIMEOUT = 240
+
+# The SDK reads until Google closes the connection. A finished turn needs no such wait.
+TAIL = 3  # seconds a finished reply may still add something
+# Free reads normally answer within a second or two, yet one check took 22 s and ended without
+# an answer (2026-12-22). One that stalls is asked once more over a fresh connection. Never a write.
+STALL = {GRPC.GET_USER_STATUS: 4, GRPC.GET_USAGE_INFO: 4, GRPC.READ_USER_PREFERENCES: 4,
+         GRPC.LIST_CONVERSATION_TURNS: 12}
+STALL_INIT = 8
 
 logger.remove()
 auth = import_module("gemini_webapi.utils.get_access_token")
@@ -48,6 +58,15 @@ def google_proxy():
     return None
 
 
+async def hang_up(response):
+    """Drop an open reply. curl_cffi's own aclose() would wait for Google to end it."""
+    task, response.astream_task = getattr(response, "astream_task", None), None
+    if task:
+        task.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await task
+
+
 class BoundSession(AsyncSession):
     sent = False
     before_post = None
@@ -57,6 +76,7 @@ class BoundSession(AsyncSession):
     # Feature hooks (direct/media.py). Both are None outside the single call that sets them.
     rewrite = None  # edits the generation request body and headers in place
     permit = None  # allows extra (method, url) pairs: media downloads
+    deadline = None  # when the open reply may be left, on the loop clock; None while it may not
 
     async def request(self, method, url, **kwargs):
         # Reject preflight/guest fallback before network I/O. No redirect may
@@ -81,7 +101,55 @@ class BoundSession(AsyncSession):
                 and not (self.permit and self.permit(method, url))):
             raise AuthError()
         kwargs["allow_redirects"] = False
+        if method == "POST" and url == Endpoint.GENERATE:
+            timing.mark("sent")
+            response = await super().request(method, url, **kwargs)
+            timing.mark("opened")
+            if self.deadline:
+                self.bound(response)
+            return response
+        patience = STALL_INIT if url == Endpoint.INIT else (
+            STALL.get((kwargs.get("params") or {}).get("rpcids")) if url == Endpoint.BATCH_EXEC else None)
+        if patience:
+            limit = asyncio.timeout(patience)
+            try:
+                async with limit:
+                    return await super().request(method, url, **kwargs)
+            except TimeoutError:
+                if not limit.expired():
+                    raise
+            # Leave the stalled connection for good: the generation must not land on it either.
+            timing.mark("stalled")
+            self.curl_options = {**(self.curl_options or {}), CurlOpt.FRESH_CONNECT: 1}
         return await super().request(method, url, **kwargs)
+
+    def bound(self, response):
+        """End the reply stream at `deadline`, not whenever Google closes the connection.
+
+        The same goes for our own time limits: leaving the stream must never wait for Google.
+        """
+        response.aclose = lambda: hang_up(response)
+        source, deadline = response.aiter_content, self.deadline
+
+        async def content():
+            chunks = source()
+            while True:
+                limit = asyncio.timeout_at(deadline())
+                try:
+                    async with limit:
+                        chunk = await anext(chunks)
+                except StopAsyncIteration:
+                    return
+                except TimeoutError:
+                    if not limit.expired():
+                        raise
+                    timing.mark("left")
+                    return
+                timing.mark("firstData")
+                timing.mark("lastData", last=True)
+                yield chunk
+
+        response.aiter_content = content
 
     async def upload(self, url, kwargs):
         gate = self.before_upload
@@ -109,6 +177,7 @@ class DirectClient(GeminiClient):
     research_cid = None  # own conversation whose confirmation is being sent
     observed_cid = None  # conversation the interrupted stream already named
     frames = None  # (rcid, native candidate) pairs, kept only when a feature asks
+    parsed_at = 0  # loop time of the latest candidate
     candidates = None  # raw reply candidates of this request, for fields 2.1.1 drops
 
     async def init(self, **kwargs):
@@ -136,6 +205,7 @@ class DirectClient(GeminiClient):
         if self.candidates is None:
             self.candidates = {}
         self.candidates[rcid] = candidate_data
+        self.parsed_at = asyncio.get_running_loop().time()
         if self.frames is not None:
             self.frames.append((rcid, candidate_data))
         return super()._parse_candidate(candidate_data, cid, rid, rcid)
@@ -155,6 +225,35 @@ class DirectClient(GeminiClient):
         # refreshes a second time after generation, even on the last turn.
         if not self.generating and not self.usage_info:
             await super()._fetch_usage_info()
+
+
+def reply_deadline(client, chat, hold=None):
+    """When the reply being received may be left, as a callable for BoundSession.deadline.
+
+    A turn is over once Google has saved it (it hands out the conversation context) and marked
+    every candidate of it finished. With `hold`, a rendering that continues on Google's side is
+    left that many seconds after its conversation is known; the rest is read back later.
+    """
+    clock = asyncio.get_running_loop().time
+    before, context, known = set(client.candidates or ()), chat.metadata[9], None
+
+    def deadline():
+        nonlocal known
+        if chat.cid:
+            timing.mark("conversation")
+        fresh = [value for key, value in (client.candidates or {}).items() if key not in before]
+        if fresh:
+            timing.mark("answer")
+        if (fresh and chat.metadata[9] and chat.metadata[9] != context
+                and all(get_nested_value(value, [8, 0]) == 2 for value in fresh)):
+            timing.mark("finished")
+            return client.parsed_at + TAIL
+        if hold is not None and chat.cid:
+            known = clock() if known is None else known
+            return known + hold
+        return None
+
+    return deadline
 
 
 @asynccontextmanager
@@ -180,6 +279,7 @@ async def authenticated(state):
             except AuthError:
                 raise login_required() from None
             client.confirm(state["sid"])
+            timing.mark("signedIn")
             yield client
         finally:
             with suppress(Exception):
@@ -268,9 +368,10 @@ def named_upload(name):
 
 
 async def send_once(client, chat, prompt, before_post, *, deep_research=False, files=None,
-                    upload_name=None, timeout=100, idle=None, definite_refusal=False):
+                    upload_name=None, timeout=100, idle=None, definite_refusal=False, hold=None):
     """Send one message. `files` open the upload endpoint once each; `idle` widens the
-    SDK's stall watchdog; `upload_name` names a single in-memory file.
+    SDK's stall watchdog; `upload_name` names a single in-memory file; `hold` leaves a
+    rendering early, see reply_deadline.
     """
     session = client.client
     if idle:
@@ -280,6 +381,7 @@ async def send_once(client, chat, prompt, before_post, *, deep_research=False, f
     session.before_post = before_post
     session.before_upload = before_post if files else None
     session.uploads = len(files or ())
+    session.deadline = reply_deadline(client, chat, hold)
     client.generating = True
     if deep_research:
         client.research_cid = chat.cid or None
@@ -304,8 +406,12 @@ async def send_once(client, chat, prompt, before_post, *, deep_research=False, f
             raise Failure("UPLOAD_FAILED", "File upload failed. Nothing was submitted.") from None
         raise
     finally:
-        session.before_post = session.before_upload = None
+        session.before_post = session.before_upload = session.deadline = None
         session.uploads = 0
+
+
+class NotStored(ValueError):
+    """Google answered but has no such turn yet: it stores a turn only once it is over."""
 
 
 async def read_rows(client, cid, limit=10):
@@ -320,9 +426,11 @@ async def read_rows(client, cid, limit=10):
             close_on_error=False, allow_redirects=False,
         )
     rows = [row for row in extract_json_from_response(reply.text)
-            if isinstance(row, list) and len(row) > 2 and row[1] == rpc and row[2]]
+            if isinstance(row, list) and len(row) > 2 and row[1] == rpc]
     if len(rows) != 1:
         raise ValueError("Missing conversation response")
+    if not rows[0][2]:
+        raise NotStored("Conversation not stored yet")
     turns = []
     for native in json.loads(rows[0][2])[0] or []:
         if get_nested_value(native, [0, 0]) != cid:

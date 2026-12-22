@@ -12,10 +12,12 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import ask
+import cleanup
 import features
 import longrun
 import media
 import research
+import timing
 from vault import Failure, Vault, digest, valid
 
 
@@ -186,7 +188,7 @@ async def submit(client, vault, state, data, previous, models, expected,
 
 async def run(request):
     if not isinstance(request, dict) or request.get("action") not in (
-            "probe", "chat", "research", "search", "analyze", *features.ACTIONS, *longrun.ACTIONS):
+            "probe", "chat", "research", "search", "analyze", "delete", *features.ACTIONS, *longrun.ACTIONS):
         raise Failure("INVALID_REQUEST", "Unknown direct action.")
     feature = features.ACTIONS.get(request["action"])
     task = longrun.ACTIONS.get(request["action"])  # podcast, schedule, agent
@@ -198,7 +200,9 @@ async def run(request):
         if request["action"] != "probe":
             check_binding(state, expected)
             attachment = None
-            if task:
+            if request["action"] == "delete":
+                removals = cleanup.validate(data)
+            elif task:
                 task.validate(data, state)
                 # Only the podcast writes a file; the others get no directory.
                 stage = media.staging(request.get("stagingDir")) if task is longrun.ACTIONS["podcast"] else None
@@ -228,6 +232,8 @@ async def run(request):
                                 "gemini.analyze": ["analyze", "followUp"],
                                 **features.capabilities(), **longrun.capabilities(),
                             }, **sample)
+            if request["action"] == "delete":
+                return await cleanup.run(client, state, removals)
             if task or feature:
                 context = media.Context(
                     client, vault, state, data, models, expected, stage,
@@ -253,6 +259,13 @@ async def run(request):
 
 
 def process(request):
+    timing.reset()
+    reply = attempt(request)
+    timing.mark("done")
+    return {**reply, "timing": dict(timing.stages)}
+
+
+def attempt(request):
     try:
         return {"ok": True, "result": asyncio.run(run(request), loop_factory=asyncio.SelectorEventLoop)}
     except Failure as exc:

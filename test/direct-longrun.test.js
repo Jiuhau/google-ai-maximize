@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runAccountsCli } from '../src/accounts-cli.js';
 import { acceptanceBinding } from '../src/gemini/access/accounts.js';
+import { nextLook } from '../src/gemini/access/media-follow.js';
 import { conversations } from '../src/gemini/access/conversations.js';
 import { createAccess } from '../src/gemini/access/gateway.js';
 import { outputs } from '../src/gemini/access/materials.js';
@@ -223,6 +224,12 @@ for (const failure of ['at once', 'while generating']) {
     assert.equal(f.sends().length, 2);
   });
 }
+
+test('looks at a running result are close together at first and never exceed the limit', () => {
+  const after = (seconds, limit = 20_000) => Math.round(nextLook(Date.now() - seconds * 1000, limit) / 1000);
+  assert.deepEqual([0, 20, 60, 600].map(seconds => after(seconds)), [5, 5, 10, 20]);
+  assert.equal(nextLook(Date.now(), 5), 5);
+});
 
 test('scheduled task: create reconciled from the list, then every change', async t => {
   const f = fixture(t);

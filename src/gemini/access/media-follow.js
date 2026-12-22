@@ -1,5 +1,11 @@
 import { setTimeout as delay } from 'node:timers/promises';
 
+// How long to wait before the next look: short at first, then a sixth of the time waited so far,
+// up to `pollMs`. A result that takes 40 s is picked up within seconds, a long one costs few reads.
+export function nextLook(begun, pollMs) {
+  return Math.min(pollMs, Math.max(5000, (Date.now() - begun) / 6));
+}
+
 // Music, video, podcasts and agent tasks finish on Google's side after the request. Wait for
 // them with free reads of the one object, holding neither the account queue nor a worker in between.
 // Media ends as completed or failed; with `active`, any other state of `field` ends the wait.
@@ -10,14 +16,19 @@ export async function followMedia(started, key, { read, describe, onProgress, re
   let latest = started;
   let failures = 0;
   let lost = 0;
+  let gone = 0;
   const progress = () => onProgress?.({ [key]: id, externalConversationId: started.externalConversationId,
     [field]: latest[field], elapsedSeconds: Math.round((Date.now() - begun) / 1000),
     checkedAt: new Date().toISOString() });
-  const pause = notice => ({ ...latest, notice: notice + ' 稍后用 ' + key + ' 执行 get 回读，不要重发。' });
+  // Gemini's own words stay in the notice: they often explain why nothing arrived.
+  const pause = notice => ({ ...latest, notice: notice
+    + (latest.notice && latest.notice !== notice ? '（Gemini 回复：' + latest.notice.slice(0, 300) + '）' : '')
+    + ' 稍后用 ' + key + ' 执行 get 回读，不要重发。' });
   progress();
   releaseAccount?.();
   while (Date.now() - begun < waitMs) {
-    await delay(pollMs, null, { signal });
+    // Anything unusual is counted in looks, so those keep their full spacing.
+    await delay(failures || lost || gone ? pollMs : nextLook(begun, pollMs), null, { signal });
     try {
       latest = await read();
       failures = 0;
@@ -29,8 +40,11 @@ export async function followMedia(started, key, { read, describe, onProgress, re
       continue;
     }
     progress();
-    if (active ? latest[field] !== active : ['completed', 'failed'].includes(latest[field])) return latest;
+    if (active ? latest[field] !== active : latest[field] === 'completed') return latest;
+    // A reply can be over moments before its file is attached, so a media failure needs a second look.
+    gone = !active && latest[field] === 'failed' ? gone + 1 : 0;
+    if (gone >= 2) return latest;
     if (latest.mediaState === 'downloadFailed' && ++lost >= 3) return pause(latest.notice ?? '成片下载失败。');
   }
-  return pause(pending);
+  return gone ? latest : pause(pending);
 }
