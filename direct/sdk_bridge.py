@@ -47,6 +47,7 @@ class BoundSession(AsyncSession):
     sent = False
     before_post = None
     rejected = None
+    media_url = None  # av.py: GET of a finished media file (集成时改用 direct-media 公共层)
 
     async def request(self, method, url, **kwargs):
         # Reject preflight/guest fallback before network I/O. No redirect may
@@ -62,7 +63,8 @@ class BoundSession(AsyncSession):
                 self.rejected = exc
                 raise
             self.sent = True
-        elif (method, url) not in (("GET", Endpoint.INIT), ("POST", Endpoint.BATCH_EXEC)):
+        elif ((method, url) not in (("GET", Endpoint.INIT), ("POST", Endpoint.BATCH_EXEC))
+              and not (method == "GET" and self.media_url and self.media_url(url))):
             raise AuthError()
         kwargs["allow_redirects"] = False
         return await super().request(method, url, **kwargs)
@@ -252,8 +254,9 @@ async def read_turns(client, cid, limit=10):
             rcid = get_nested_value(candidate, [0])
             if not rid or not rcid:
                 continue
-            text = client._parse_candidate(candidate, cid, rid, rcid)[0]
-            turns.append(dict(rid=rid, rcid=rcid, text=text,
+            parsed = client._parse_candidate(candidate, cid, rid, rcid)
+            text = parsed[0]
+            turns.append(dict(rid=rid, rcid=rcid, text=text, videos=parsed[4], media=parsed[5],  # av.py
                               finished=get_nested_value(candidate, [8, 0]) == 2,
                               plan=extract_deep_research_plan(candidate, fallback_text=text),
                               document=extract_deep_research_document(candidate)))

@@ -1,0 +1,286 @@
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { acceptanceBinding, accountReader, assess } from '../src/gemini/access/accounts.js';
+import { createAccess } from '../src/gemini/access/gateway.js';
+import { definitions } from '../src/gemini/contracts.js';
+import { createDirectProvider } from '../src/gemini/direct.js';
+import { inspectMp3 } from '../src/gemini/direct-av-bytes.js';
+import { createStore } from '../src/store.js';
+import { createTasks } from '../src/tasks.js';
+
+const video = 'gemini.video';
+const music = 'gemini.music';
+const identity = 'b'.repeat(64);
+const cid = 'c_media';
+
+const integer = n => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; };
+const box = (type, ...parts) => {
+  const body = Buffer.concat(parts);
+  return Buffer.concat([integer(body.length + 8), Buffer.from(type), body]);
+};
+function mp4() {
+  const tkhd = Buffer.alloc(84);
+  tkhd.writeUInt32BE(1280 * 65536, 76); tkhd.writeUInt32BE(720 * 65536, 80);
+  const mdhd = Buffer.alloc(24);
+  mdhd.writeUInt32BE(1000, 12); mdhd.writeUInt32BE(8000, 16);
+  const table = box('stbl', ...['stsd', 'stts', 'stsc', 'stco'].map(type => box(type, integer(0), integer(1))),
+    box('stsz', integer(0), integer(0), integer(1)));
+  return Buffer.concat([box('ftyp', Buffer.from('isom0000')), box('mdat', Buffer.from([1])),
+    box('moov', box('trak', box('tkhd', tkhd), box('mdia', box('mdhd', mdhd),
+      box('hdlr', Buffer.alloc(8), Buffer.from('vide')), box('minf', table))))]);
+}
+// 128 kbit/s, 44.1 kHz frames of 417 bytes, behind a small ID3v2 tag.
+function mp3(frames = 100) {
+  const one = Buffer.alloc(417);
+  one.set([0xff, 0xfb, 0x90, 0x00]);
+  return Buffer.concat([Buffer.from([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 10]), Buffer.alloc(10),
+    ...Array(frames).fill(one)]);
+}
+
+// A worker with real pipes. The test owns `remote.json`; the worker only appends to its log.
+const script = `
+  const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+  const home = process.env.GAM_HOME, logFile = path.join(home, 'log.jsonl');
+  let raw = '';
+  process.stdin.on('data', d => raw += d).on('end', () => {
+    const request = JSON.parse(raw);
+    const remote = JSON.parse(fs.readFileSync(path.join(home, 'remote.json'), 'utf8'));
+    const log = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').trim().split('\\n').map(JSON.parse) : [];
+    const op = request.action === 'media' ? request.input.operation : request.action;
+    fs.appendFileSync(logFile, JSON.stringify({ op, input: request.input }) + '\\n');
+    const emit = result => process.stdout.write(JSON.stringify({ ok: true, result }) + '\\n');
+    if (op === 'probe') {
+      const now = Date.now();
+      return emit({ identity: '${identity}', authenticated: true, model: 'Auto',
+        capabilities: { 'gemini.chat': ['new', 'continue'], 'gemini.music': ['song', 'instrumental', 'get'],
+          'gemini.video': ['generate', 'get'] },
+        windows: [{ kind: '5h', remainingPercent: remote.quota }, { kind: 'week', remainingPercent: 80 }],
+        paidFallbackDisabled: remote.billing ?? true, checkedAt: now, expiresAt: now + 10000 });
+    }
+    if (op === 'submit') {
+      if (remote.crash) process.exit(1);
+      const count = log.filter(row => row.op === 'submit').length;
+      const id = count ? '${cid}_' + count : '${cid}';
+      fs.writeFileSync(path.join(home, id), request.input.kind);
+      return emit({ externalConversationId: id, mediaState: 'generating' });
+    }
+    const id = request.input.externalConversationId;
+    const base = { externalConversationId: id, turnId: 'rc_1', kind: fs.readFileSync(path.join(home, id), 'utf8') };
+    const reads = log.filter(row => row.op === 'read').length;
+    if (remote.state !== 'completed' || reads < (remote.after ?? 0)) {
+      const state = remote.state === 'completed' ? 'generating' : remote.state;
+      return emit({ ...base, mediaState: state, notice: '说明 ' + state });
+    }
+    const file = crypto.randomBytes(16).toString('hex') + '.bin';
+    fs.mkdirSync(path.join(home, 'direct', 'media'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'direct', 'media', file), Buffer.from(remote.bytes, 'base64'));
+    emit({ ...base, mediaState: 'completed', file });
+  });
+`;
+
+function fixture(t, remote = {}, options = {}) {
+  const home = mkdtempSync(join(tmpdir(), 'gam-direct-av-'));
+  const file = join(home, 'remote.json');
+  const control = { quota: 50, state: 'completed', bytes: mp4().toString('base64'), ...remote };
+  const update = fields => {
+    writeFileSync(file + '.new', JSON.stringify(Object.assign(control, fields)));
+    renameSync(file + '.new', file);
+  };
+  update({});
+  const log = () => existsSync(join(home, 'log.jsonl'))
+    ? readFileSync(join(home, 'log.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+  const account = { id: 'alpha', transport: 'gemini-webapi', identity, enabled: true, verified: {}, acceptance: {} };
+  account.verified = { [video]: ['generate', 'get'], [music]: ['song', 'instrumental', 'get'] };
+  for (const [name, ops] of Object.entries(account.verified)) {
+    for (const op of ops) account.acceptance[name + '.' + op] = {
+      binding: acceptanceBinding(account, name, op), record: 'offline', confirmedAt: new Date().toISOString() };
+  }
+  writeFileSync(join(home, 'accounts.json'), JSON.stringify({ accounts: [account] }));
+  const open = [];
+  function boot() {
+    const direct = createDirectProvider(home, {
+      spawnProcess: (python, args, spawnOptions) => spawn(process.execPath, ['-e', script], spawnOptions) });
+    const access = createAccess(home, { probe() { throw new Error('browser'); } }, definitions,
+      { loadDirect: async () => direct, mediaPollMs: 20, ...options });
+    const store = createStore(join(home, 'tasks.sqlite'), access.tools);
+    store.interrupt();
+    const tasks = createTasks(store, home, access);
+    let closed = false;
+    const service = { access, tasks, direct, async close() {
+      if (closed) return;
+      closed = true;
+      tasks.close();
+      await access.close();
+      store.close();
+    } };
+    open.push(service);
+    return service;
+  }
+  t.after(async () => {
+    for (const service of open) await service.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  const leftovers = () => existsSync(join(home, 'direct', 'media')) ? readdirSync(join(home, 'direct', 'media')) : [];
+  return { home, account, boot, log, update, leftovers, sends: () => log().filter(r => r.op === 'submit') };
+}
+
+async function until(check, message) {
+  const deadline = Date.now() + 60000;
+  while (Date.now() < deadline) {
+    const value = check();
+    if (value) return value;
+    await delay(10);
+  }
+  assert.fail(message);
+}
+const settled = (tasks, id) => until(() => {
+  const task = tasks.getTask(id);
+  return !['queued', 'running'].includes(task.status) && task;
+}, 'Task did not finish');
+const run = async (tasks, name, input) => settled(tasks, (await tasks.submit(name, input)).id);
+
+describe('direct music and video', { concurrency: 3 }, () => {
+test('video is submitted once, waited for, saved and read back by ID', async t => {
+  const f = fixture(t, { after: 2 });
+  const { tasks } = f.boot();
+  const input = { operation: 'generate', prompt: '海浪拍打礁石', requestId: 'v-1' };
+  const submitted = await tasks.submit(video, input);
+  const { status, result, progress } = await settled(tasks, submitted.id);
+  assert.equal(status, 'succeeded');
+  assert.equal(progress, undefined);
+  assert.equal(result.mediaState, 'completed');
+  assert.equal(result.externalConversationId, cid);
+  assert.ok(result.videoId);
+  assert.deepEqual([result.width, result.height, result.durationMs, result.hasAudio], [1280, 720, 8000, false]);
+  const [artifact] = result.artifacts;
+  assert.equal(artifact.mimeType, 'video/mp4');
+  assert.deepEqual(readFileSync(artifact.path), mp4());
+  assert.deepEqual(f.leftovers(), []);
+  assert.equal(f.sends().length, 1);
+  assert.equal(f.sends()[0].input.aspectRatio, '16:9');
+  assert.equal(f.sends()[0].input.prompt, '海浪拍打礁石');
+  assert.equal((await tasks.submit(video, input)).id, submitted.id);
+
+  const read = await run(tasks, video, { operation: 'get', videoId: result.videoId });
+  assert.equal(read.result.videoId, result.videoId);
+  assert.deepEqual(readFileSync(read.result.artifacts[0].path), mp4());
+  assert.equal(f.sends().length, 1);
+  await assert.rejects(tasks.submit(music, { operation: 'get', musicId: result.videoId }));
+});
+
+test('music delivers MP3 with its kind, and refuses options it cannot express', async t => {
+  const f = fixture(t, { bytes: mp3().toString('base64') });
+  const { tasks } = f.boot();
+  for (const operation of ['instrumental', 'song']) {
+    const { result, error } = await run(tasks, music, { operation, prompt: '轻松钢琴', requestId: operation });
+    assert.equal(error, undefined);
+    assert.equal(result.mediaState, 'completed');
+    assert.equal(result.musicType, operation);
+    assert.equal(result.durationMs, 2612);
+    assert.equal(result.artifacts[0].mimeType, 'audio/mpeg');
+    assert.ok(result.musicId);
+  }
+  for (const [name, input] of [[music, { operation: 'song', prompt: 'x', genre: 'jazz' }],
+    [music, { operation: 'instrumental', prompt: 'x', durationSeconds: 30 }],
+    [video, { operation: 'generate', prompt: 'x', aspectRatio: '1:1' }],
+    [video, { operation: 'generate', prompt: 'x', resolution: '1080p' }]]) {
+    const task = await run(tasks, name, { ...input, requestId: JSON.stringify(input) });
+    assert.equal(task.status, 'failed');
+    assert.equal(task.remoteState, 'notStarted');
+  }
+  assert.equal(f.sends().length, 2);
+  // Operations without a direct implementation are not offered at all.
+  const offered = (await f.boot().access.describe()).tools.find(tool => tool.id === video);
+  assert.ok(!offered.operations.includes('edit') && !offered.operations.includes('gif'));
+});
+
+test('a restarted service reads the video back instead of resending it', async t => {
+  const f = fixture(t, { state: 'generating' });
+  const first = f.boot();
+  const input = { operation: 'generate', prompt: 'x', aspectRatio: '9:16', requestId: 'v-2' };
+  const { id } = await first.tasks.submit(video, input);
+  const waiting = await until(() => first.tasks.getTask(id).progress && first.tasks.getTask(id), 'No progress');
+  assert.equal(waiting.status, 'running');
+  assert.ok(waiting.progress.videoId);
+  assert.equal(waiting.progress.externalConversationId, cid);
+  await first.close();
+  f.update({ state: 'completed' });
+  const second = f.boot();
+  assert.equal(second.tasks.getTask(id).status, 'interrupted');
+  assert.equal((await second.tasks.submit(video, input)).id, id);
+  const read = await run(second.tasks, video, { operation: 'get', videoId: waiting.progress.videoId });
+  assert.equal(read.result.mediaState, 'completed');
+  assert.equal(f.sends().length, 1);
+});
+
+test('waiting limits, refusals and failed downloads end with a readable state', async t => {
+  for (const [remote, options, state, notice] of [
+    [{ state: 'generating' }, { mediaWaitMs: 80 }, 'generating', /仍在生成。 稍后用 videoId 执行 get 回读，不要重发/],
+    [{ state: 'failed' }, {}, 'failed', /说明 failed/],
+    [{ state: 'downloadFailed' }, {}, 'downloadFailed', /说明 downloadFailed 稍后用 videoId/],
+  ]) {
+    const f = fixture(t, remote, options);
+    const { tasks } = f.boot();
+    const { status, result } = await run(tasks, video, { operation: 'generate', prompt: 'x', requestId: 'r' });
+    assert.equal(status, 'succeeded');
+    assert.equal(result.mediaState, state);
+    assert.match(result.notice, notice);
+    assert.ok(result.videoId);
+    assert.equal(result.artifacts, undefined);
+    assert.equal(f.sends().length, 1);
+  }
+});
+
+test('a file that is not the expected media is not delivered', async t => {
+  const f = fixture(t, { state: 'generating', bytes: Buffer.from('<html>').toString('base64') }, { mediaWaitMs: 40 });
+  const { tasks } = f.boot();
+  const { result } = await run(tasks, video, { operation: 'generate', prompt: 'x', requestId: 'r' });
+  f.update({ state: 'completed' });
+  const read = await run(tasks, video, { operation: 'get', videoId: result.videoId });
+  assert.equal(read.status, 'failed');
+  assert.deepEqual(f.leftovers(), []);
+});
+
+test('a lost submission blocks the account and is never resent', async t => {
+  const f = fixture(t, { crash: true });
+  const { tasks } = f.boot();
+  const task = await run(tasks, video, { operation: 'generate', prompt: 'x', requestId: 'r' });
+  assert.deepEqual([task.status, task.remoteState], ['failed', 'unknown']);
+  await assert.rejects(tasks.submit(video, { operation: 'generate', prompt: 'x', requestId: 'r2' }));
+  assert.equal(f.sends().length, 1);
+});
+
+test('no message is sent without quota or disabled billing, and reading needs neither quota', async t => {
+  for (const remote of [{ quota: 0 }, { billing: false }]) {
+    const f = fixture(t, remote);
+    await assert.rejects(f.boot().tasks.submit(video, { operation: 'generate', prompt: 'x', requestId: 'r' }));
+    assert.equal(f.sends().length, 0);
+  }
+  const f = fixture(t);
+  const account = accountReader(f.home, definitions)().accounts[0];
+  const report = { identity, authenticated: true, model: 'Auto', paidFallbackDisabled: true,
+    capabilities: f.account.verified, checkedAt: Date.now(), expiresAt: Date.now() + 9000,
+    windows: [{ kind: '5h', remainingPercent: 0 }, { kind: 'week', remainingPercent: 5 }] };
+  assert.deepEqual(assess(account, report).supportedOperations, { [video]: ['get'], [music]: ['get'] });
+  const options = { taskId: 'task', beforeSend: () => false };
+  const { direct } = f.boot();
+  const input = { operation: 'generate', prompt: 'x', requestId: 'r' };
+  await assert.rejects(direct.execute({ ...f.account, verified: {} }, video, input, options), { code: 'INVALID_REQUEST' });
+  await assert.rejects(direct.execute(f.account, video, input, options), { code: 'NOT_AUTHORIZED' });
+  assert.equal(f.sends().length, 0);
+});
+
+test('MP3 check rejects truncated and non-audio bytes', () => {
+  assert.equal(inspectMp3(mp3()).durationMs, 2612);
+  assert.equal(inspectMp3(Buffer.concat([mp3(), Buffer.from('TAG'), Buffer.alloc(125)])).durationMs, 2612);
+  assert.throws(() => inspectMp3(mp3().subarray(0, -5)));
+  assert.throws(() => inspectMp3(mp3(3)));
+  assert.throws(() => inspectMp3(mp4()));
+  assert.throws(() => inspectMp3(Buffer.concat([mp3(), Buffer.alloc(8000, 1)])));
+});
+});

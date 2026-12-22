@@ -1,0 +1,251 @@
+"""Offline music/video tests: a synthetic conversation below the real pinned SDK."""
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from curl_cffi.requests import AsyncSession
+from curl_cffi.requests.exceptions import ReadTimeout
+from gemini_webapi.constants import MODEL_HEADER_KEY, Endpoint, GRPC
+
+import av
+import test_worker
+from test_worker import Response, Wire, worker
+from vault import Vault
+
+CID = "c_media"
+VIDEO_URL = "https://contribution.usercontent.google.com/download?c=fixture-signature"
+SONG_URL = "https://contribution.usercontent.google.com/download?c=fixture-song"
+CDN_URL = "https://lh3.googleusercontent.com/gg-dl/fixture"
+FILE = b"\x00\x00\x00\x20ftypisom-fixture-bytes"
+
+
+def reply(rich=None, text="正在生成，请稍候"):
+    native = ["rc_1", [text], *([None] * 6), [2], *([None] * 4)]
+    if rich is not None:
+        native[12] = rich
+    return native
+
+
+def video_card(url):
+    item = [None, 2, "video.mp4", None, None, None, None, ["https://lh3.googleusercontent.com/thumb", url]]
+    return [{"60": [[[[item]]]]}]
+
+
+def music_card(url):
+    mp3 = [None, [None] * 7 + [["https://lh3.googleusercontent.com/cover", url]]]
+    return [{"87": [mp3]}]
+
+
+class Binary:
+    def __init__(self, status=200, content=b"", headers=None):
+        self.status_code = status
+        self.content = content
+        self.headers = headers or {"content-type": "video/mp4"}
+        self.text = ""
+
+    def raise_for_status(self):
+        pass
+
+
+class MediaWire(Wire):
+    def __init__(self):
+        super().__init__()
+        self.native = reply()
+        self.bodies = []
+        self.headers = []
+        self.reads = []
+        self.downloads = []
+        self.served = {VIDEO_URL: Binary(content=FILE), SONG_URL: Binary(content=FILE),
+                       CDN_URL: Binary(content=FILE)}
+
+    async def request(self, method, url, **kwargs):
+        if method == "GET" and url != Endpoint.INIT:
+            assert kwargs["allow_redirects"] is False
+            self.downloads.append(url)
+            return self.served[url]
+        rpc = kwargs.get("params", {}).get("rpcids")
+        if url == Endpoint.BATCH_EXEC and rpc == GRPC.LIST_CONVERSATION_TURNS:
+            cid = json.loads(json.loads(kwargs["data"]["f.req"])[0][0][1])[0]
+            self.reads.append(cid)
+            body = [[[[cid, "r_1"], None, [["主题"]], [[self.native]]]]]
+            return Response(json.dumps([["wrb.fr", rpc, json.dumps(body)]]))
+        if url != Endpoint.GENERATE:
+            return await super().request(method, url, **kwargs)
+        inner = json.loads(json.loads(kwargs["data"]["f.req"])[1])
+        self.posts.append(inner[2])
+        self.bodies.append(inner)
+        self.headers.append(kwargs["headers"])
+        if self.mode == "limit":
+            return self.frame([["wrb.fr", None, None, None, None, [None, None, [[None, [1037]]]]]])
+        if self.mode == "silent":
+            raise ReadTimeout("private-fixture")
+        body = [None] * 26
+        body[1] = [CID, "r_1"]
+        if self.mode != "dropped":  # otherwise the stream names the conversation, then stops
+            body[4] = [self.native]
+            body[25] = "context"
+        return self.frame([["wrb.fr", None, json.dumps(body)]])
+
+    @staticmethod
+    def frame(rows):
+        frame = json.dumps(rows)
+        return Response(f"{len(frame) + 1}\n{frame}")
+
+
+class MediaTests(unittest.TestCase):
+    enroll = test_worker.DirectTests.enroll
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.enterContext(patch.dict(os.environ, GAM_HOME=tmp.name, GEMINI_COOKIE_PATH=tmp.name))
+        self.wire = MediaWire()
+        self.enterContext(patch.object(AsyncSession, "request", self.wire.request))
+        self.state = self.enroll("alpha")
+
+    def call(self, **data):
+        return worker.process(dict(action="media", accountId="alpha", input=data,
+                                   expectedIdentity=self.state["identity"]))
+
+    def video(self, request_id="one", **extra):
+        return self.call(operation="submit", tool="gemini.video", kind="generate", prompt="海浪",
+                         requestId=request_id, aspectRatio="16:9", **extra)
+
+    def song(self, kind="instrumental", request_id="one"):
+        return self.call(operation="submit", tool="gemini.music", kind=kind, prompt="钢琴", requestId=request_id)
+
+    def read(self, tool="gemini.video", cid=CID):
+        return self.call(operation="read", tool=tool, externalConversationId=cid)
+
+    def saved(self):
+        return Vault("alpha").load()
+
+    def test_video_request_carries_tool_mode_and_is_read_back(self):
+        started = self.video()["result"]
+        self.assertEqual(started, dict(externalConversationId=CID, mediaState="generating"))
+        body = self.wire.bodies[0]
+        self.assertEqual(len(body), 99)
+        self.assertEqual((body[49], body[55], body[45]), (11, [[16]], None))
+        self.assertEqual((body[30], body[68], body[91], body[96], body[98]), ([4, 16], 2, 0, 0, 1))
+        self.assertEqual((body[0][0], body[0][9]), ("海浪", [None] * 6 + [[[None, None, None, 1]]]))
+        self.assertEqual(json.loads(self.wire.headers[0][MODEL_HEADER_KEY])[8], [4, 5, 6, 8, 16])
+        self.assertIsNone(self.saved()["pending"])
+        self.assertEqual(self.saved()["media"][CID]["tool"], "gemini.video")
+
+        waiting = self.read()["result"]
+        self.assertEqual((waiting["mediaState"], waiting["notice"], waiting["turnId"]),
+                         ("generating", "正在生成，请稍候", "rc_1"))
+        self.wire.native = reply(video_card(VIDEO_URL), "视频已生成")
+        self.wire.served[VIDEO_URL] = Binary(206)
+        self.assertEqual(self.read()["result"]["mediaState"], "generating")
+        self.wire.served[VIDEO_URL] = Binary(302, headers={"location": CDN_URL})
+        done = self.read()["result"]
+        self.assertEqual(done["mediaState"], "completed")
+        self.assertEqual((self.home / "direct" / "media" / done["file"]).read_bytes(), FILE)
+        self.assertEqual(self.wire.downloads[-2:], [VIDEO_URL, CDN_URL])
+        self.assertNotIn("fixture-signature", json.dumps(done))
+        self.assertEqual(len(self.wire.posts), 1)
+
+    def test_portrait_and_music_modes(self):
+        self.call(operation="submit", tool="gemini.video", kind="generate", prompt="海浪",
+                  requestId="p", aspectRatio="9:16")
+        self.assertEqual((self.wire.bodies[0][55], self.wire.bodies[0][0][9][6]), ([[17]], [[None, None, None, 2]]))
+        for kind, code, chip in (("song", 2, 27), ("instrumental", 1, 26)):
+            self.state = self.enroll("alpha-" + kind)
+            result = worker.process(dict(action="media", accountId="alpha-" + kind, expectedIdentity=self.state["identity"],
+                input=dict(operation="submit", tool="gemini.music", kind=kind, prompt="钢琴", requestId=kind)))
+            self.assertEqual(result["result"]["mediaState"], "generating")
+            body = self.wire.bodies[-1]
+            self.assertEqual((body[49], body[55], body[67]), (21, [[chip]], 0))
+            self.assertEqual(body[0][9][6], [None, None, [None, code]])
+
+    def test_music_downloads_the_mp3_and_reports_its_kind(self):
+        self.song()
+        self.wire.native = reply(music_card(SONG_URL), "好了")
+        done = self.read("gemini.music")["result"]
+        self.assertEqual((done["mediaState"], done["kind"]), ("completed", "instrumental"))
+        self.assertEqual(self.wire.downloads, [SONG_URL])
+
+    def test_lost_stream_keeps_the_conversation_and_never_resends(self):
+        self.wire.mode = "dropped"
+        started = self.video()["result"]
+        self.assertEqual(started, dict(externalConversationId=CID, mediaState="generating"))
+        self.assertIsNone(self.saved()["pending"])
+        self.assertEqual(self.video()["error"]["code"], "DUPLICATE")
+        self.assertEqual(len(self.wire.posts), 1)
+
+    def test_no_conversation_id_stays_unresolved(self):
+        self.wire.mode = "silent"
+        error = self.video()["error"]
+        self.assertEqual((error["code"], error["remoteState"]), ("UNCERTAIN", "unknown"))
+        self.assertEqual(self.video("two")["error"]["code"], "PENDING")
+        self.assertEqual(len(self.wire.posts), 1)
+
+    def test_refusals_are_final_but_a_later_file_wins(self):
+        self.wire.mode = "limit"
+        refused = self.video()["error"]
+        self.assertEqual((refused["code"], refused["remoteState"]), ("QUOTA_EXHAUSTED", "notStarted"))
+        self.assertIsNone(self.saved()["pending"])
+        self.wire.mode = "ok"
+        self.wire.native = reply(text="I can't generate videos like that.")
+        self.video("two")
+        self.assertEqual(self.read()["result"]["mediaState"], "failed")
+        self.wire.native = reply(video_card(VIDEO_URL), "I can't generate videos like that.")
+        self.assertEqual(self.read()["result"]["mediaState"], "completed")
+
+    def test_download_problems_are_reported_without_addresses(self):
+        self.video()
+        for response in (Binary(403), Binary(200, b"<html>", {"content-type": "text/html"}), Binary(200)):
+            self.wire.native = reply(video_card(VIDEO_URL))
+            self.wire.served[VIDEO_URL] = response
+            result = self.read()["result"]
+            self.assertEqual(result["mediaState"], "downloadFailed")
+            self.assertNotIn("usercontent", json.dumps(result))
+        self.assertIn("HTTP 403", self.read_with(Binary(403)))
+
+    def read_with(self, response):
+        self.wire.served[VIDEO_URL] = response
+        return self.read()["result"]["notice"]
+
+    def test_untrusted_addresses_are_never_fetched(self):
+        for url in ("http://lh3.googleusercontent.com/a", "https://evil.example/a",
+                    "https://user@drive.google.com/a", "https://google.com.evil.example/a",
+                    "https://drive.google.com:8443/a"):
+            self.assertFalse(av.trusted_media_url(url), url)
+        self.video()
+        self.wire.native = reply(video_card(VIDEO_URL))
+        self.wire.served[VIDEO_URL] = Binary(302, headers={"location": "https://evil.example/steal"})
+        self.assertEqual(self.read()["result"]["mediaState"], "downloadFailed")
+        self.assertEqual(self.wire.downloads, [VIDEO_URL])
+
+    def test_reading_is_limited_to_own_media_and_needs_no_quota(self):
+        self.assertEqual(self.read(cid="c_private")["error"]["code"], "TURN_MISMATCH")
+        self.video()
+        self.assertEqual(self.read("gemini.music")["error"]["code"], "TURN_MISMATCH")
+        self.wire.mode = "empty"
+        self.assertEqual(self.read()["result"]["mediaState"], "generating")
+        self.assertEqual(set(self.wire.reads), {CID})
+
+    def test_quota_and_billing_block_the_message(self):
+        for mode in ("empty", "weekly", "missing", "paid", "unknown"):
+            self.wire.mode = mode
+            self.assertEqual(self.video()["error"]["code"], "QUOTA_UNAVAILABLE")
+        self.assertFalse(self.wire.posts)
+
+    def test_invalid_requests_never_post(self):
+        base = dict(operation="submit", tool="gemini.video", kind="generate", prompt="x",
+                    requestId="r", aspectRatio="16:9")
+        for change in (dict(tool="gemini.image"), dict(kind="edit"), dict(aspectRatio="1:1"),
+                       dict(prompt=" "), dict(externalConversationId=CID), dict(operation="get"),
+                       dict(tool="gemini.music", kind="song")):
+            self.assertEqual(self.call(**{**base, **change})["error"]["code"], "INVALID_REQUEST", change)
+        self.assertFalse(self.wire.posts)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -7,6 +7,7 @@ import { BrowserError, chatId } from './browser/session.js';
 import { createReceipt } from './browser/receipt.js';
 import { directAlias, directIdentity } from './access/accounts.js';
 import { createResearch, research, researchOperations } from './direct-research.js';
+import { createMedia, mediaOperations, mediaRequest } from './direct-av.js'; // gemini.music / gemini.video
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const worker = join(root, 'direct', 'worker.py');
@@ -102,6 +103,9 @@ function snapshot(value, account) {
       ...(Array.isArray(value.capabilities[research]) && {
         [research]: researchOperations.filter(op => value.capabilities[research].includes(op)),
       }),
+      ...Object.fromEntries(Object.entries(mediaOperations) // direct-av.js
+        .filter(([name]) => Array.isArray(value.capabilities[name]))
+        .map(([name, ops]) => [name, ops.filter(op => value.capabilities[name].includes(op))])),
     },
     windows: windows.map(({ kind, remainingPercent, resetAt }) => ({
       kind, remainingPercent, ...(resetAt !== undefined && { resetAt }),
@@ -143,6 +147,7 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
   const observations = new Map();
   const deepResearch = createResearch(home, { run, probe, DirectError, diagnostic: directDiagnostic, settleDelayMs,
     authorize: (report, model, op) => authorize(report, model, op, research) });
+  const media = createMedia(home, { run, authorize, DirectError });
 
   function run(request, callerSignal, beforeWrite) {
     // Reading a research conversation submits nothing, like a probe.
@@ -334,7 +339,47 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
     }
   }
 
+  // gemini.music / gemini.video: the guards of chat, the request and files in direct-av.js.
+  async function executeMedia(account, name, input, options = {}) {
+    const id = accountId(account);
+    const op = input?.operation;
+    if (!directIdentity.safeParse(account.identity).success || account.enabled !== true
+        || !mediaOperations[name].includes(op) || !account.verified?.[name]?.includes(op)
+        || (input.accountId !== undefined && input.accountId !== id) || Object.hasOwn(input, 'confirmed')) {
+      throw new DirectError('INVALID_REQUEST');
+    }
+    if (op === 'get') {
+      if (!chatId(input.externalConversationId) || typeof options.writeArtifact !== 'function') {
+        throw new DirectError('INVALID_REQUEST');
+      }
+      if (runningAccounts.has(id)) throw new DirectError('ACCOUNT_BUSY');
+      const result = await media.read(account, name, input.externalConversationId, options);
+      uncertainAccounts.delete(id);
+      return result;
+    }
+    const fields = mediaRequest(name, input);
+    const model = input.model ?? 'Auto';
+    if (!fields || !modelName(model) || typeof options.taskId !== 'string' || !options.taskId.trim()
+        || typeof options.beforeSend !== 'function') {
+      throw new DirectError('INVALID_REQUEST');
+    }
+    if (runningAccounts.has(id) || uncertainAccounts.has(id)) throw new DirectError('DUPLICATE_SUBMISSION', 'unknown');
+    runningAccounts.add(id);
+    try {
+      const report = await probe(account, { signal: options.signal });
+      authorize(report, model, op, name);
+      return await media.start(account, input, fields, report, model, options);
+    } catch (error) {
+      if (error?.remoteState === 'unknown') uncertainAccounts.add(id);
+      throw error;
+    } finally {
+      observations.delete(id);
+      runningAccounts.delete(id);
+    }
+  }
+
   function execute(account, name, input, options) {
+    if (Object.hasOwn(mediaOperations, name)) return executeMedia(account, name, input, options);
     return (name === research ? executeResearch : executeChat)(account, name, input, options);
   }
 

@@ -5,7 +5,10 @@ import { nativeResult, validateEnvelope } from './native.js';
 const keys = {
   'gemini.research': 'researchId', 'gemini.canvas': 'canvasId', 'gemini.slides': 'presentationId',
   'gemini.learning': 'learningId', 'gemini.agent': 'agentId', 'gemini.schedule': 'scheduleId',
+  'gemini.music': 'musicId', 'gemini.video': 'videoId',
 };
+// Only direct accounts give music and video a remote identity that can be read back.
+const anonymous = (name, row) => (name === 'gemini.music' || name === 'gemini.video') && row.externalId === undefined;
 const valid = value => typeof value === 'string' && value.trim() && !/[\p{Cc}]/u.test(value);
 const missing = () => failure(404, 'Gemini object unavailable');
 const conflict = () => failure(409, 'Gemini object version or state changed');
@@ -157,7 +160,7 @@ export function objects(db) {
     function one(row, prior) {
       validateEnvelope(account, input, undefined, row);
       const data = nativeResult(name, input, row, artifacts, refs);
-      if (keys[name]) Object.assign(data, record(account, name, input, prior, row, data, taskId));
+      if (keys[name] && !anonymous(name, row)) Object.assign(data, record(account, name, input, prior, row, data, taskId));
       return data;
     }
     let output;

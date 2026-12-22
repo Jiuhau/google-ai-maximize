@@ -11,6 +11,7 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import av
 import research
 from vault import Failure, Vault, digest, valid
 
@@ -159,8 +160,8 @@ async def submit(client, vault, state, data, previous, models, expected):
 
 
 async def run(request):
-    if not isinstance(request, dict) or request.get("action") not in ("probe", "chat", "research"):
-        raise Failure("INVALID_REQUEST", "Expected probe, chat or research.")
+    if not isinstance(request, dict) or request.get("action") not in ("probe", "chat", "research", "media"):
+        raise Failure("INVALID_REQUEST", "Expected probe, chat, research or media.")
     vault = Vault(request.get("accountId"))
     with vault.locked():
         state = vault.load()
@@ -168,7 +169,8 @@ async def run(request):
         expected = request.get("expectedIdentity")
         if request["action"] != "probe":
             check_binding(state, expected)
-            validate = validate_chat if request["action"] == "chat" else research.validate
+            validate = {"chat": validate_chat, "research": research.validate,
+                        "media": av.validate}[request["action"]]  # media: music/video
             previous = validate(data, state)
             if data.get("accountId", request["accountId"]) != request["accountId"]:
                 raise Failure("BINDING_CHANGED", "Account alias mismatch.")
@@ -181,6 +183,8 @@ async def run(request):
                             models=list(models), capabilities={
                                 "gemini.chat": ["new", "continue"],
                                 "gemini.research": ["run", "followUp", "status", "get"],
+                                "gemini.music": ["song", "instrumental", "get"],
+                                "gemini.video": ["generate", "get"],
                             }, **sample)
             if request["action"] == "research":
                 if data["operation"] == "read":
@@ -192,6 +196,13 @@ async def run(request):
                 return await research.submit(
                     client, vault, state, data, record, model,
                     lambda key, mark: dispatch_gate(client, vault, state, expected, key, mark), now)
+            if request["action"] == "media":  # gemini.music / gemini.video, see av.py
+                if data["operation"] == "read":
+                    return await av.read(client, data, previous)
+                name = data.get("model", "Auto")
+                model = av.pick_model(models) if name == "Auto" else select_model(name, models)
+                return await av.submit(client, vault, state, data, model,
+                                       lambda key: dispatch_gate(client, vault, state, expected, key))
             return await submit(client, vault, state, data, previous, models, expected)
 
 

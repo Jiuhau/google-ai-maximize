@@ -33,6 +33,8 @@ export const directAlias = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/)
 export const directOperations = Object.freeze({
   'gemini.chat': ['new', 'continue'],
   'gemini.research': ['run', 'followUp', 'status', 'get'],
+  'gemini.music': ['song', 'instrumental', 'get'], // direct-av.js
+  'gemini.video': ['generate', 'get'],
 });
 export const directIdentity = z.string().regex(/^[a-f0-9]{64}$/);
 
@@ -196,7 +198,8 @@ export function assess(account, response, registry = implemented) {
   const supportedOperations = {};
   const billingSafe = response.paidFallbackDisabled === true;
   // Reading back a submitted research costs nothing, so an empty quota must not hide it.
-  const readable = (name, op) => direct && name === 'gemini.research' && ['status', 'get'].includes(op);
+  const readable = (name, op) => direct && ((name === 'gemini.research' && ['status', 'get'].includes(op))
+    || (['gemini.music', 'gemini.video'].includes(name) && op === 'get'));
   if (features.success && (!direct || model)) {
     for (const [name, ops] of registry) {
       if (direct && !Object.hasOwn(directOperations, name)) continue;

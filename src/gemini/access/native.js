@@ -90,7 +90,8 @@ function media(name, input, result, artifacts, refs) {
   }
   check(all('audio/'));
   if (name === 'gemini.music') {
-    check(musicType === input.operation && (musicType !== 'instrumental' || !result.lyrics));
+    check((musicType === input.operation || (input.operation === 'get' && ['song', 'instrumental'].includes(musicType)))
+      && (musicType !== 'instrumental' || !result.lyrics));
     return { ...provenance, durationMs, musicType, ...pick(result, 'lyrics') };
   }
   check(list(usedSources) && isDeepStrictEqual(usedSources.map(row => row.inputRef ?? row).sort(), [...refs].sort()));
@@ -176,7 +177,14 @@ export function nativeResult(name, input, result, artifacts, refs) {
     case 'gemini.image':
     case 'gemini.video':
     case 'gemini.music':
-    case 'gemini.podcast': return media(name, input, result, artifacts, refs);
+    case 'gemini.podcast': {
+      // Direct music and video report a state, and carry files only once completed.
+      const state = name === 'gemini.video' || name === 'gemini.music' ? result.mediaState : undefined;
+      if (state === undefined) return media(name, input, result, artifacts, refs);
+      check(['generating', 'completed', 'failed', 'unknown', 'downloadFailed'].includes(state));
+      return { ...(state === 'completed' && media(name, input, result, artifacts, refs)),
+        ...pick(result, 'mediaState turnId notice') };
+    }
     case 'gemini.agent': {
       const { agentState, steps, pendingAction, inputRequest } = result;
       if (operation === 'status' && result.objectKind === 'taskThread' && result.externalRunId === null) {
