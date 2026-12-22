@@ -143,9 +143,36 @@ class AskTests(unittest.TestCase):
 
     def test_other_turns_carry_no_tool(self):
         self.assertTrue(self.analyze()["ok"])
-        native, headers = self.wire.natives[0]
+        native, _ = self.wire.natives[0]
         self.assertIsNone(native[49])
-        self.assertNotIn(media.MODEL_HEADER, headers)
+
+    def test_auto_chat_and_analysis_name_the_automatic_mode(self):
+        self.wire.registry = [["abc", "Flash"], [media.AUTO_MODE, "Auto mode"]]
+        models = worker.process(dict(action="probe", accountId="alpha", input=None))["result"]["models"]
+        everyday = next(name for name in models if "auto" not in name.lower())
+
+        def sent_mode(reply):
+            self.assertTrue(reply["ok"], reply)
+            native, headers = self.wire.natives[-1]
+            self.assertIsNone(native[49])
+            return json.loads(headers[media.MODEL_HEADER])[4]
+
+        def fresh():  # the fixture names every new conversation alike
+            state = self.saved()
+            state.update(pending=None, chats={}, requests={})
+            Vault("alpha").save(state)
+
+        opened = self.call("chat", operation="new", prompt="问", requestId="new")
+        self.assertEqual(sent_mode(opened), media.AUTO_MODE)
+        continued = self.call("chat", operation="continue", prompt="再问", requestId="next",
+                              externalConversationId="c_test", expectedTurnId="rc_1")
+        self.assertEqual(sent_mode(continued), media.AUTO_MODE)
+        fresh()
+        self.assertEqual(sent_mode(self.analyze("file")), media.AUTO_MODE)
+        self.assertEqual(sent_mode(self.follow("more")), media.AUTO_MODE)
+        fresh()
+        chosen = self.call("chat", operation="new", prompt="问", requestId="chosen", model=everyday)
+        self.assertEqual(sent_mode(chosen), "abc")
 
     def test_search_keeps_a_chosen_model(self):
         models = worker.process(dict(action="probe", accountId="alpha", input=None))["result"]["models"]
