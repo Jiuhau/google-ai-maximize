@@ -190,15 +190,18 @@ test('music delivers MP3 with its kind, and refuses options it cannot express', 
     assert.equal(result.artifacts[0].mimeType, 'audio/mpeg');
     assert.ok(result.musicId);
   }
-  for (const [name, input] of [[music, { operation: 'song', prompt: 'x', genre: 'jazz' }],
+  const wished = await run(tasks, music, { operation: 'song', prompt: 'x', genre: 'jazz', language: 'ja', requestId: 'wish' });
+  assert.equal(wished.error, undefined);
+  assert.equal(f.sends()[2].input.prompt, 'x\n音乐风格：jazz。\n歌词使用语言：ja。');
+  // Not in the published schema, so admission refuses these; with a probe pending the adapter does.
+  for (const [name, input] of [[music, { operation: 'song', prompt: 'x', lyrics: 'la' }],
     [music, { operation: 'instrumental', prompt: 'x', durationSeconds: 30 }],
     [video, { operation: 'generate', prompt: 'x', aspectRatio: '1:1' }],
     [video, { operation: 'generate', prompt: 'x', resolution: '1080p' }]]) {
-    const task = await run(tasks, name, { ...input, requestId: JSON.stringify(input) });
-    assert.equal(task.status, 'failed');
-    assert.equal(task.remoteState, 'notStarted');
+    await run(tasks, name, { ...input, requestId: JSON.stringify(input) })
+      .then(task => assert.deepEqual([task.status, task.remoteState], ['failed', 'notStarted']), () => {});
   }
-  assert.equal(f.sends().length, 2);
+  assert.equal(f.sends().length, 3);
   // Operations without a direct implementation are not offered at all.
   const offered = (await f.boot().access.describe()).tools.find(tool => tool.id === video);
   assert.ok(!offered.operations.includes('edit') && !offered.operations.includes('gif'));

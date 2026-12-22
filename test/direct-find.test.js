@@ -134,14 +134,44 @@ test('an answer without verifiable sources is delivered and marked', async t => 
     ['succeeded', [], [], true]);
 });
 
-test('native search filters are refused before anything is sent', async t => {
-  const f = fixture(t, cited);
-  for (const extra of [{ domains: ['a.example'] }, { maxSources: 2 }, { dateFrom: '2026-01-01' }]) {
-    const task = await f.run('gemini.search', { operation: 'search', query: 'q', requestId: JSON.stringify(extra), ...extra });
-    assert.equal(task.status, 'failed');
-    assert.match(task.error, /did not start\. INVALID_REQUEST:/);
-  }
-  assert.equal(f.sends().length, 0);
+const many = {
+  text: 'A 说甲。B 说乙。C 说丙。',
+  sources: ['https://other.test/1', 'https://a.example/2', 'https://docs.a.example/3']
+    .map((url, index) => ({ sourceId: String(index + 1), title: 't' + index, url })),
+  citations: [{ sourceId: '1', answerSpan: 'A 说甲。' }, { sourceId: '3', answerSpan: 'C 说丙。' }],
+};
+
+test('search filters are asked for in the message and applied to the source list', async t => {
+  const f = fixture(t, many);
+  const task = await f.run('gemini.search', { operation: 'search', query: 'q', requestId: 'filter-1',
+    domains: ['A.example'], maxSources: 1 });
+  assert.equal(task.status, 'succeeded', JSON.stringify(task));
+  const { sources, citations, unverifiedSources, groundingUnavailable } = task.result;
+  // The cited in-domain link wins the single place.
+  assert.deepEqual(sources.map(row => row.url), ['https://docs.a.example/3']);
+  assert.deepEqual(citations, [{ sourceId: '3', answerSpan: 'C 说丙。' }]);
+  assert.equal(unverifiedSources, undefined);
+  assert.equal(groundingUnavailable, true);
+  assert.match(f.sends()[0].input.prompt, /A\.example[\s\S]*最多引用 1 个来源/);
+});
+
+test('a date range cannot be checked, so those links are never listed as sources', async t => {
+  const f = fixture(t, many);
+  const task = await f.run('gemini.search', { operation: 'search', query: 'q', requestId: 'filter-2',
+    dateFrom: '2026-01-01', dateTo: '2026-02-01' });
+  assert.equal(task.status, 'succeeded', JSON.stringify(task));
+  assert.deepEqual([task.result.sources, task.result.citations, task.result.groundingUnavailable], [[], [], true]);
+  assert.equal(task.result.unverifiedSources.length, 3);
+  assert.match(f.sends()[0].input.prompt, /不早于 2026-01-01、不晚于 2026-02-01/);
+});
+
+test('a table is asked for inside the analysis answer', async t => {
+  const f = fixture(t, { text: reply });
+  const task = await f.run('gemini.analyze', { operation: 'analyze', prompt: 'p', requestId: 'table-1',
+    inputRefs: [f.shot], outputFormat: 'table' });
+  assert.equal(task.status, 'succeeded', JSON.stringify(task));
+  assert.deepEqual(task.result.data, { answer: '42' });
+  assert.match(f.sends()[0].input.prompt, /Markdown table/);
 });
 
 test('search and analysis pass the advertised language on as part of the message', async t => {
@@ -234,7 +264,7 @@ test('unsupported, oversized or protected files are refused without a submission
   for (const [index, ref] of refs.entries()) {
     await f.refused('gemini.analyze', { operation: 'analyze', prompt: 'p', requestId: 'bad-' + index, inputRefs: [ref] });
   }
-  for (const extra of [{ outputFormat: 'table' }, { inputRefs: [f.shot, write('b.png', png)] }]) {
+  for (const extra of [{ inputRefs: [f.shot, write('b.png', png)] }]) {
     await f.refused('gemini.analyze', { operation: 'analyze', prompt: 'p', requestId: JSON.stringify(extra),
       inputRefs: [f.shot], ...extra });
   }

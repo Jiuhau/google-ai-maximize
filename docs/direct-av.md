@@ -21,7 +21,7 @@ node src/main.js get <任务编号>
 
 结果含 `mediaState`、`musicId` 或 `videoId`、`externalConversationId`，完成后附文件（音乐 MP3，视频 MP4）。
 
-以下不支持，不注册或直接拒绝：`video.edit`、`video.gif`，以及 `genre`、`durationSeconds`、`lyrics`、`language`、`resolution`、`withAudio`、`imageRefs`。时长、曲风等要求写进 `prompt`。
+以下不支持，不注册或直接拒绝：`video.edit`、`video.gif`，以及 `durationSeconds`、`lyrics`、`resolution`、`withAudio`、`imageRefs`。`music` 的 `genre` 和歌曲的 `language` 会写进消息里要求，不保证；时长、歌词等要求写进 `prompt`。
 
 ## 启用
 
