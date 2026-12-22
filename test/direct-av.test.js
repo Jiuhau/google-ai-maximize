@@ -267,6 +267,22 @@ test('a lost submission blocks the account and is never resent', async t => {
   assert.equal(f.sends().length, 1);
 });
 
+test('reading an earlier result does not release a lost submission', async t => {
+  const f = fixture(t, { state: 'generating' });
+  const { direct } = f.boot();
+  const generate = requestId => direct.execute(f.account, video, { operation: 'generate', prompt: 'x', requestId },
+    { taskId: requestId, beforeSend: () => true });
+  const first = await generate('a');
+  f.update({ crash: true });
+  await assert.rejects(generate('b'), { remoteState: 'unknown' });
+  f.update({ crash: false });
+  const read = await direct.execute(f.account, video,
+    { operation: 'get', externalConversationId: first.externalConversationId }, { writeArtifact() {} });
+  assert.equal(read.mediaState, 'generating');
+  await assert.rejects(generate('c'), { code: 'DUPLICATE_SUBMISSION' });
+  assert.equal(f.sends().length, 2);
+});
+
 test('no message is sent without quota or disabled billing, and reading needs neither quota', async t => {
   for (const remote of [{ quota: 0 }, { billing: false }]) {
     const f = fixture(t, remote);

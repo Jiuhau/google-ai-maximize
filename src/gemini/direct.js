@@ -353,9 +353,7 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
         throw new DirectError('INVALID_REQUEST');
       }
       if (runningAccounts.has(id)) throw new DirectError('ACCOUNT_BUSY');
-      const result = await media.read(account, name, input.externalConversationId, options);
-      uncertainAccounts.delete(id);
-      return result;
+      return media.read(account, name, input.externalConversationId, options);
     }
     const fields = mediaRequest(name, input);
     const model = input.model ?? 'Auto';
