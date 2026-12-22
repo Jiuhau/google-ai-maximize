@@ -16,9 +16,16 @@ import cleanup
 import features
 import longrun
 import media
+import reconcile
 import research
 import timing
 from vault import Failure, Vault, digest, valid
+
+
+# Signing in, reading the quota and preparing a request normally take 2-4 s. Together they may
+# take this long, then the request ends as not started. Generation has its own limits.
+PREPARE = {"probe": 60}
+PREPARE_SUBMIT = 90
 
 
 def now():
@@ -128,6 +135,7 @@ async def dispatch_gate(client, vault, state, expected, key, mark=lambda: None):
     async def refresh():
         # An upload can outlast the 15 s snapshot. Observe again before generating.
         nonlocal sample
+        client.preparing.reschedule(asyncio.get_running_loop().time() + PREPARE_SUBMIT)
         sample = await usage(client, state["sid"])
 
     def before_post():
@@ -138,6 +146,7 @@ async def dispatch_gate(client, vault, state, expected, key, mark=lambda: None):
         state["pending"] = key
         vault.save(state)
         before_post.started = True
+        client.preparing.reschedule(None)
 
     before_post.started = False
     before_post.check, before_post.refresh = check, refresh
@@ -187,8 +196,19 @@ async def submit(client, vault, state, data, previous, models, expected,
 
 
 async def run(request):
+    limit = asyncio.timeout(PREPARE.get(request.get("action"), PREPARE_SUBMIT) if isinstance(request, dict) else None)
+    try:
+        async with limit:
+            return await handle(request, limit)
+    except TimeoutError:
+        if not limit.expired():
+            raise
+        raise Failure("SDK_TIMEOUT", "Account check timed out. Nothing was submitted.") from None
+
+
+async def handle(request, limit):
     if not isinstance(request, dict) or request.get("action") not in (
-            "probe", "chat", "research", "search", "analyze", "delete", *features.ACTIONS, *longrun.ACTIONS):
+            "probe", "chat", "research", "search", "analyze", "delete", "reconcile", *features.ACTIONS, *longrun.ACTIONS):
         raise Failure("INVALID_REQUEST", "Unknown direct action.")
     feature = features.ACTIONS.get(request["action"])
     task = longrun.ACTIONS.get(request["action"])  # podcast, schedule, agent
@@ -202,6 +222,12 @@ async def run(request):
             attachment = None
             if request["action"] == "delete":
                 removals = cleanup.validate(data)
+            elif request["action"] == "reconcile":
+                reconcile.validate(data)
+                if data["operation"] == "release":
+                    return reconcile.release(vault, state, data["request"]["requestId"],
+                                             data.get("confirmed") is True)
+                stage = media.staging(request.get("stagingDir"))
             elif task:
                 task.validate(data, state)
                 # Only the podcast writes a file; the others get no directory.
@@ -221,6 +247,7 @@ async def run(request):
                 raise Failure("BINDING_CHANGED", "Account alias mismatch.")
         from sdk_bridge import authenticated_account
         async with authenticated_account(vault, state) as client:
+            client.preparing = limit
             models = {m.model_name: m for m in client.list_models() if m.is_available and m.model_name}
             if request["action"] == "probe":
                 sample = await usage(client, state["sid"])
@@ -232,6 +259,11 @@ async def run(request):
                                 "gemini.analyze": ["analyze", "followUp"],
                                 **features.capabilities(), **longrun.capabilities(),
                             }, **sample)
+            if request["action"] in ("delete", "reconcile") or data["operation"] in ("read", "finish"):
+                client.preparing.reschedule(None)  # nothing to send; the caller limits the whole read
+            if request["action"] == "reconcile":
+                context = media.Context(client, vault, state, data["request"], models, expected, stage, None)
+                return await reconcile.run(context, data, now)
             if request["action"] == "delete":
                 return await cleanup.run(client, state, removals)
             if task or feature:

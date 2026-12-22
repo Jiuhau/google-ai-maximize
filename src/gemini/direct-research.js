@@ -6,6 +6,8 @@ import { validateSnapshot } from './features/research.js';
 export const research = 'gemini.research';
 export const researchOperations = Object.freeze(['run', 'followUp', 'status', 'get']);
 
+export const researchPrompt = ({ topic, requirements }) => [topic, requirements].filter(Boolean).join('\n\n').trim();
+
 // Turn a worker reply into the same shape as the browser research adapter. The
 // conversation is the native research object here: Google exposes no separate task ID.
 export function researchResult(value, invalid) {
@@ -61,7 +63,7 @@ export function createResearch(home, { run, probe, authorize, DirectError, diagn
       if (allowed?.then) Promise.resolve(allowed).catch(() => {});
       if (allowed === false || allowed?.then) throw new DirectError('NOT_AUTHORIZED');
     };
-    const prompt = [input.topic, input.requirements].filter(Boolean).join('\n\n').trim();
+    const prompt = researchPrompt(input);
     const sent = await send({ operation: 'plan', prompt, model }, () => {
       authorize(report, model, 'run');
       allow(beforeSend);

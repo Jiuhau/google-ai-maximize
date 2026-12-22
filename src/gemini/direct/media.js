@@ -79,6 +79,20 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
       ...(mediaState === 'completed' && build(feature, input, reply, stage, writeArtifact, state)) };
   }
 
+  // The same request again, only to recognise it and to read its reply. `parse` turns the worker's
+  // reply into this feature's result.
+  function recall(feature, input, writeArtifact) {
+    const fields = feature.fields(input);
+    if (!fields || !text(input.prompt)) return;
+    const request = { operation: input.operation, requestId: input.requestId, prompt: input.prompt,
+      model: input.model ?? 'Auto', ...fields };
+    return { action: feature.action, request, parse(reply, stage) {
+      if (feature.deferred) return rendered(feature, input, reply, stage, writeArtifact, 'completed');
+      if (reply.state !== 'done') throw new DirectError(missing(reply), 'completed');
+      return build(feature, input, reply, stage, writeArtifact, 'completed');
+    } };
+  }
+
   async function execute(account, feature, input,
     { signal, taskId, beforeSend, writeArtifact, readAsset } = {}) {
     const id = account.id;
@@ -183,5 +197,5 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
     }
   }
 
-  return { execute };
+  return { execute, recall };
 }

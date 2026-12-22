@@ -61,6 +61,33 @@ export function createLongrun(home, { run, probe, authorize, DirectError, runnin
     }
   }
 
+  function agentRequest(input) {
+    return { operation: input.operation, requestId: input.requestId,
+      prompt: input.goal + (input.constraints ? '\n\n要求：' + input.constraints : '') };
+  }
+
+  // The same request again, only to recognise it and to read its outcome.
+  function recall(name, input, writeArtifact) {
+    if (name === 'gemini.agent') {
+      return { action: 'agent', request: agentRequest(input), parse: reply => agent(reply, 'completed') };
+    }
+    if (name === 'gemini.podcast') {
+      return { action: 'podcast', request: { operation: input.operation, requestId: input.requestId },
+        parse: (reply, stage) => podcast(reply, stage, writeArtifact, 'completed') };
+    }
+    const request = input.operation === 'create' ? { operation: 'create', requestId: input.requestId }
+      : input.operation === 'update' && !input.changes.timing
+        ? { operation: 'update', requestId: input.requestId, externalId: input.externalId, title: input.changes.title, prompt: input.changes.prompt }
+        : scheduleRequest(input, undefined, { past: true });
+    return request && { action: 'schedule', request, parse(reply) {
+      if (reply.state === 'mistimed') {
+        throw Object.assign(new DirectError('NO_DELIVERABLE', 'completed'), {
+          explanation: '提醒已经建出来了，但时间或时区和要求的不一样，服务没有改动它。请用 list 查看后改时间或删除，不要重发。' });
+      }
+      return scheduleResult(reply, DirectError, 'completed', input);
+    } };
+  }
+
   async function execute(account, name, input, { signal, taskId, beforeSend, writeArtifact } = {}) {
     const id = account.id;
     const op = input?.operation;
@@ -110,8 +137,7 @@ export function createLongrun(home, { run, probe, authorize, DirectError, runnin
     } else if (text(input.goal) && !input.inputRefs?.length && !input.sourceRefs?.length
         && !input.allowedDomains?.length && (input.model ?? 'Auto') === 'Auto'
         && Buffer.byteLength(input.goal + (input.constraints ?? '')) <= 32000) {
-      fields = { operation: op, requestId: input.requestId,
-        prompt: input.goal + (input.constraints ? '\n\n要求：' + input.constraints : '') };
+      fields = agentRequest(input);
     }
     if (!fields) throw new DirectError('INVALID_REQUEST');
     if (running.has(id) || uncertain.has(id)) throw new DirectError('DUPLICATE_SUBMISSION', 'unknown');
@@ -181,5 +207,5 @@ export function createLongrun(home, { run, probe, authorize, DirectError, runnin
     }
   }
 
-  return { execute };
+  return { execute, recall };
 }

@@ -62,22 +62,44 @@ node src/accounts-cli.js tasks-connect <账号>
 - 运行 `node src/accounts-cli.js tasks-reset <账号>`（服务运行中即可）。
 - 记下 24 小时后自动失效，下一次新建照常发送。
 
-## 离线核对未决提交
+## 未决提交
 
-发往适配器前，服务先记录账号和任务 ID。进程中断、外部提交结果未知或回复无法核实时，该账号会暂停新提交，重启后仍生效。适配器明确报告未开始的请求不会保留这个阻塞。不要自动重试、不经核对就解锁或删除数据库。
+请求发出去以后没拿到结果（断线、超时、进程中断），就不知道 Google 有没有收到。服务在发送前先记下账号和任务号，这种提交叫「未决」。它期间：
 
-以下命令仅限本地终端，在仓库根目录运行。使用与服务相同的 `GAM_HOME`（未设置时使用服务默认目录）。**先正常停止服务**。两条命令均需取得服务的 `instance-lock.sqlite` 排他锁。它们不通过 MCP 提供，不连接远端，也不会触发任务。
+- 这个账号不接新的生成，不带 `accountId` 的新请求自动用别的账号。直连账号的只读操作（`get`、`status`、`list`）照常。
+- `tools --available` 多出 `pendingAccounts`，`tools` 的账号带 `pending` 和中文 `reason`，写明哪个账号、被哪个任务卡住、下一步做什么。被拒的新请求报同样的话。
+- 任何情况都不重发，额度、费用和身份检查不放宽。
 
-1. 只读列出未决的 `accountId` 和 `taskId`。
+### 自动核对（直连账号）
 
-   ```powershell
-   node src/gemini/access/pending.js list
-   ```
+服务在后台只读核对：失败约 20 秒后第一次，之后每分钟一次，10 次后每 5 分钟一次，超过一天每小时一次。重启后继续。做法是按时间列出提交之后有动静的对话，读取其中不属于其他请求的，用原文比对找到这次提交。比对不上的内容当场丢弃，不记录、不返回。已知对话号时只读那一个对话；计划任务看任务列表。
 
-2. 以 `taskId` 对照[本地提交回执](browser.md#断线核对)，结合原任务、对应账号的原生会话记录及额度记录人工核实远端是否执行、是否已结束和实际结果。仍在运行或无法判断时保留阻塞。确认已处理完毕后，将下方两个占位值替换为清单中同一条记录的准确值，再显式确认释放。
+| 核对到 | 处理 |
+| --- | --- |
+| 回复已完成 | 取回结果，任务改为 `succeeded`，放开账号。音乐、视频、调研等还没做完的，任务改为 `interrupted`，`progress` 里有回读用的 ID |
+| 回复已完成但没有成品，或成品取不下来 | 任务 `failed`、`remoteState=completed`，放开账号 |
+| 调研只出了计划 | 任务 `failed`、`remoteState=completed`，放开账号。不会自动确认计划 |
+| 还在生成 | 继续等。30 分钟还没结束标记的，按现有内容处理 |
+| 请求没离开本机 | 任务 `failed`、`remoteState=notStarted`，立即放开 |
+| Google 没有痕迹 | 发出满 15 分钟，并且相隔 4 分钟以上的两次完整核对都没找到，才按未提交放开 |
+| 分不清（多个相同内容的对话、同一时刻有对不上的新对话或新提醒、对话列表没查全、登录失效等） | 保持未决，原因写在 `finding` |
 
-   ```powershell
-   node src/gemini/access/pending.js release "<accountId>" "<taskId>" --confirm-reconciled
-   ```
+自动处理过的任务带 `reconciledAt`。
 
-3. 再运行 `list` 核对结果。释放仅删除匹配的未决标记，保留回执，不重提、不修改原任务或会话映射、不补写丢失的回复。原请求键仍指向原任务。若远端已前进而本地轮次未更新，请停止续用该会话，避免基于旧轮次提交。服务重新启动后仍须通过实时资格检查。
+### 人工核对（服务不用停）
+
+`GAM_HOME` 与服务一致，在仓库根目录运行：
+
+```powershell
+node src/main.js pending                          # 哪个账号、哪个任务、核对过几次、上次的结论
+node src/main.js pending check <任务号>            # 立即只读核对一次
+node src/main.js pending release <任务号> --confirm # 本人在 Gemini 网页看过之后，放开账号
+```
+
+`release` 只清本机标记，不联系 Google、不重发，原任务仍是结果不明，另记 `manuallyReleasedAt`。远端还在生成时不要放开。这几条走服务的本机接口（`GET /pending`、`POST /pending/check`、`POST /pending/release`），MCP 客户端调不到。
+
+网页账号（`transport` 为 `browser`）不能自动核对，未决期间也不做只读操作：先看[本地提交回执](browser.md#断线核对)和网页记录，再用 `release`。
+
+### 服务起不来时
+
+`node src/gemini/access/pending.js list` 列出未决，`node src/gemini/access/pending.js release "<accountId>" "<taskId>" --confirm-reconciled` 释放，都要先停服务。它只清网关这一层，直连账号的登录库里还有一份标记，所以直连账号优先用上面的在线命令。

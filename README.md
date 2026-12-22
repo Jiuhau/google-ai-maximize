@@ -207,7 +207,7 @@ args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
 
 - stdio 客户端先调用 `test_echo`。转接器自动读取本机连接信息，工具变化时通知支持刷新的客户端，否则重新连接。直接使用 Streamable HTTP 时从 `status` 取本机 `/mcp` 地址，使用连接文件中的本次令牌作 Bearer 认证，工具名保留点号。重启后端口和令牌会变。详见[客户端接入说明](docs/stdio.md)。
 - 调用后用 `tasks:///<id>` 或 `node src/main.js get "<任务 id>"` 查询。新请求使用唯一 `requestId`，重复同一请求沿用原键。聊天续聊传回本地 `conversationId`，将上次的 `turnId` 填入 `expectedTurnId`。绑定后不换号。详见[任务参数和状态](docs/runtime.md)。
-- `node src/main.js cancel "<任务 id>"` 请求本地取消。远端状态为 `unknown` 或提示需要核对时，不换号、不换请求键重发。保留数据库和回执。针对未决聊天，停服后可用 `node src/reconcile-cli.js "<任务 id>"` 只读核对匹配的原生回复，成功仅返回 `{"confirmed":true}`，不会补写回复或解除账号锁。详见[只读回执核对](docs/reconcile.md)，并按[停服核对步骤](docs/accounts.md#离线核对未决提交)确认后再释放。
+- `node src/main.js cancel "<任务 id>"` 请求本地取消。远端状态为 `unknown` 或提示需要核对时，不换号、不换请求键重发。保留数据库和回执。直连账号由服务在后台只读核对并自动收尾，`node src/main.js pending` 查看进展，见[未决提交](docs/accounts.md#未决提交)。网页账号的未决聊天停服后可用 `node src/reconcile-cli.js "<任务 id>"` 只读核对，见[只读回执核对](docs/reconcile.md)。
 - 调用会在 Gemini 网页历史里留下对话。`node src/main.js cleanup` 列出本服务建的对话，加 `--apply` 和范围（对话号，或账号加时间段）才删除；网页上自己建的对话不会动，MCP 客户端调不到。详见[清理说明](docs/cleanup.md)。
 - 数据目录仅授权本机可信用户访问，放在仓库外。账号绑定、连接令牌、任务内容、授权记录、素材、成品和回执均不要提交或分享。无需填写密码或 Cookie。
 

@@ -245,7 +245,7 @@ test('CLI exposes sanitized probe and submission permission diagnostics and pres
   assert.equal(early.retryable, false);
   f.faults.execute = () => denial('conversation-path', 'observe', 'unknown');
   const uncertain = await failed(newChat('unknown-denied', { accountId: 'first' }));
-  assert.equal(uncertain.error, 'Gemini submission needs reconciliation. BrowserSkill permission_denied during conversation-path (observe).');
+  assert.match(uncertain.error, /^提交结果不明，没有重发。BrowserSkill permission_denied during conversation-path \(observe\)\. 账号 .*pending release/);
   assert.equal(uncertain.remoteState, 'unknown');
   assert.equal(uncertain.retryable, false);
   await f.rejected(newChat('blocked-after-denial', { accountId: 'first' }));
