@@ -76,6 +76,8 @@ class ConnectTests(unittest.TestCase):
             (["主菜单", "关联“Google Tasks”"], "not-connected"),
             (["Connect “Google Tasks”"], "not-connected"),
             (["取消关联“Google Tasks”"], "connected"),
+            # Read from the live page after connecting; the button itself shows 「禁止」.
+            (["返回“Google Workspace”", "断开与“Google Tasks”的连接"], "connected"),
             (["Disconnect"], "connected"),
             (["主菜单", "关联应用"], None),
         ):
