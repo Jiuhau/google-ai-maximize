@@ -260,7 +260,7 @@ get 的 musicId 填结果的 result.musicId（任务 interrupted 时看 progress
 
 ## gemini.podcast
 
-基于一份深度调研报告生成音频概览；可能要等几十分钟，目前 Google 端成功率低。耗时：要等几十分钟，Google 端成功率低；本机正式服务目前关闭了它。
+基于一份深度调研报告生成音频概览；最多等 15 分钟，目前 Google 端成功率低。耗时：最多等 15 分钟，超过通常已经失败；Google 端成功率低，本机正式服务目前关闭了它。
 
 generate 的 researchId 取做完的调研结果；get 的 podcastId 取结果或 progress 里的 podcastId。
 
@@ -277,7 +277,7 @@ generate 的 researchId 取做完的调研结果；get 的 podcastId 取结果�
 | `model` | 只能是 Auto | 模型名，一般不填；直连账号只能是 Auto |
 | `podcastId` | 文本 | 结果的 result.podcastId（任务没成时看 progress.podcastId），不是任务号 |
 
-- `generate`：model 只能 Auto；只能用本服务做过的调研 researchId；通常数分钟到数十分钟，中断后用 get 回读，不要重发
+- `generate`：model 只能 Auto；只能用本服务做过的调研 researchId；最多等 15 分钟，超过通常已经失败；interrupted 表示结果未定，用 get 回读，不要重发
 
 ```powershell
 '{"operation":"generate","requestId":"podcast-001","researchId":"<调研的 result.researchId>"}' | node src/main.js run gemini.podcast - --wait

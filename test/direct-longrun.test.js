@@ -15,7 +15,7 @@ import { createAccess } from '../src/gemini/access/gateway.js';
 import { outputs } from '../src/gemini/access/materials.js';
 import { definitions } from '../src/gemini/contracts.js';
 import { createDirectProvider } from '../src/gemini/direct.js';
-import { longrunOperations } from '../src/gemini/longrun/registry.js';
+import { longrunFollows, longrunOperations } from '../src/gemini/longrun/registry.js';
 import { scheduleRequest, zoned } from '../src/gemini/longrun/schedule.js';
 import { tasksNotConnected } from '../src/gemini/longrun/tasks-link.js';
 import { createStore } from '../src/store.js';
@@ -109,7 +109,7 @@ const script = `
   });
 `;
 
-function fixture(t, world = {}) {
+function fixture(t, world = {}, options = {}) {
   const home = mkdtempSync(join(tmpdir(), 'gam-direct-longrun-'));
   const file = join(home, 'remote.json');
   writeFileSync(file, JSON.stringify({ quota: 50, ready: 1, ...world }));
@@ -130,7 +130,7 @@ function fixture(t, world = {}) {
   const direct = createDirectProvider(home, { settleDelayMs: 5,
     spawnProcess: (python, args, options) => spawn(process.execPath, ['-e', script], options) });
   const access = createAccess(home, { probe() { throw new Error('browser'); } }, definitions,
-    { loadDirect: async () => direct, longPollMs: 5 });
+    { loadDirect: async () => direct, longPollMs: 5, ...options });
   const store = createStore(join(home, 'tasks.sqlite'), access.tools);
   const tasks = createTasks(store, home, access);
   t.after(async () => {
@@ -284,6 +284,25 @@ for (const failure of ['at once', 'while generating']) {
     assert.equal(f.sends().length, 2);
   });
 }
+
+test('a podcast still not there when the wait ends is undecided, not sent again and can be read back', async t => {
+  assert.equal(longrunFollows['gemini.podcast'].waitMs, 15 * 60_000);
+  const f = fixture(t, { ready: 1e9 }, { longWaitMs: 300 });
+  const input = { operation: 'generate', researchId: f.research(), requestId: 'one' };
+  const task = await f.run('gemini.podcast', input);
+  assert.deepEqual([task.status, task.remoteState, task.retryable, task.result],
+    ['interrupted', 'unknown', false, undefined]);
+  assert.match(task.error, /超过 15 分钟仍未生成，通常已经失败，可稍后用 get 回读确认.*不要重发/);
+  const { podcastId, podcastState } = task.progress;
+  assert.equal(podcastState, 'generating');
+  assert.match(task.error, new RegExp('podcastId=' + podcastId));
+  assert.equal((await f.run('gemini.podcast', input)).id, task.id);
+  assert.equal(f.sends().length, 1);
+  f.update({ ready: 0 });
+  const read = await f.run('gemini.podcast', { operation: 'get', podcastId });
+  assert.equal(read.status, 'succeeded', read.error);
+  assert.equal(read.result.podcastState, 'completed');
+});
 
 test('looks at a running result are close together at first and never exceed the limit', () => {
   const after = (seconds, limit = 20_000) => Math.round(nextLook(Date.now() - seconds * 1000, limit) / 1000);

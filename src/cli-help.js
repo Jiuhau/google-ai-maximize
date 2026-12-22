@@ -162,7 +162,7 @@ const guides = {
     },
   },
   'gemini.podcast': {
-    time: '要等几十分钟，Google 端成功率低；本机正式服务目前关闭了它。',
+    time: '最多等 15 分钟，超过通常已经失败；Google 端成功率低，本机正式服务目前关闭了它。',
     ids: 'generate 的 researchId 取做完的调研结果；get 的 podcastId 取结果或 progress 里的 podcastId。',
     examples: {
       generate: { requestId: 'podcast-001', researchId: '<调研的 result.researchId>' },
