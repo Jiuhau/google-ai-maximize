@@ -216,6 +216,21 @@ test('after the window the outcome stays unknown and the task says where to look
   assert.equal(f.rows('pending').length, 1);
 });
 
+test('failing to read at all does not give up as fast as reading and finding nothing', async t => {
+  const f = fixture(t, { lostWindowMs: 60_000 });
+  const lost = await f.run('gemini.canvas', canvas);
+  const db = new DatabaseSync(join(f.home, 'gemini.sqlite'));
+  db.prepare('UPDATE awaited SET openedAt = openedAt - 120000').run();
+  db.close();
+  f.finds({ outcome: 'broken' });
+  for (let i = 0; i < 4; i++) assert.equal((await f.tasks.checkPending(lost.id)).outcome, 'pending');
+  const { recovery } = f.tasks.getTask(lost.id);
+  assert.equal(recovery.state, 'stalled');
+  assert.match(recovery.message, /一直读不到/);
+  f.finds({ outcome: 'absent', complete: true });
+  assert.equal((await f.tasks.checkPending(lost.id)).outcome, 'abandoned');
+});
+
 test('research still running when its lost reply is recovered is read on until it is done', async t => {
   const f = fixture(t);
   const lost = await f.run('gemini.research', { operation: 'run', topic: 'LOST', requestId: 'r' });

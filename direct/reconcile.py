@@ -269,7 +269,8 @@ async def run(ctx, data, now):
             else:
                 reply = await media.deliver(feature, ctx, native, dict(meta=feature.meta(request)))
     except (Exception, asyncio.CancelledError):
-        if not over:
+        # A request that already gave the account back blocks nothing: the next look tries again.
+        if not over or state.get("opened", {}).get(cid) == key:
             raise
         reply = None  # it exists but cannot be fetched; that must not block the account for good
     if action == "podcast":

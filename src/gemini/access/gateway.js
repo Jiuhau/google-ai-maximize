@@ -873,7 +873,8 @@ export function createAccess(home, provider, definitions, {
 
   // Replies lost in a conversation Google had already named. Their accounts are not blocked.
   function lostReplies() {
-    return history.awaitedRows().filter(row => !live.has(row.taskId)).map(row => ({
+    const unresolved = new Set(history.pendingRows().map(row => row.taskId));
+    return history.awaitedRows().filter(row => !live.has(row.taskId) && !unresolved.has(row.taskId)).map(row => ({
       accountId: row.accountId, taskId: row.taskId, checks: row.checks ?? 0,
       openedAt: new Date(row.openedAt).toISOString(),
       ...(row.checkedAt && { checkedAt: new Date(row.checkedAt).toISOString() }), ...(row.finding && { finding: row.finding }),
@@ -885,16 +886,20 @@ export function createAccess(home, provider, definitions, {
   function recovery(task) {
     if (shutdown.signal.aborted) return;
     const { id: taskId, accountId } = task;
-    const lost = history.awaited(taskId);
-    const row = lost ?? history.pending(accountId);
+    const held = history.pending(accountId);
+    const lost = held?.taskId === taskId ? undefined : history.awaited(taskId);
+    const row = lost ?? held;
     if (row?.taskId !== taskId || !fetchable(accountId)) return;
-    // A lost reply is dropped once its time is up. An unresolved submission keeps being checked
-    // because it holds its account, but nobody should go on waiting for it.
-    const stalled = !lost && (row.checks ?? 0) >= lostChecks && Date.now() - Date.parse(task.createdAt) >= lostWindowMs;
+    // Past the window the service goes on only for what it could not read yet, or because an
+    // unresolved submission holds its account. Nobody should go on waiting for either.
+    const stalled = (row.checks ?? 0) >= lostChecks
+      && Date.now() - (lost ? lost.openedAt : Date.parse(task.createdAt)) >= lostWindowMs;
     return {
       state: stalled ? 'stalled' : 'fetching', checks: row.checks ?? 0,
       ...(row.checkedAt && { checkedAt: new Date(row.checkedAt).toISOString() }), ...(row.finding && { finding: row.finding }),
-      message: stalled
+      message: stalled && lost
+        ? '结果未知：一直读不到这次的对话。请到 Gemini 网页查看；服务仍会低频尝试一段时间。不要重发。'
+        : stalled
         ? '结果未知：很久没能核对出来。请到 Gemini 网页查看这次提交；服务仍会低频核对，核对过网页后可运行 node src/main.js pending release '
           + taskId + ' --confirm 放开账号。不要重发。'
         : '结果未知：服务正在后台只读取回，取到后这个任务自动更新（node src/main.js get ' + taskId + ' --wait 可以等）。不要重发。',
@@ -922,10 +927,12 @@ export function createAccess(home, provider, definitions, {
   }
 
   // One more look found nothing final. An unresolved submission simply waits for the next one.
-  function stillOpen(account, task, lost, finding, absentAt) {
+  function stillOpen(account, task, lost, finding, absentAt, unread = false) {
     history.noteCheck(task.id, finding, absentAt);
     const row = lost && history.awaited(task.id);
-    if (row && row.checks >= lostChecks && Date.now() - row.openedAt >= lostWindowMs) return abandon(account, task, row, finding);
+    // Login, network or a busy account can keep every look from reading: that gets much longer.
+    const window = unread ? 12 * lostWindowMs : lostWindowMs;
+    if (row && row.checks >= lostChecks && Date.now() - row.openedAt >= window) return abandon(account, task, row, finding);
     return { outcome: 'pending', finding };
   }
 
@@ -941,14 +948,16 @@ export function createAccess(home, provider, definitions, {
         throw failure(503, '只生成了调研计划，调研没有开始，服务也不会替你继续。可以到 Gemini 网页的这个对话里点开始，或用新的 requestId 重新发起。', 'completed');
       }
       let open = unfinished.find(([field, value]) => result[field] === value);
-      if (lost && !open && Object.hasOwn(renderKeys, name) && ['generating', 'unknown', 'downloadFailed'].includes(result.mediaState)) {
+      // A reply can be over moments before its file is attached, so a media failure needs a second look.
+      if (lost && !open && Object.hasOwn(renderKeys, name) && (['generating', 'unknown', 'downloadFailed'].includes(result.mediaState)
+          || (result.mediaState === 'failed' && !history.awaited(taskId)?.ref?.gone))) {
         open = ['mediaState', result.mediaState, renderKeys[name]];
       }
       if (open) {
         const [field, value, key] = open;
         // Nobody else waits for this one: go on reading it by its own ID.
         if (lost) {
-          history.follow(taskId, { key, id: result[key] });
+          history.follow(taskId, { key, id: result[key], ...(value === 'failed' && { gone: true }) });
           return stillOpen(account, task, true, 'Google 已收到，还没做完。');
         }
         onProgress?.({ [key]: result[key], externalConversationId: result.externalConversationId, [field]: value, checkedAt: new Date().toISOString() });
@@ -970,7 +979,7 @@ export function createAccess(home, provider, definitions, {
       result = await readBack(account, task.tool, ref.key, ref.id, { signal: shutdown.signal, writeArtifact });
     } catch (error) {
       checkOpen();
-      return stillOpen(account, task, true, '这次没读到：' + directProbeReason(error));
+      return stillOpen(account, task, true, '这次没读到：' + directProbeReason(error), undefined, true);
     }
     return history.awaited(task.id) ? judge(account, task, result, true, onProgress) : { outcome: 'gone' };
   }
@@ -1019,7 +1028,9 @@ export function createAccess(home, provider, definitions, {
         });
       } catch (error) {
         checkOpen();
-        if (error?.remoteState !== 'completed') return waiting('这次没核对成：' + directProbeReason(error));
+        if (error?.remoteState !== 'completed') {
+          return stillOpen(account, task, lost, '这次没核对成：' + directProbeReason(error), undefined, true);
+        }
         unblock(account, taskId);
         return { outcome: 'failed', error: emptyHanded(account, name, input, error, directProbeReason(error),
           { refs: [...new Set([...previous?.refs ?? [], ...references(input)])], taskId, onProgress }) };
