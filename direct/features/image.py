@@ -4,7 +4,7 @@ import media
 
 NAME = "gemini.image"
 OPERATIONS = ("generate", "edit", "blend")
-READS = ()
+READS = ("get",)
 TIMEOUT = 240
 
 PROMPTS = {

@@ -1,12 +1,8 @@
-import os from 'node:os';
-import path from 'node:path';
 import { importAsset, importTaskAsset } from './gemini/assets.js';
+import { dataHome } from './data-home.js';
 
 try {
-  const home = path.resolve(process.env.GAM_HOME || path.join(
-    process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
-    'Google AI Maximize',
-  ));
+  const home = dataHome();
   const [action, accountId, fileOrTask, filename] = process.argv.slice(2);
   let result;
   if (action === 'import' && process.argv.length === 5) {

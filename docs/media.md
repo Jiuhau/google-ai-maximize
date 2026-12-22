@@ -1,5 +1,7 @@
 # Gemini 原生媒体
 
+本页是网页账号（BrowserSkill）的实现。订阅直连账号的行为不同，例如音乐交付 MP3，见[直连音乐与视频](direct-av.md)和[直连媒体层](direct-media.md)。
+
 四个适配模块使用统一的隔离会话、原生工具标签选择、素材检查、发送前授权和回执、关联新对话与原生下载流程。依赖主集成提供的 page.upload(selector, assets, signal) 和 page.download(selector, signal)。只传入已登记素材及明确且唯一的下载按钮选择器，浏览器权限拒绝直接终止。没有媒体地址请求或凭据处理。
 
 ## 离线实现范围

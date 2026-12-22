@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
@@ -9,6 +8,7 @@ import { outputs } from './gemini/access/materials.js';
 import { chatId, openSession, route } from './gemini/browser/session.js';
 import { definitions } from './gemini/contracts.js';
 import { inspectTaskBinding } from './gemini/features/agent.js';
+import { dataHome } from './data-home.js';
 
 const name = 'gemini.agent';
 
@@ -84,8 +84,7 @@ async function bind(home, accountId, nativeThreadId, open) {
 }
 
 export async function runAgentBindCli(args, {
-  home = path.resolve(process.env.GAM_HOME || path.join(
-    process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Google AI Maximize')),
+  home = dataHome(),
   stdin = process.stdin, stdout = console.log, stderr = console.error, open = openSession,
 } = {}) {
   if (args.length !== 1 || !args[0]?.trim() || args[0].startsWith('-')) {

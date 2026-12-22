@@ -36,7 +36,8 @@ foreach ($process in $ours) {
 & (Join-Path $PSScriptRoot 'switch-bridge.ps1') -Mode off -Bridge $Bridge
 
 if ($StartOldService -and $PSCmdlet.ShouldProcess($main, '启动旧服务')) {
-    Remove-Item Env:GAM_HOME -ErrorAction SilentlyContinue
+    # 旧服务固定用开通前的旧默认目录，不能按新规则落到正式数据目录上。
+    $env:GAM_HOME = Join-Path $env:LOCALAPPDATA 'Google AI Maximize'
     $node = (Get-Command node.exe).Source
     Start-Process (Join-Path $env:SystemRoot 'System32\conhost.exe') -WorkingDirectory $root `
         -ArgumentList "--headless `"$node`" `"$main`" serve"

@@ -1,3 +1,4 @@
+import { planCleanup } from '../src/gemini/cleanup.js';
 import { describe, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { z } from 'zod';
@@ -37,7 +38,7 @@ const script = `
     if (request.action === 'probe') {
       const now = remote.now;
       return emit({ identity: '${identity}', authenticated: true, model: 'Auto',
-        capabilities: { 'gemini.chat': ['new', 'continue'], 'gemini.image': ['generate', 'edit', 'blend'],
+        capabilities: { 'gemini.chat': ['new', 'continue'], 'gemini.image': ['generate', 'edit', 'blend', 'get'],
           'gemini.canvas': ['create', 'get'], 'gemini.slides': ['create', 'get'] },
         windows: [{ kind: '5h', remainingPercent: remote.quota }, { kind: 'week', remainingPercent: 80 }],
         paidFallbackDisabled: true, checkedAt: now, expiresAt: now + 10000 });
@@ -50,7 +51,10 @@ const script = `
     const base = { externalConversationId: cid };
     if (op !== 'read' && remote.mode === 'pending') return emit({ ...base, state: 'pending' });
     if (op === 'read' && remote.mode === 'pending' && reads < remote.after) return emit({ ...base, state: 'pending' });
-    if (remote.mode === 'refuse') return emit({ ...base, state: 'failed', notice: '无法生成' });
+    if (remote.mode === 'undownloadable') return emit({ ...base, state: 'downloadFailed', turnId: 'rc_1', notice: '成品已生成，下载连接失败' });
+    if (remote.mode === 'refuse') return emit({ ...base, state: 'failed', notice: remote.notice ?? '无法生成' });
+    // The stored conversation no longer carries what the stream said.
+    if (remote.mode === 'forgetful') return emit({ ...base, state: 'failed', ...(op !== 'read' && { notice: remote.notice }) });
     if (remote.mode === 'limit') return emit({ ...base, state: 'failed', notice: '已达到工具调用次数上限。' });
     if (remote.mode === 'incomplete' && !(op === 'read' && reads >= remote.after)) return emit({ ...base, state: 'incomplete', turnId: 'rc_1' });
     const save = (name, bytes) => {
@@ -121,6 +125,47 @@ test('image generation delivers a measured file and cleans the staging directory
   assert.deepEqual(f.staged(), []);
   assert.equal(f.sends().length, 1);
 });
+
+for (const [name, input, key] of [
+  ['gemini.image', { operation: 'generate', prompt: '橘猫' }, 'imageId'],
+  ['gemini.canvas', { operation: 'create', kind: 'app', prompt: '计数器' }, 'canvasId'],
+  ['gemini.slides', { operation: 'create', prompt: '咖啡' }, 'presentationId'],
+]) {
+  test(`${name}: generated but not downloaded is completed, and get fetches it without resending`, async t => {
+    // An account accepted before image reads existed: nothing is accepted beyond creating.
+    const f = fixture(t, { mode: 'undownloadable' });
+    if (name === 'gemini.image') {
+      const file = join(f.home, 'accounts.json');
+      const config = JSON.parse(readFileSync(file, 'utf8'));
+      delete config.accounts[0].acceptance[name + '.get'];
+      config.accounts[0].verified[name] = config.accounts[0].verified[name].filter(op => op !== 'get');
+      writeFileSync(file, JSON.stringify(config));
+    }
+    const task = await f.run(name, { ...input, requestId: 'one' });
+    assert.equal(task.status, 'failed');
+    assert.equal(task.remoteState, 'completed');
+    assert.match(task.error, /额度已用掉.*不要重发/);
+    assert.doesNotMatch(task.error, /did not start/);
+    const id = task.progress[key];
+    assert.ok(id && task.error.includes(key + '=' + id));
+    assert.equal(f.sends().length, 1);
+    assert.equal(f.log().length, 3); // one send, two free looks
+
+    const still = await f.run(name, { operation: 'get', [key]: id });
+    assert.equal(still.status, 'failed');
+    assert.match(still.error, /DOWNLOAD_FAILED/);
+    const kept = planCleanup(f.home).conversations.find(item => item.id === task.progress.externalConversationId);
+    assert.equal(kept.status, 'skipped');
+
+    f.update({ mode: 'done' });
+    const got = await f.run(name, { operation: 'get', [key]: id });
+    assert.equal(got.status, 'succeeded', got.error);
+    assert.equal(got.result[key], id);
+    assert.ok(readFileSync(got.result.artifacts[0].path).length);
+    assert.equal(f.sends().length, 1);
+    assert.equal(planCleanup(f.home).conversations.find(item => item.id === task.progress.externalConversationId).status, 'deletable');
+  });
+}
 
 test('edit stages the imported asset for upload', async t => {
   const f = fixture(t);
@@ -226,6 +271,47 @@ test('a reply without a file fails that task without blocking the next one', asy
   assert.equal(next.status, 'succeeded', next.error);
 });
 
+// Gemini's words as seen on 2026-12-22, except the capacity sentence, which came from video.
+for (const [code, notice, blocks] of [
+  ['NO_DELIVERABLE', '通常我可以提供这类帮助，但我似乎无权访问该内容。您可以重试或提出其他需求。', false],
+  ['REFUSED', '我只是一个语言模型，无法提供这方面的帮助。', false],
+  ['TOOL_LIMIT', '抱歉，当前对话已达到工具调用上限，暂时无法直接调用图片生成功能。', true],
+  ['CAPACITY_BUSY', '抱歉，当前视频生成需求激增，系统已达到容量上限，请稍后再试。', false],
+]) {
+  test(`a reply without a file is reported as ${code}, with Gemini's words and a next step`, async t => {
+    const f = fixture(t, { mode: 'refuse', notice });
+    const image = requestId => f.run('gemini.image', { operation: 'generate', prompt: '红色方块', requestId });
+    const task = await image('one');
+    assert.deepEqual([task.status, task.remoteState], ['failed', 'completed']);
+    assert.ok(task.error.startsWith(code + ': '), task.error);
+    assert.ok(task.error.includes('（Gemini 回复：' + notice + '）'), task.error);
+    assert.match(task.error, code === 'TOOL_LIMIT' ? /改用其他账号/ : /下一步/);
+    f.update({ mode: 'ok' });
+    // Only a daily limit keeps the account off this tool.
+    if (blocks) await assert.rejects(image('two'), /TOOL_LIMIT/);
+    else assert.equal((await image('two')).status, 'succeeded');
+  });
+}
+
+test('a second look without words keeps what the reply said', async t => {
+  const f = fixture(t, { mode: 'forgetful', notice: '我只是一个文本 AI，在这方面没法帮到你。' });
+  const task = await f.run('gemini.slides', { operation: 'create', prompt: '绿萝', requestId: 'one' });
+  assert.match(task.error, /^REFUSED: .*（Gemini 回复：我只是一个文本 AI，在这方面没法帮到你。）/);
+  assert.equal(f.log().length, 2);
+});
+
+test('reading a conversation that delivered nothing says why and records no limit', async t => {
+  const f = fixture(t);
+  const create = requestId => f.run('gemini.canvas', { operation: 'create', kind: 'app', prompt: '计数器', requestId });
+  const made = await create('one');
+  f.update({ mode: 'refuse', notice: '已达到工具调用次数上限。详见 https://example.com/limits?u=fake' });
+  const read = await f.run('gemini.canvas', { operation: 'get', canvasId: made.result.canvasId });
+  assert.equal(read.status, 'failed');
+  assert.match(read.error, /^TOOL_LIMIT: .*（Gemini 回复：已达到工具调用次数上限。详见 \[链接\]）/);
+  f.update({ mode: 'ok' });
+  assert.equal((await create('two')).status, 'succeeded');
+});
+
 test('an incomplete canvas fails with its own code after one free second look', async t => {
   const f = fixture(t, { mode: 'incomplete' });
   const create = requestId => f.run('gemini.canvas', { operation: 'create', kind: 'app', prompt: '番茄钟', requestId });
@@ -263,8 +349,8 @@ test('exhausted quota hides creation but keeps reading', () => {
   const status = assess(account, { identity, authenticated: true, model: 'Auto', paidFallbackDisabled: true,
     capabilities: account.verified, checkedAt: now, expiresAt: now + 10000,
     windows: [{ kind: '5h', remainingPercent: 0 }, { kind: 'week', remainingPercent: 5 }] });
-  assert.deepEqual(status.supportedOperations, { 'gemini.canvas': ['get'], 'gemini.slides': ['get'],
-    'gemini.music': ['get'], 'gemini.video': ['get'] });
+  assert.deepEqual(status.supportedOperations, { 'gemini.image': ['get'], 'gemini.canvas': ['get'],
+    'gemini.slides': ['get'], 'gemini.music': ['get'], 'gemini.video': ['get'], 'gemini.learning': ['get'] });
 });
 
 test('image dimensions come from the bytes', () => {

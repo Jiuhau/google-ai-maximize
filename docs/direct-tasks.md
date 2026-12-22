@@ -12,6 +12,8 @@
 
 没注册：`agent.confirmAction`、`agent.provideInput`、`agent.cancel`（确认和补充输入的请求格式没抓到）；计划任务的周期模式、`kind=tasks`、运行历史、`sourceRefs`、`allowedDomains`、`constraints`。
 
+字段和命令示例见字段表：[播客](cli-tools.md#geminipodcast)、[计划任务](cli-tools.md#geminischedule)、[Agent](cli-tools.md#geminiagent)。
+
 账号要逐个 `accept` 操作才开放。`schedule` 的写操作和 `agent.start` 要本地授权（见[授权](consent.md)）。
 
 计划任务要求账号的 Gemini 已连接 Google Tasks。没连接时 Gemini 只回「首先，您需要连接至 Google Tasks」，任务不会建出来，调用报 `TASKS_NOT_CONNECTED`（2026-12-22 在一个 Ultra 账号上实测；连接要用户本人在网页里做）。处理和清除方法见[首次使用前的准备](accounts.md#首次使用前的准备)。
@@ -23,7 +25,6 @@
 **暂时关闭（2026-12-22）。** Google 端持续失败，当天 7 次都在约 30 分钟时失败，本机正式服务已关掉 `gemini.podcast`。开关存在数据目录里，重启服务后仍然关闭。关闭期间它不在 MCP 工具清单和 `tools --available` 里，`tools` 显示 `Tool disabled`。要重新打开，在仓库根目录执行，不用重启服务：
 
 ```powershell
-$env:GAM_HOME = Join-Path $env:LOCALAPPDATA 'Google AI Maximize Direct'
 node src\main.js tool gemini.podcast on
 ```
 

@@ -30,6 +30,9 @@ export function conversations(home) {
     CREATE TABLE IF NOT EXISTS pending (
       accountId TEXT PRIMARY KEY REFERENCES owners(accountId), taskId TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS pendingChecks (
+      taskId TEXT PRIMARY KEY, checks INTEGER NOT NULL, checkedAt INTEGER NOT NULL, finding TEXT, absentAt INTEGER
+    );
     CREATE TABLE IF NOT EXISTS analyses (
       id TEXT PRIMARY KEY REFERENCES conversations(id), refs TEXT NOT NULL
     );
@@ -59,9 +62,23 @@ export function conversations(home) {
     if (owner && (owner.accountId !== account.id || owner.fingerprint !== fingerprint(account))) {
       return 'Account binding changed';
     }
-    if (db.prepare('SELECT 1 FROM pending WHERE accountId = ?').get(account.id)) {
-      return 'Previous submission needs reconciliation';
-    }
+  }
+
+  // Submissions whose outcome is unknown, with what the background checks found so far.
+  // Kept apart from `pending`, whose two columns an older version still writes.
+  function pendingRows() {
+    return db.prepare(`SELECT pending.accountId, pending.taskId, checks, checkedAt, finding, absentAt
+      FROM pending LEFT JOIN pendingChecks USING(taskId) ORDER BY accountId`).all();
+  }
+
+  function pending(accountId) {
+    return pendingRows().find(row => row.accountId === accountId);
+  }
+
+  function noteCheck(taskId, finding, absentAt = null) {
+    db.prepare(`INSERT INTO pendingChecks VALUES (?,1,?,?,?) ON CONFLICT(taskId) DO UPDATE SET
+      checks=checks+1, checkedAt=excluded.checkedAt, finding=excluded.finding, absentAt=excluded.absentAt`)
+      .run(taskId, Date.now(), finding, absentAt);
   }
 
   function lookup(name, input, accountId = input.accountId) {
@@ -96,8 +113,12 @@ export function conversations(home) {
     db.prepare('INSERT INTO pending VALUES (?, ?)').run(account.id, taskId);
   }
 
-  function clear(account) {
-    db.prepare('DELETE FROM pending WHERE accountId = ?').run(account.id);
+  // With a task ID, only that task's row: another submission may hold the account by now.
+  function clear(account, taskId) {
+    const mine = 'accountId = ? AND taskId = coalesce(?, taskId)';
+    const values = [account.id, taskId ?? null];
+    db.prepare(`DELETE FROM pendingChecks WHERE taskId IN (SELECT taskId FROM pending WHERE ${mine})`).run(...values);
+    db.prepare(`DELETE FROM pending WHERE ${mine}`).run(...values);
   }
 
   function saveConversation({ account, previous, expectedModel, result, name, input, refs }) {
@@ -128,13 +149,13 @@ export function conversations(home) {
   }
 
   function finish(context) {
-    const { name, account, input, expectedModel, result, readOnly, keepPending } = context;
+    const { name, account, input, expectedModel, result, readOnly, keepPending, taskId } = context;
     validateEnvelope(account, input, expectedModel, result);
     db.exec('BEGIN IMMEDIATE');
     try {
       const output = ['gemini.chat', 'gemini.analyze'].includes(name)
         ? saveConversation(context) : business.finish(context);
-      if (!readOnly && !keepPending) clear(account);
+      if (!readOnly && !keepPending) clear(account, taskId);
       db.exec('COMMIT');
       return output;
     } catch (error) {
@@ -163,5 +184,5 @@ export function conversations(home) {
     return row && business.submitted(account.id, name, row.taskId);
   }
 
-  return { blocked, unresolved, lookup, bind, begin, clear, finish, limit, limitedUntil, unlimit, source: business.source, close: () => db.close() };
+  return { blocked, pending, pendingRows, noteCheck, unresolved, lookup, bind, begin, clear, finish, limit, limitedUntil, unlimit, source: business.source, reserve: business.reserve, close: () => db.close() };
 }

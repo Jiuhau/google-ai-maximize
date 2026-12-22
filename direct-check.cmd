@@ -1,7 +1,6 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-if not defined GAM_HOME set "GAM_HOME=%LOCALAPPDATA%\Google AI Maximize Direct"
 if not defined GAM_PROXY set "GAM_PROXY=http://127.0.0.1:7897"
 if /i "%~1"=="--check" goto check
 if /i "%~1"=="--configure-existing" goto login

@@ -1,11 +1,11 @@
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runCli } from './cli.js';
 import { listenLoopback } from './listen.js';
+import { dataHome, ignoredHome } from './data-home.js';
 
 async function writeConnection(home, connection) {
   const file = path.join(home, 'connection.json');
@@ -47,10 +47,7 @@ async function serve() {
     import('./gemini/index.js'),
     import('./gemini/provider.js'),
   ]);
-  const home = path.resolve(process.env.GAM_HOME || path.join(
-    process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
-    'Google AI Maximize',
-  ));
+  const home = dataHome();
   mkdirSync(home, { recursive: true });
 
   const lock = new DatabaseSync(path.join(home, 'instance-lock.sqlite'));
@@ -72,6 +69,7 @@ async function serve() {
     store = createStore(path.join(home, 'tasks.sqlite'), [echoTool, ...gemini.tools]);
     store.interrupt();
     tasks = createTasks(store, home, gemini);
+    tasks.watchPending();
     const mcp = createMcpHandler({
       listTools: tasks.listTools,
       submit: tasks.submit,
@@ -85,6 +83,8 @@ async function serve() {
     console.error('Google AI Maximize 已就绪。');
     console.error(`MCP 地址 ${url}/mcp`);
     console.error(`连接文件 ${path.join(home, 'connection.json')}`);
+    const ignored = ignoredHome();
+    if (ignored) console.error(`旧数据目录 ${ignored} 里也有账号，本次没有读取；要用它请把 GAM_HOME 设成这个路径。`);
     console.error('保持此终端运行。在另一个终端执行 node src/main.js status 查看连接信息，按 Ctrl+C 停止服务。');
 
     let stop;

@@ -61,12 +61,24 @@ function checkRetry(previous, name, input) {
   return previous;
 }
 
+// How long after the last look an unresolved submission is checked again: soon at first, then
+// every minute, every five, and once an hour after a day.
+function checkDelay(checks, ageMs) {
+  return ageMs > 24 * 60 * 60_000 ? 60 * 60_000 : checks < 1 ? 20_000 : checks < 10 ? 60_000 : 5 * 60_000;
+}
+
 export function createTasks(store, home, gemini) {
   const artifactHome = path.resolve(home);
   const active = new Map();
   const pending = new Map();
   const accountQueues = new Map();
+  // The entry each account is working for right now, so a queued task can name it.
+  const holders = new Map();
+  // Accepted and unfinished work per account, from the moment the account is chosen.
+  const loads = new Map();
   let closed = false;
+  let watch;
+  const checking = new Map();
 
   function setEnabled(kind, id, enabled) {
     store.setEnabled(kind, id, enabled);
@@ -146,7 +158,10 @@ export function createTasks(store, home, gemini) {
         onProgress(progress) {
           if (!closed && active.get(id) === entry) entry.task = transition(entry.task, 'running', { progress });
         },
-        releaseAccount: () => entry.released.resolve(),
+        releaseAccount() {
+          if (entry.place) entry.place.waiting = false;
+          entry.released.resolve();
+        },
         writeArtifact(name, data) {
           entry.controller.signal.throwIfAborted();
           if (closed || active.get(id) !== entry) throw new Error('Task is no longer active');
@@ -176,10 +191,35 @@ export function createTasks(store, home, gemini) {
     const { accountId } = entry.task;
     if (!accountId) return run(entry);
     const tail = accountQueues.get(accountId) ?? Promise.resolve();
-    const next = tail.then(() => Promise.race([run(entry), entry.released.promise])).finally(() => {
+    const next = tail.then(() => {
+      holders.set(accountId, entry);
+      const work = run(entry).finally(() => leave(accountId, entry.place));
+      return Promise.race([work, entry.released.promise]);
+    }).finally(() => {
+      if (holders.get(accountId) === entry) holders.delete(accountId);
       if (accountQueues.get(accountId) === next) accountQueues.delete(accountId);
     });
     accountQueues.set(accountId, next);
+  }
+
+  // Take a place on an account. `waiting` turns false once the task no longer keeps others waiting.
+  function join(accountId) {
+    const place = { waiting: true };
+    if (!loads.has(accountId)) loads.set(accountId, new Set());
+    loads.get(accountId).add(place);
+    return place;
+  }
+
+  function leave(accountId, place) {
+    const places = loads.get(accountId);
+    places?.delete(place);
+    if (places && !places.size) loads.delete(accountId);
+  }
+
+  function load(accountId) {
+    const places = [...loads.get(accountId) ?? []];
+    const waiting = places.filter(place => place.waiting).length;
+    return { waiting, background: places.length - waiting };
   }
 
   function checkEnabled(tool) {
@@ -190,6 +230,16 @@ export function createTasks(store, home, gemini) {
   }
 
   async function admit(tool, input) {
+    const claimed = {};
+    try {
+      return await enter(tool, input, claimed);
+    } catch (error) {
+      if (claimed.place) leave(claimed.accountId, claimed.place);
+      throw error;
+    }
+  }
+
+  async function enter(tool, input, claimed) {
     checkEnabled(tool);
     const { name } = tool;
     const { requestId } = input;
@@ -198,6 +248,8 @@ export function createTasks(store, home, gemini) {
       const listed = await listTools();
       const live = listed.find(candidate => candidate.name === name);
       // A partial discovery result cannot decide admission. prepare awaits fresh evidence.
+      const held = live?.inputSchema.safeParse(input).success ? undefined : gemini.pendingDiagnostic?.(name, input);
+      if (held) throw refusal(503, held);
       const checked = listed.probePending ? undefined : live?.inputSchema.safeParse(input);
       if (!listed.probePending && !checked?.success) {
         const reason = gemini.admissionDiagnostic?.(name, input);
@@ -213,7 +265,9 @@ export function createTasks(store, home, gemini) {
       checkEnabled(tool);
       let binding;
       try {
-        binding = await gemini.prepare(name, structuredClone(input));
+        binding = await gemini.prepare(name, structuredClone(input), { load, claim(id) {
+          Object.assign(claimed, { accountId: id, place: join(id) });
+        } });
       } catch (error) {
         throw error?.statusCode === 404 ? missingTarget(name, input) : error;
       }
@@ -225,6 +279,8 @@ export function createTasks(store, home, gemini) {
       checkEnabled(tool);
     }
 
+    // An account chosen without claim() still counts as occupied from here on.
+    if (accountId !== undefined && !claimed.place) Object.assign(claimed, { accountId, place: join(accountId) });
     const now = new Date().toISOString();
     const task = {
       id: randomUUID(),
@@ -237,7 +293,8 @@ export function createTasks(store, home, gemini) {
       updatedAt: now,
     };
     store.save(task);
-    const entry = { task, tool, controller: new AbortController(), released: Promise.withResolvers() };
+    const entry = { task, tool, controller: new AbortController(), released: Promise.withResolvers(),
+      place: claimed.place };
     active.set(task.id, entry);
     entry.immediate = setImmediate(() => schedule(entry));
     return structuredClone(task);
@@ -259,7 +316,11 @@ export function createTasks(store, home, gemini) {
     return refusal(400, message);
   }
 
-  async function submit(name, input, { replayOnly = false } = {}) {
+  async function submit(name, input, options) {
+    return annotate(await accept(name, input, options));
+  }
+
+  async function accept(name, input, { replayOnly = false } = {}) {
     if (closed) throw requestError('Task scheduler is closed', 503);
     const tool = store.getTool(name);
     if (!tool) throw requestError('Tool unavailable', 404);
@@ -295,12 +356,38 @@ export function createTasks(store, home, gemini) {
     }
   }
 
+  // What a queued task is waiting for. Derived when read, never stored.
+  function annotate(task) {
+    // Only account work ever waits for another task; local tools start at once.
+    if (task?.status !== 'queued' || !task.accountId) return task;
+    const { accountId } = task;
+    const holder = holders.get(accountId);
+    let ahead = 0;
+    for (const entry of active.values()) {
+      if (entry.task.id === task.id) break;
+      if (entry !== holder && entry.place?.waiting && entry.task.accountId === accountId) ahead++;
+    }
+    let reason;
+    if (holder && holder.task.id !== task.id) {
+      const doing = active.get(holder.task.id) === holder ? '正在执行任务' : '正在结束已取消的任务';
+      reason = `账号 ${accountId} ${doing} ${holder.task.id}（${holder.task.tool}）`
+        + (ahead ? `，它后面还有 ${ahead} 个任务排在本任务前面` : '') + '。';
+    } else if (ahead) {
+      reason = `账号 ${accountId} 前面还有 ${ahead} 个任务在排队。`;
+    } else return task;
+    return { ...task, queueReason: reason };
+  }
+
   function getTask(id) {
-    return store.get(id);
+    return annotate(store.get(id));
+  }
+
+  function listTasks() {
+    return store.list().map(annotate);
   }
 
   function cancel(id) {
-    const task = getTask(id);
+    const task = store.get(id);
     if (!task || !['queued', 'running'].includes(task.status) || closed) return task;
     const stopped = task.accountId && task.status === 'running'
       ? transition(task, 'interrupted', { remoteState: 'unknown', retryable: false })
@@ -309,9 +396,84 @@ export function createTasks(store, home, gemini) {
     if (entry) {
       active.delete(id);
       clearImmediate(entry.immediate);
+      // Never started: nothing else would give its place back.
+      if (task.status === 'queued') leave(task.accountId, entry.place);
       entry.controller.abort();
     }
     return stopped;
+  }
+
+  // Unresolved submissions, with the task behind each and what to do about it.
+  function pendingSubmissions() {
+    return (gemini?.pendingSubmissions?.() ?? []).map(row => {
+      const task = store.get(row.taskId);
+      return { ...row, ...(task && { tool: task.tool, operation: task.input.operation, submittedAt: task.createdAt }),
+        next: row.automatic && task
+          ? '服务在后台只读核对，确认后自动收尾。急用可以运行 node src/main.js pending check ' + row.taskId
+            + '；一直核对不出来，就到 Gemini 网页看这次提交有没有结果，再运行 node src/main.js pending release ' + row.taskId + ' --confirm'
+          : '请到 Gemini 网页看这次提交有没有结果，再运行 node src/main.js pending release ' + row.taskId + ' --confirm' };
+    });
+  }
+
+  // Looks once at what became of an unresolved submission and closes its task when that is known.
+  // Reads only: the request is never sent again.
+  function checkPending(id) {
+    const current = checking.get(id);
+    if (current) return current;
+    const work = settle(id).finally(() => checking.delete(id));
+    checking.set(id, work);
+    return work;
+  }
+
+  async function settle(id) {
+    if (closed) throw requestError('Task scheduler is closed', 503);
+    const task = store.get(id);
+    if (!task || active.has(id)) return { taskId: id, outcome: 'gone' };
+    let progress;
+    // Its own folder: an earlier attempt may have left a file of the same name.
+    const folder = path.join(id, 'reconciled-' + Date.now());
+    const { outcome, finding, result, error } = await gemini.settlePending(task, {
+      onProgress(value) { progress = value; },
+      writeArtifact: (name, data) => saveArtifact(artifactHome, folder, name, data),
+    });
+    const close = (status, fields) => transition(store.get(id), status,
+      { error: undefined, remoteState: undefined, retryable: undefined, progress, ...fields, reconciledAt: new Date().toISOString() });
+    if (outcome === 'done') close('succeeded', { result });
+    if (outcome === 'failed') {
+      close(error?.unsettled ? 'interrupted' : 'failed', { error: error.message, remoteState: error.remoteState ?? 'completed', retryable: false });
+    }
+    if (outcome === 'notSubmitted') {
+      close('failed', { error: '自动核对过了：Google 那边没有这次提交，没有产生结果，账号已放开。需要的话用新的 requestId 再提交一次。',
+        remoteState: 'notStarted', retryable: false });
+    }
+    return { taskId: id, accountId: task.accountId, outcome, ...(finding && { finding }) };
+  }
+
+  // Runs for as long as the service does. Each round only looks at what is due.
+  function watchPending({ everyMs = 10_000, delayFor = checkDelay } = {}) {
+    if (watch || closed) return;
+    watch = setInterval(() => {
+      let rows = [];
+      try { rows = pendingSubmissions(); } catch { /* Tried again next round. */ }
+      for (const { taskId, automatic, submittedAt, checks, checkedAt } of rows) {
+        if (!automatic || !submittedAt || checking.has(taskId) || active.has(taskId)) continue;
+        const age = Date.now() - Date.parse(submittedAt);
+        const since = Date.parse(checkedAt ?? store.get(taskId).updatedAt);
+        if (Date.now() - since >= delayFor(checks, age)) checkPending(taskId).catch(() => {});
+      }
+    }, everyMs);
+    watch.unref();
+  }
+
+  // After a person looked it up on the web. The service keeps running.
+  async function releasePending(id) {
+    if (closed) throw requestError('Task scheduler is closed', 503);
+    const row = pendingSubmissions().find(item => item.taskId === id);
+    if (!row) throw requestError('这个任务没有未决的提交。用 node src/main.js pending 查看清单。', 404);
+    await gemini.releasePending(row.accountId, id, store.get(id)?.input.requestId);
+    const task = store.get(id);
+    if (task) store.save({ ...task, manuallyReleasedAt: new Date().toISOString() });
+    return { taskId: id, accountId: row.accountId, outcome: 'released' };
   }
 
   // Deletes recorded Gemini conversations and notes it on the tasks that used them.
@@ -335,6 +497,7 @@ export function createTasks(store, home, gemini) {
   function close() {
     if (closed) return;
     closed = true;
+    clearInterval(watch);
     for (const entry of active.values()) {
       clearImmediate(entry.immediate);
       entry.controller.abort();
@@ -343,5 +506,6 @@ export function createTasks(store, home, gemini) {
     store.interrupt();
   }
 
-  return { describe, setEnabled, listTools, submit, getTask, cancel, removeConversations, close };
+  return { describe, setEnabled, listTools, submit, getTask, list: listTasks, cancel, removeConversations,
+    pendingSubmissions, checkPending, watchPending, releasePending, close };
 }

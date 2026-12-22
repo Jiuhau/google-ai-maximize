@@ -167,6 +167,16 @@ function fixture(t, world = {}) {
 const tomorrow = () => zoned(Math.floor(Date.now() / 86_400_000) * 86_400 + 90_000, 'Asia/Shanghai');
 
 describe('direct podcast, schedule and agent', { concurrency: 3 }, () => {
+test('two scheduled tasks are created one after the other', async t => {
+  const f = fixture(t);
+  const create = requestId => f.approve('gemini.schedule', { operation: 'create', accountId: 'alpha', requestId, kind: 'chat',
+    prompt: '喝水', timing: { timeZone: 'Asia/Shanghai', mode: 'once', runAt: tomorrow() } });
+  const tasks = await Promise.all([create('one'), create('two')]);
+  assert.equal(tasks[0].status, 'succeeded', tasks[0].error);
+  const order = f.log().filter(row => ['create', 'finish'].includes(row.input.operation)).map(row => row.input.requestId);
+  assert.deepEqual([order.indexOf('two') > order.lastIndexOf('one'), new Set(order).size], [true, 2]);
+});
+
 test('schedule requests keep the wall clock of an explicit zone and refuse what cannot be kept', () => {
   const create = (timing, extra = {}) => scheduleRequest({ operation: 'create', requestId: 'r', kind: 'chat', prompt: 'p', timing, ...extra });
   const made = create({ timeZone: 'Asia/Shanghai', mode: 'once', runAt: '2099-12-23T09:30:00+08:00' });
@@ -275,6 +285,13 @@ test('schedule writes need local consent, and an ignored write is not reported a
   const ignored = await f.approve('gemini.schedule', { ...input, requestId: 'e' });
   assert.equal(ignored.status, 'failed');
   assert.equal(ignored.remoteState, 'completed');
+});
+
+test('a time that has gone by can still be recognised, but not requested', () => {
+  const past = { operation: 'update', requestId: 'r', externalId: 't', expectedVersionId: 'v',
+    changes: { timing: { timeZone: 'Asia/Shanghai', mode: 'once', runAt: '2020-01-01T09:00:00+08:00' } } };
+  assert.equal(scheduleRequest(past), undefined);
+  assert.deepEqual(scheduleRequest(past, undefined, { past: true }).when.date, [2020, 1, 1]);
 });
 
 test('a creation that never shows up stays unresolved and is not resent', async t => {

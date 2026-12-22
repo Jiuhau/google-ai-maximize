@@ -142,8 +142,25 @@ export function createHandler({ store, tasks, mcp, token }) {
           }
           throw error;
         }
+      } else if (method === 'GET' && path === '/pending') {
+        result = { pending: tasks.pendingSubmissions() };
+      } else if (method === 'POST' && (path === '/pending/check' || path === '/pending/release')) {
+        // Local maintenance like cleanup: no tool or MCP call leads here.
+        const body = await readJson(req);
+        requireObject(body);
+        if (typeof body.taskId !== 'string' || !body.taskId) throw new HttpError(400, 'taskId is required');
+        const release = path.endsWith('release');
+        if (release && body.confirmed !== true) throw new HttpError(400, '放开账号前请先核对，并加 --confirm');
+        try {
+          result = release ? await tasks.releasePending(body.taskId) : await tasks.checkPending(body.taskId);
+        } catch (error) {
+          if (Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 600) {
+            throw new HttpError(error.statusCode, error.message);
+          }
+          throw error;
+        }
       } else if (method === 'GET' && path === '/tasks') {
-        result = { tasks: await store.list() };
+        result = { tasks: await tasks.list() };
       } else if (method === 'GET' && task && !task[2]) {
         result = await tasks.getTask(decodeId(task[1]));
         if (result == null) throw new HttpError(404, 'Task not found');

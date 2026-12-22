@@ -174,6 +174,19 @@ async def submit(client, vault, state, data, record, model, gate, now):
 
     check = await gate(key, mark)
     records = state.get("research", {})
+    taken = {*records, *state["chats"]} if planning else set()
+
+    def remember(cid):
+        if not planning:
+            record["stage"] = "confirmed"  # Google began to answer the confirmation
+        elif cid in taken:
+            return False
+        else:
+            state["research"] = records
+            records[cid] = dict(key=key, stage="planning", planTurn=None, model=data.get("model", "Auto"),
+                                metadata=[cid, "", "", *([None] * 6), ""])
+
+    check.record = remember
     try:
         output = await send_once(client, chat, data["prompt"] if planning else record["confirm"],
                                  check, deep_research=True)
@@ -181,7 +194,7 @@ async def submit(client, vault, state, data, record, model, gate, now):
             raise ValueError
         cid, rid, turn = chat.metadata[:3]
         if (not all(valid(v) for v in (cid, rid, turn)) or output.rcid != turn
-                or (planning and (cid in records or cid in state["chats"]))
+                or cid in taken
                 or (not planning and (cid != data["externalConversationId"] or turn == record["planTurn"]))):
             raise ValueError
     except (Exception, asyncio.CancelledError) as exc:
@@ -196,15 +209,14 @@ async def submit(client, vault, state, data, record, model, gate, now):
             vault.save(state)
             raise
         cid = client.observed_cid or chat.cid if planning else data["externalConversationId"]
-        if not valid(cid) or (planning and (cid in records or cid in state["chats"])):
+        if not valid(cid) or cid in taken:
             raise Failure("UNCERTAIN", "Research outcome unknown. Do not resend.", "unknown") from None
         # Conversation known: leave the pending marker and let `read` decide.
         if planning:
-            state["research"] = records
-            records[cid] = dict(key=key, stage="planning", planTurn=None, model=data.get("model", "Auto"),
-                                metadata=[cid, "", "", *([None] * 6), ""])
+            remember(cid)
         vault.save(state)
-        return dict(externalConversationId=cid, researchState="planning" if planning else "unknown")
+        return dict(externalConversationId=cid, researchState="planning" if planning
+                    else "researching" if check.open else "unknown")
 
     if planning:
         plan = output.deep_research_plan

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { definitions } from '../contracts.js';
-import { featureOperations, featureReads } from '../direct/registry.js';
+import { featureOperations, featureReads, impliedReads } from '../direct/registry.js';
 import { longrunOperations, longrunReads } from '../longrun/registry.js';
 
 export function routes(registry) {
@@ -45,8 +45,13 @@ export const directIdentity = z.string().regex(/^[a-f0-9]{64}$/);
 // Only code-shaped values may reach a task error; anything else could carry private text.
 const errorCode = value => typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(value) ? value : undefined;
 
+// The same code after a message was sent means something else than during a check.
+export function directSubmissionReason(error) {
+  return error?.code === 'WORKER_TIMEOUT' ? 'WORKER_TIMEOUT: 请求已发给 Google，等到时限也没有拿到结果。' : directProbeReason(error);
+}
+
 export function directProbeReason(error) {
-  switch (error?.code) {
+  switch (['AMBIGUOUS', 'LOOKALIKE'].includes(error?.reportedCode) ? error.reportedCode : error?.code) {
     case 'LOGIN_REQUIRED': return 'LOGIN_REQUIRED: 专用会话缺失或已失效，请运行 direct-check.cmd --login 重新登录。';
     case 'ACCOUNT_BUSY': return 'ACCOUNT_BUSY: 请先关闭该账号的专用浏览器窗口。';
     case 'BROWSER_UNAVAILABLE': return 'BROWSER_UNAVAILABLE: 专用浏览器无法完成只读检查。';
@@ -54,7 +59,9 @@ export function directProbeReason(error) {
     case 'IDENTITY_MISMATCH': return 'SDK account identity mismatch';
     case 'NOT_INSTALLED':
     case 'ERR_MODULE_NOT_FOUND': return 'SDK worker or dependency unavailable';
-    case 'WORKER_TIMEOUT': return 'SDK account probe timed out';
+    case 'WORKER_TIMEOUT': return 'WORKER_TIMEOUT: 账号检查超时，没有提交任何内容，稍后会自动再查。';
+    case 'AMBIGUOUS': return 'AMBIGUOUS: 找到不止一个相同内容的对话，分不清哪个是这次提交。';
+    case 'LOOKALIKE': return 'LOOKALIKE: 提交的同一时刻有一个对不上的新对话或新提醒，不能断定没有提交，需要人工核对。';
     case 'QUOTA_UNKNOWN': return 'SDK quota evidence unavailable or expired';
     case 'QUOTA_EXHAUSTED': return 'SDK quota exhausted';
     case 'PAID_FALLBACK_UNKNOWN': return 'SDK paid fallback is unknown';
@@ -62,16 +69,19 @@ export function directProbeReason(error) {
     case 'NOT_AUTHORIZED': return 'Local verification not authorized';
     case 'DUPLICATE_SUBMISSION': return 'Previous verification or submission requires review';
     case 'TURN_MISMATCH': return 'SDK conversation turn changed';
-    case 'REPLY_LOST': return 'REPLY_LOST: Google 的回复超时或中断，远端结果未知，账号保持未决，不要重发。';
+    case 'REPLY_LOST': return 'REPLY_LOST: Google 的回复超时或中断，没有收到完整结果，不要重发。';
     case 'UPLOAD_FAILED': return 'UPLOAD_FAILED: 文件上传失败，未提交。';
     case 'INVALID_FILE': return 'INVALID_FILE: 只接受一个本机 TXT（≤64 KiB）、PDF 或 PNG（≤4 MiB）。';
     case 'INVALID_RESPONSE': return 'SDK probe returned invalid evidence';
-    case 'NO_DELIVERABLE': return 'NO_DELIVERABLE: Gemini 的回复里没有成品（拒答或事后撤回），账号不受影响。';
+    case 'NO_DELIVERABLE': return 'NO_DELIVERABLE: Gemini 回复完了但没有给成品，也没说明是拒绝、当日上限还是容量不足，账号不受影响。下一步：用新的 requestId 再试一次，还是这样就换个说法或换账号。';
+    case 'REFUSED': return 'REFUSED: Gemini 拒绝了这次请求，没有给成品，账号不受影响。下一步：改提示词后用新的 requestId 再试；内容本身没问题的话换账号试一次（账号受限时 Gemini 也会回这类套话）。';
+    case 'CAPACITY_BUSY': return 'CAPACITY_BUSY: Google 容量不足或系统繁忙，没有给成品。这不是账号的当日上限，账号照常可用。下一步：过几分钟用新的 requestId 再试。';
     case 'INCOMPLETE_DELIVERABLE': return 'INCOMPLETE_DELIVERABLE: Gemini 交出的成品不完整（写到一半就停了），没有交付。生成时额度已经用掉，账号不受影响；需要成品请用新的 requestId 重新生成。';
     case 'SEARCH_UNANSWERED': return 'SEARCH_UNANSWERED: Gemini 这次没能联网搜索或没有给出来源，不算有效回答。额度可能已经用掉，账号不受影响；需要的话换个问法，用新的 requestId 再搜。';
     case 'TOOL_LIMIT': return 'TOOL_LIMIT: 这个账号的这个工具已达 Gemini 当日上限，24 小时内的新请求改用其他账号。本次不重发。';
     case 'INVALID_REQUEST': return 'INVALID_REQUEST: 直连账号不支持请求里的某个参数或参数组合。请只保留必填参数，其余要求写进提示词。';
-    case 'UNUSABLE_REPLY': return 'Gemini replied but the result is unusable; quota was used';
+    case 'DOWNLOAD_FAILED': return 'DOWNLOAD_FAILED: 成品已在 Gemini 生成（额度已用掉），这次取件失败。稍后再执行 get，不要重发。';
+    case 'UNUSABLE_REPLY': return 'UNUSABLE_REPLY: Gemini 回了内容，但整理不成要求的结构，额度已经用掉，账号不受影响。下一步：用新的 requestId 重新生成，或把数量、题型要求放宽。';
     default: return (errorCode(error?.reportedCode) ?? errorCode(error?.code) ?? 'UNKNOWN_ERROR')
       + ': 直连请求失败，没有对应的说明，请按错误码排查。';
   }
@@ -94,9 +104,15 @@ export function effectiveVerified(account) {
   if (account.transport === 'gemini-webapi' && account.acceptance === undefined) return {};
   if (account.acceptance === undefined) return account.verified ?? {};
   if (account.transport && account.transport !== 'browser' && account.transport !== 'gemini-webapi') return {};
-  return Object.fromEntries(Object.entries(account.verified ?? {}).map(([name, ops]) => [
+  const verified = Object.fromEntries(Object.entries(account.verified ?? {}).map(([name, ops]) => [
     name, ops.filter(op => (account.transport !== 'gemini-webapi' || directOperations[name]?.includes(op)) && account.acceptance[name + '.' + op]?.binding === acceptanceBinding(account, name, op)),
   ]).filter(([, ops]) => ops.length));
+  if (account.transport === 'gemini-webapi') {
+    for (const name of impliedReads) {
+      if (verified[name]) verified[name] = [...new Set([...verified[name], ...featureReads[name]])];
+    }
+  }
+  return verified;
 }
 
 const accountSchema = z.strictObject({

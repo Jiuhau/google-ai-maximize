@@ -1,7 +1,7 @@
 // gemini.learning over the direct worker: build one prompt, send it once, and turn the
 // reply into the same structure the browser adapter returns.
 
-import { toolLimitReached } from './limits.js';
+import { failureCode, quoted } from './limits.js';
 export const learning = 'gemini.learning';
 export const learningOperations = Object.freeze(['storybook', 'quiz', 'flashcards']);
 
@@ -135,7 +135,8 @@ export default {
   name: learning,
   action: 'learning',
   operations: learningOperations,
-  reads: [],
+  reads: ['get'],
+  impliedRead: true,
   // The worker gets the finished prompt.
   fields: input => validLearningInput(input) ? { prompt: learningPrompt(input) } : null,
   result({ input, reply, files, write, invalid }) {
@@ -144,8 +145,16 @@ export default {
       id: reply.images?.[i], mime: types[picture.name.split('.').at(-1)], bytes: picture.bytes,
     }));
     try {
-      return learningResult(input, { externalConversationId: reply.externalConversationId, turnId: reply.turnId,
+      const asked = input.operation === 'get' ? { operation: reply.kind } : input;
+      check(learningOperations.includes(asked.operation));
+      return learningResult(asked, { externalConversationId: reply.externalConversationId, turnId: reply.turnId,
         text: answer.bytes.toString('utf8'), images }, write);
-    } catch { throw invalid(toolLimitReached(answer.bytes.toString('utf8')) ? 'TOOL_LIMIT' : 'UNUSABLE_REPLY'); }
+    } catch {
+      const said = answer.bytes.toString('utf8');
+      const code = failureCode(said);
+      const error = invalid(code === 'NO_DELIVERABLE' ? 'UNUSABLE_REPLY' : code);
+      error.reply = quoted(said);
+      throw error;
+    }
   },
 };

@@ -1,14 +1,16 @@
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
-import { accountReader, activatesSchedule, assess, routes, unavailable, directProbeReason } from './accounts.js';
+import { accountReader, activatesSchedule, assess, routes, unavailable, directProbeReason, directSubmissionReason } from './accounts.js';
 import { conversations, failure } from './conversations.js';
+import { createReceipt } from '../browser/receipt.js';
 import { planCleanup, recordRemoval } from '../cleanup.js';
 import { permissionDiagnostic } from '../browser/session.js';
 import { requiresConsent, consumeConsent } from '../consent.js';
 import { materials, outputs, references } from './materials.js';
 import { followMedia, nextLook } from './media-follow.js';
 import { renderKeys } from '../direct/registry.js';
+import { keys } from './objects.js';
 import { longrunFollows } from '../longrun/registry.js';
 import { compare, rank } from './selection.js';
 import { toolLimitMs, toolLimitReached } from '../direct/limits.js';
@@ -17,7 +19,13 @@ import { tasksHint, tasksMark, tasksMarkMs } from '../longrun/tasks-link.js';
 const displayBudget = 150;
 const research = 'gemini.research';
 const queries = new Set(['get', 'versions', 'status', 'list', 'history']);
+// Replies one account may still be receiving while it already takes the next request. With this
+// many open, a further one keeps the account until it is over.
+const maxOpenReplies = 3;
 const states = ['mediaState', 'researchState', 'agentState', 'podcastState'];
+// Finished turns that delivered nothing, each with its own reason and next step.
+const explained = new Set(['REFUSED', 'TOOL_LIMIT', 'CAPACITY_BUSY', 'NO_DELIVERABLE', 'INCOMPLETE_DELIVERABLE',
+  'UNUSABLE_REPLY', 'SEARCH_UNANSWERED']);
 // One worker run deletes at most this many, then lets other work on the account continue.
 const removalBatch = 10;
 // What the worker saw for each conversation, as a result and its explanation.
@@ -28,6 +36,13 @@ const removalOutcomes = {
   stillPresent: ['failed', '发了删除请求，回读时对话还在'],
   unconfirmed: ['failed', '发了删除请求，回读失败，结果不明；再执行一次即可核对'],
 };
+// A submission counts as never having reached Google once complete checks found no trace of it
+// this long after it was sent, twice this far apart. Google stores a turn only when it is over.
+const absentAfterMs = 15 * 60_000;
+const absentGapMs = 4 * 60_000;
+// Results still being made when the submission itself is settled: [state field, value, ID to read back].
+const unfinished = [['researchState', 'planning', 'researchId'], ['researchState', 'researching', 'researchId'],
+  ['researchState', 'unknown', 'researchId'], ['agentState', 'running', 'agentId'], ['podcastState', 'generating', 'podcastId']];
 // Only creating needs Google Tasks; reading and changing existing tasks are left alone.
 const createsSchedule = (name, operation) => name === 'gemini.schedule' && operation === 'create';
 
@@ -74,7 +89,7 @@ function checkSwitch(assertEnabled) {
 
 // Reasons are constructed here or by assess(), which emits only fixed strings.
 function probePermissionReason(status) {
-  return status?.transport === 'gemini-webapi' ? status.reason
+  return status?.transport === 'gemini-webapi' || status?.pending ? status.reason
     : status?.reason?.startsWith('BrowserSkill permission_denied') ? status.reason : undefined;
 }
 
@@ -98,11 +113,17 @@ export function createAccess(home, provider, definitions, {
   const shutdown = new AbortController();
   const tails = new Map();
   const working = new Map();
+  // Replies still arriving per account after it was given back, and everything not yet finished.
+  const replies = new Map();
+  const inFlight = new Set();
+  // The latest scheduled-task creation per account: they are told apart by what the list gained.
+  const creations = new Map();
   // Queued or running work per account other than eligibility probes: a new probe would wait for it.
   const occupied = new Map();
   // Resolved by the next finished inspection of an account, whoever asked for it.
   const inspections = new Map();
-  const reconciled = new Map();
+  // The submission each account is sending right now. Its pending row is not a block.
+  const sending = new Map();
   // The latest answer per account, kept after its snapshot expires or is dropped for a submission.
   const last = new WeakMap();
   let cache = new WeakMap();
@@ -119,21 +140,34 @@ export function createAccess(home, provider, definitions, {
 
   // The server holds the exclusive home lock. Serialize both probes and submissions
   // by local account ID even if a new config was loaded while a call was running.
+  // Work may call the function it is given to let the next one start before it is done itself.
   function enqueue(account, work, probing = false) {
     const id = account.id;
-    const next = (tails.get(id) ?? Promise.resolve()).then(work);
-    if (!probing) occupied.set(id, (occupied.get(id) ?? 0) + 1);
+    const early = Promise.withResolvers();
+    const next = (tails.get(id) ?? Promise.resolve()).then(() => work(early.resolve));
+    const leave = probing ? () => {} : count(occupied, id);
     function release() {
-      if (!probing) {
-        const left = occupied.get(id) - 1;
-        if (left) occupied.set(id, left);
-        else occupied.delete(id);
-      }
+      leave();
       if (tails.get(id) === tail) tails.delete(id);
     }
-    const tail = next.then(release, release);
+    const tail = Promise.race([next, early.promise]).then(release, release);
     tails.set(id, tail);
+    inFlight.add(next);
+    next.catch(() => {}).finally(() => inFlight.delete(next));
     return next;
+  }
+
+  // Count one more for this account. The returned function takes it back, once.
+  function count(map, id) {
+    map.set(id, (map.get(id) ?? 0) + 1);
+    let counted = true;
+    return () => {
+      if (!counted) return;
+      counted = false;
+      const left = map.get(id) - 1;
+      if (left) map.set(id, left);
+      else map.delete(id);
+    };
   }
 
   function disabled(account) {
@@ -141,6 +175,31 @@ export function createAccess(home, provider, definitions, {
     if (![...implemented].some(([name, ops]) => ops.some(op => account.verified[name]?.includes(op)))) {
       return 'No verified operation implemented';
     }
+  }
+
+  // The submission holding this account back, if any.
+  function stuck(account) {
+    const row = history.pending(account.id);
+    return row && row.taskId !== sending.get(account.id) ? row : undefined;
+  }
+
+  function stuckReason(account, { taskId }) {
+    return '账号 ' + account.id + ' 暂不接新的生成：任务 ' + taskId + ' 提交后没拿到结果，还不清楚 Google 有没有收到。'
+      + (account.transport === 'gemini-webapi' ? '服务正在后台只读核对，确认后自动放开；只读查询照常可用。立即核对：node src/main.js pending check ' + taskId
+        : '请到 Gemini 网页核对后运行：node src/main.js pending release ' + taskId + ' --confirm');
+  }
+
+  // What an account can do right now, given its latest answer: reading stays possible while a
+  // submission is unresolved, sending does not. Web accounts share one page, so they do neither.
+  function restrict(account, status) {
+    const row = stuck(account);
+    if (!row) return status;
+    const direct = account.transport === 'gemini-webapi';
+    return { ...status, reason: stuckReason(account, row),
+      pending: { taskId: row.taskId, checks: row.checks ?? 0,
+        ...(row.checkedAt && { checkedAt: new Date(row.checkedAt).toISOString() }), ...(row.finding && { finding: row.finding }) },
+      supportedOperations: direct ? Object.fromEntries(Object.entries(status.supportedOperations)
+        .map(([name, ops]) => [name, ops.filter(op => queries.has(op))]).filter(([, ops]) => ops.length)) : {} };
   }
 
   function checkCurrent(account, signal) {
@@ -161,21 +220,6 @@ export function createAccess(home, provider, definitions, {
       input: { operation: 'get', researchId: previous.id }, outputs: outputs(), readOnly: true });
   }
 
-  // A crash or lost reply while starting research leaves the account blocked. Its
-  // conversation shows what happened, so look there instead of asking for a resend.
-  async function reconcile(account, signal) {
-    if (account.transport !== 'gemini-webapi') return;
-    const previous = history.unresolved(account, research);
-    if (!previous || reconciled.get(account.id) > Date.now()) return;
-    reconciled.set(account.id, Date.now() + 60_000);
-    try {
-      const result = await readResearch(account, previous, signal);
-      if (['planning', 'unknown'].includes(result.researchState)) return;
-      saveResearch(account, previous, result);
-      history.clear(account);
-    } catch { /* Still unresolved; the account stays blocked. */ }
-  }
-
   async function inspect(account, signal) {
     const status = await evaluate(account, signal);
     last.set(account, status);
@@ -186,9 +230,8 @@ export function createAccess(home, provider, definitions, {
 
   async function evaluate(account, signal) {
     checkCurrent(account, signal);
-    if (!disabled(account)) await reconcile(account, signal);
-    checkCurrent(account, signal);
-    const reason = disabled(account) ?? history.blocked(account);
+    const reason = disabled(account) ?? history.blocked(account)
+      ?? (account.transport === 'gemini-webapi' ? undefined : stuck(account) && 'Previous submission unresolved');
     if (reason) return unavailable(account, reason);
     try {
       const result = await (await adapter(account)).probe(structuredClone(account), { signal });
@@ -224,13 +267,19 @@ export function createAccess(home, provider, definitions, {
   async function evidence(account, name, input) {
     const usable = status => status?.supportedOperations[name]?.includes(input.operation)
       && (input.model === undefined || status.model === input.model);
-    const blocked = () => !working.has(account.id) && history.blocked(account);
+    const blocked = () => {
+      const row = stuck(account);
+      return history.blocked(account)
+        ?? (row && !(account.transport === 'gemini-webapi' && queries.has(input.operation)) ? stuckReason(account, row) : undefined);
+    };
+    const held = blocked();
+    if (held) return { status: restrict(account, unavailable(account, held)), ok: false };
     if (!occupied.has(account.id)) {
-      const status = await probe(account, true);
+      const status = restrict(account, await probe(account, true));
       return { status, ok: allowed(status, name, input) };
     }
     const known = last.get(account);
-    if (usable(known) && !blocked()) return { status: known, ok: true };
+    if (usable(known)) return { status: known, ok: true };
     // Usually the work ahead is itself just checking eligibility: take that answer.
     let next = inspections.get(account.id);
     if (!next) inspections.set(account.id, next = Promise.withResolvers());
@@ -238,7 +287,7 @@ export function createAccess(home, provider, definitions, {
     const status = await Promise.race([next.promise, probe(account, true),
       new Promise(resolve => { timer = setTimeout(resolve, busyWaitMs); })]).finally(() => clearTimeout(timer));
     checkOpen();
-    if (status) return { status, ok: usable(status) };
+    if (status) return { status: restrict(account, status), ok: usable(restrict(account, status)) };
     const reason = blocked();
     if (reason) return { status: unavailable(account, reason), ok: false };
     // No answer in time. Accept as a last resort (no known headroom ranks lowest) and let dispatch() decide.
@@ -258,13 +307,12 @@ export function createAccess(home, provider, definitions, {
     const reason = disabled(account);
     if (reason) return unavailable(account, reason);
     const entry = cache.get(account);
-    if (entry?.until > Date.now()) return structuredClone(entry.status);
-    // A local block needs no probe. Our own submission in flight is not one.
-    const blocked = !working.has(account.id) && history.blocked(account);
+    if (entry?.until > Date.now()) return restrict(account, structuredClone(entry.status));
+    const blocked = history.blocked(account);
     if (blocked) return unavailable(account, blocked);
     const known = last.get(account);
-    if (!known) return unavailable(account, 'Probe pending');
-    return { ...structuredClone(known), ...(entry?.pending && { refreshing: true }) };
+    if (!known) return restrict(account, unavailable(account, 'Probe pending'));
+    return restrict(account, { ...structuredClone(known), ...(entry?.pending && { refreshing: true }) });
   }
 
   async function listing(waitMs) {
@@ -330,7 +378,10 @@ export function createAccess(home, provider, definitions, {
       && !history.limitedUntil(a.id, tasksMark)).map(a => a.id);
   }
 
-  async function prepare(name, raw) {
+  // `load(id)` tells how many of the caller's tasks need the account next (`waiting`) and how many
+  // only await Google there (`background`). `claim(id)` is called at the moment of the decision,
+  // so that a request arriving at the same time already counts this one.
+  async function prepare(name, raw, { load = () => ({ waiting: 0, background: 0 }), claim } = {}) {
     checkOpen();
     const input = validate(name, raw);
     const previous = history.lookup(name, input);
@@ -364,19 +415,26 @@ export function createAccess(home, provider, definitions, {
       checkCurrent(account);
       candidates.push(account);
     }
-    // Order: see selection.js. Accounts in the middle of a submission, or nearly empty
-    // ones, are only weighed when the free ones leave nothing better.
+    // Order: see selection.js. Accounts with work in front, or nearly empty ones, are only
+    // weighed when the free ones leave nothing better.
+    const waiting = id => Math.max(load(id).waiting, working.get(id) ?? 0);
     const eligible = [];
+    const crowded = new Set(candidates.filter(a => waiting(a.id)));
     for (const busy of [false, true]) {
-      const probed = await Promise.all(candidates.filter(a => working.has(a.id) === busy).map(async account => {
+      const probed = await Promise.all(candidates.filter(a => crowded.has(a) === busy).map(async account => {
         const { status, ok } = await evidence(account, name, input);
         checkCurrent(account);
         return { account, status, ok };
       }));
       diagnostic ??= probed.map(({ status }) => probePermissionReason(status)).find(Boolean);
       eligible.push(...probed.filter(({ ok }) => ok)
-        .map(entry => ({ ...entry, busy, ...rank(entry.status) })));
-      if (eligible.some(entry => !entry.low)) break;
+        .map(entry => ({ ...entry, ...rank(entry.status) })));
+      if (eligible.some(entry => !entry.low && !waiting(entry.account.id))) break;
+    }
+    // Counted last: other requests may have been placed while the accounts were being checked.
+    for (const entry of eligible) {
+      entry.waiting = waiting(entry.account.id);
+      entry.background = load(entry.account.id).background;
     }
     eligible.sort(compare);
     let refused;
@@ -388,6 +446,7 @@ export function createAccess(home, provider, definitions, {
         continue;
       }
       history.bind(account);
+      claim?.(account.id);
       return { accountId: account.id };
     }
     if (refused) throw refused;
@@ -396,6 +455,17 @@ export function createAccess(home, provider, definitions, {
       ? 'TOOL_LIMIT: 可用账号的这个工具都已达 Gemini 当日上限，最早 ' + new Date(Math.min(...limited)).toISOString()
         + ' 恢复。指定 accountId 可以强行再试。'
       : diagnostic ?? 'No eligible Gemini account');
+  }
+
+  // Why a new request cannot be sent when the only accounts for it have an unresolved submission.
+  function pendingDiagnostic(name, input) {
+    let target;
+    try { target = history.lookup(name, input)?.accountId ?? input.accountId; } catch { return; }
+    if (queries.has(input.operation)) return;
+    const able = read().accounts.filter(a => (target === undefined || target === a.id) && !disabled(a)
+      && a.verified[name]?.includes(input.operation));
+    const rows = able.map(account => [account, stuck(account)]);
+    if (rows.length && rows.every(([, row]) => row)) return rows.map(([account, row]) => stuckReason(account, row)).join('\n');
   }
 
   // Discovery can hide a tool before prepare() runs. Reuse its safe, current
@@ -500,7 +570,11 @@ export function createAccess(home, provider, definitions, {
   }
 
   async function execute(name, raw, context) {
-    const result = noteLimit(name, raw.operation, await perform(name, raw, context), context.accountId);
+    return conclude(name, raw, noteLimit(name, raw.operation, await perform(name, raw, context), context.accountId), context);
+  }
+
+  // Whether a finished request is a success. Throws when it is not, or not yet.
+  function conclude(name, raw, result, context) {
     // Google often gives up on an audio overview. That is a known outcome, so the task fails
     // with the reason: nothing stays pending on the account and nothing is sent again.
     if (name === 'gemini.podcast' && raw.operation === 'generate' && result.podcastState === 'failed') {
@@ -525,7 +599,8 @@ export function createAccess(home, provider, definitions, {
       const key = renderKeys[name];
       context.onProgress?.({ [key]: result[key], externalConversationId: result.externalConversationId,
         mediaState: result.mediaState, checkedAt: new Date().toISOString() });
-      throw Object.assign(failure(503, '结果未定，还没有拿到文件：' + (result.notice
+      const paid = result.mediaState === 'downloadFailed' ? '成片已生成（额度已用掉），只是下载失败。' : '';
+      throw Object.assign(failure(503, paid + '结果未定，还没有拿到文件：' + (result.notice
         ?? '稍后用 ' + key + ' 执行 get 回读，不要重发。') + key + '=' + result[key], 'unknown'), { unsettled: true });
     }
     return result;
@@ -546,7 +621,19 @@ export function createAccess(home, provider, definitions, {
     return account ? follow(account, result, { ...context, signal }) : result;
   }
 
-  async function dispatch(name, raw, { signal, accountId, writeArtifact, taskId, assertEnabled }) {
+  async function dispatch(name, raw, context) {
+    if (!createsSchedule(name, raw.operation)) return send(name, raw, context);
+    const { accountId } = context;
+    const before = creations.get(accountId);
+    // Other work need not wait along.
+    if (before) context.releaseAccount?.();
+    const next = Promise.resolve(before).then(() => send(name, raw, context));
+    const settled = next.catch(() => {}).then(() => { if (creations.get(accountId) === settled) creations.delete(accountId); });
+    creations.set(accountId, settled);
+    return next;
+  }
+
+  async function send(name, raw, { signal, accountId, writeArtifact, taskId, assertEnabled, onProgress, releaseAccount }) {
     checkOpen(signal);
     const input = validate(name, raw);
     const account = read().accounts.find(a => a.id === accountId);
@@ -556,20 +643,62 @@ export function createAccess(home, provider, definitions, {
     }
     const combined = signal ? AbortSignal.any([signal, shutdown.signal]) : shutdown.signal;
     cache.delete(account);
-    working.set(account.id, (working.get(account.id) ?? 0) + 1);
-    const settled = () => {
-      const left = working.get(account.id) - 1;
-      if (left) working.set(account.id, left);
-      else working.delete(account.id);
-    };
-    return enqueue(account, async () => {
+    let settled = count(working, account.id);
+    let received;
+    // Gives up the place in the account queue this request holds. Undefined while it holds none.
+    let release;
+    // Whether the pending row is this request's.
+    let marked = false;
+    function mark() {
+      history.begin(account, taskId);
+      sending.set(account.id, taskId);
+      marked = true;
+    }
+    function unmark() {
+      if (sending.get(account.id) === taskId) sending.delete(account.id);
+      marked = false;
+    }
+    // Google has the message and its conversation is known, so nothing is left to reconcile and
+    // the next request may start. The reply still belongs to this one.
+    function opened(externalConversationId) {
+      if (!release) return;
+      history.clear(account, taskId);
+      unmark();
+      onProgress?.({ externalConversationId, phase: 'receiving', checkedAt: new Date().toISOString() });
+      if (!received && (replies.get(account.id) ?? 0) >= maxOpenReplies) return;
+      received ??= count(replies, account.id);
+      settled();
+      const free = release;
+      release = undefined;
+      free();
+      releaseAccount?.();
+    }
+    // A short later step: a read, or with `sends` a second message, which is recorded like the first.
+    async function exclusive(work, sends = false) {
+      const record = () => { if (sends && !marked) mark(); };
+      if (release) { record(); return work(); }
+      return enqueue(account, async free => {
+        checkCurrent(account, combined);
+        release = free;
+        if (sends) settled = count(working, account.id);
+        try {
+          record();
+          return await work();
+        } finally {
+          release = undefined;
+          if (sends) settled();
+        }
+      });
+    }
+    return enqueue(account, async free => {
+      release = free;
       checkCurrent(account, combined);
       let previous = history.lookup(name, input, account.id);
       const source = podcastSource(name, input, account.id);
       if (source && account.transport !== 'gemini-webapi') throw failure(503, 'Bound Gemini account unavailable');
       const assets = await materials(home, account, input, previous?.refs, name);
       const origin = history.source(account.id, input, assets.digests);
-      let status = await inspect(account, combined);
+      let status = restrict(account, await inspect(account, combined));
       checkCurrent(account, combined);
       if (!allowed(status, name, input)) throw failure(503, probePermissionReason(status) ?? 'Gemini eligibility changed');
       scheduleGuard(home, name, input, previous, status);
@@ -583,14 +712,14 @@ export function createAccess(home, provider, definitions, {
       const files = outputs(writeArtifact);
       const refs = [...new Set([...previous?.refs ?? [], ...references(input)])];
       const consentRequired = requiresConsent(name, input);
-      if (!readOnly) history.begin(account, taskId);
+      if (!readOnly) mark();
       let confirmed = false;
       if (consentRequired) {
         try {
           confirmed = consumeConsent(home, account.id, name, input) === true;
         } catch { /* Missing, expired and consumed grants all fail closed. */ }
         if (!confirmed) {
-          if (!readOnly) history.clear(account);
+          if (!readOnly) history.clear(account, taskId);
           throw failure(403, 'Explicit local consent required or invalid');
         }
       }
@@ -636,31 +765,33 @@ export function createAccess(home, provider, definitions, {
         const request = providerInput(input, previous, origin);
         if (source) request.externalConversationId = source.externalConversationId;
         response = await (await adapter(account)).execute(structuredClone(account), name, request,
-          { signal: combined, writeArtifact: files.write, readAsset, taskId, beforePrepare, beforeSend, beforeConfirm, checkpoint, confirmed });
+          { signal: combined, writeArtifact: files.write, readAsset, taskId, beforePrepare, beforeSend, beforeConfirm, checkpoint, confirmed,
+            opened, exclusive });
       } catch (error) {
-        const diagnostic = account.transport === 'gemini-webapi' ? directProbeReason(error) : permissionDiagnostic(error);
-        if (readOnly) throw failure(503, diagnostic ?? 'Gemini query failed');
+        const diagnostic = account.transport !== 'gemini-webapi' ? permissionDiagnostic(error)
+          : dispatched && error?.remoteState === 'unknown' ? directSubmissionReason(error) : directProbeReason(error);
+        // A read repeats how that generation ended. It records no limit of its own.
+        if (readOnly) {
+          const past = error?.code === 'TOOL_LIMIT' ? '这是回读到的当时结果，回读不记上限。' : '';
+          throw failure(503, diagnostic ? diagnostic + saidIn(error) + past : 'Gemini query failed');
+        }
         // Google's own refusal after the send: later work for this tool goes elsewhere.
         if (dispatched && ['QUOTA_EXHAUSTED', 'TOOL_LIMIT'].includes(error?.code)) {
           history.limit(account.id, name, Date.now() + toolLimitMs);
         }
         if (error?.remoteState === 'notStarted') {
-          history.clear(account);
+          history.clear(account, taskId);
           throw failure(503, diagnostic ? 'Gemini submission did not start. ' + diagnostic : 'Gemini submission did not start');
         }
         // The turn finished but produced nothing to deliver: a known outcome, so no reconciliation.
         if (error?.remoteState === 'completed') {
-          history.clear(account);
-          if (error.code === 'TASKS_NOT_CONNECTED') {
-            history.limit(account.id, tasksMark, Date.now() + tasksMarkMs);
-            throw failure(503, tasksHint([account.id], connected(name, input.operation)), 'completed');
-          }
-          const said = error.reply ? '（Gemini 回复：' + error.reply + '）' : '';
-          throw failure(503, ['UNUSABLE_REPLY', 'TOOL_LIMIT', 'INCOMPLETE_DELIVERABLE', 'SEARCH_UNANSWERED'].includes(error.code) ? diagnostic + said
-            : 'Gemini replied without a deliverable. Do not assume quota was not used.', 'completed');
+          history.clear(account, taskId);
+          throw emptyHanded(account, name, input, error, diagnostic, { refs, taskId, onProgress });
         }
-        throw failure(503, diagnostic ? 'Gemini submission needs reconciliation. ' + diagnostic
-          : 'Gemini submission needs reconciliation', 'unknown');
+        // Known to have arrived, in a known conversation: only this task's result is missing.
+        if (!marked) throw failure(503, 'Google 已收到这次请求，但没有拿到结果，服务不会重发。'
+          + '内容可到 Gemini 网页的对话里查看；这个账号照常接新任务。' + (diagnostic ?? ''), 'unknown');
+        throw failure(503, unresolvedText(account, taskId, diagnostic), 'unknown');
       }
       try {
         if ((consentRequired || (account.transport === 'gemini-webapi' && !readOnly)) && !dispatched) throw failure(503, 'Missing dispatch check', 'unknown');
@@ -668,9 +799,175 @@ export function createAccess(home, provider, definitions, {
         return finish(response, false);
       } catch {
         if (readOnly) throw failure(503, 'Unconfirmed Gemini query result');
-        throw failure(503, 'Unconfirmed Gemini result requires reconciliation', 'unknown');
+        throw failure(503, marked ? unresolvedText(account, taskId, '返回的结果没有通过核对。')
+          : 'Google 已收到并回复，但结果没有通过核对，没有交付。不要重发；这个账号照常接新任务。', 'unknown');
       }
-    }).finally(settled);
+    }).finally(() => {
+      if (sending.get(account.id) === taskId) sending.delete(account.id);
+      settled();
+      received?.();
+    });
+  }
+
+  function unresolvedText(account, taskId, diagnostic) {
+    return '提交结果不明，没有重发。' + (diagnostic ?? '') + ' 账号 ' + account.id + ' 先不接新的生成。'
+      + (account.transport === 'gemini-webapi' ? '只读查询照常。服务会在后台只读核对，确认后自动更新这个任务并放开账号；进展看 node src/main.js pending。'
+        : '请到 Gemini 网页核对后运行 node src/main.js pending release ' + taskId + ' --confirm。');
+  }
+
+  // What Gemini said when it delivered nothing, already cut down by the adapter.
+  function saidIn(error) {
+    return error?.reply ? '（Gemini 回复：' + error.reply + '）' : '';
+  }
+
+  // Google finished the request and delivered nothing usable: a known outcome.
+  function emptyHanded(account, name, input, error, diagnostic, { refs, taskId, onProgress }) {
+    if (error.code === 'DOWNLOAD_FAILED') {
+      const key = keys[name];
+      const id = history.reserve(account, name, error.conversation, refs, taskId);
+      onProgress?.({ [key]: id, externalConversationId: error.conversation });
+      return failure(503, '成品已在 Gemini 生成（额度已用掉），但取件失败，不要重发。稍后用 ' + key
+        + ' 执行 get 重新取件（不消耗额度）：' + key + '=' + id
+        + (error.detail ? '（' + error.detail + '）' : ''), 'completed');
+    }
+    if (error.explanation) return failure(503, error.explanation, 'completed');
+    if (error.code === 'TASKS_NOT_CONNECTED') {
+      history.limit(account.id, tasksMark, Date.now() + tasksMarkMs);
+      return failure(503, tasksHint([account.id], connected(name, input.operation)), 'completed');
+    }
+    // A schedule is judged by the task list, so no advice to simply run it again.
+    const unlisted = name === 'gemini.schedule' && error.code === 'NO_DELIVERABLE';
+    return failure(503, explained.has(error.code) && diagnostic && !unlisted ? diagnostic + saidIn(error)
+      : 'Gemini replied without a deliverable. Do not assume quota was not used.', 'completed');
+  }
+
+  // Submissions whose outcome is unknown and that nobody is working on.
+  function pendingSubmissions() {
+    const { accounts } = read();
+    return history.pendingRows().filter(row => sending.get(row.accountId) !== row.taskId).map(row => ({
+      accountId: row.accountId, taskId: row.taskId, checks: row.checks ?? 0,
+      ...(row.checkedAt && { checkedAt: new Date(row.checkedAt).toISOString() }), ...(row.finding && { finding: row.finding }),
+      automatic: accounts.some(a => a.id === row.accountId && a.enabled && a.transport === 'gemini-webapi'),
+    }));
+  }
+
+  function unblock(account, taskId) {
+    history.clear(account, taskId);
+    cache.delete(account);
+  }
+
+  // One free look at what became of an unresolved submission. Nothing is ever sent again. Returns
+  // { outcome: pending | notSubmitted | done | failed | gone }, plus the result or the error.
+  async function settlePending(task, { writeArtifact, onProgress } = {}) {
+    checkOpen();
+    const { id: taskId, tool: name, input } = task;
+    const pendingRow = account => history.pending(account.id)?.taskId === taskId;
+    const found = read().accounts.find(a => a.id === task.accountId);
+    if (!found || !pendingRow(found)) return { outcome: 'gone' };
+    if (!found.enabled || found.transport !== 'gemini-webapi') return { outcome: 'pending', finding: '这个账号不能自动核对。' };
+    return enqueue(found, async () => {
+      const account = read().accounts.find(a => a.id === found.id && a.identity === found.identity);
+      checkOpen();
+      if (!account?.enabled || history.blocked(account) || !pendingRow(account)) return { outcome: 'gone' };
+      const waiting = (finding, absentAt) => {
+        history.noteCheck(taskId, finding, absentAt);
+        return { outcome: 'pending', finding };
+      };
+      const service = await adapter(account);
+      const files = outputs(writeArtifact);
+      let previous, origin, reply, receipt;
+      try {
+        previous = history.unresolved(account, name) ?? history.lookup(name, input, account.id);
+        const source = podcastSource(name, input, account.id);
+        const request = providerInput(input, previous);
+        if (name === research && input.operation === 'run') delete request.externalConversationId;
+        if (source) request.externalConversationId = source.externalConversationId;
+        let assets;
+        try {
+          assets = await materials(home, account, input, previous?.refs, name);
+          origin = history.source(account.id, input, assets.digests);
+        } catch { /* Only file analysis needs its input again; the rest is known without it. */ }
+        try { receipt = createReceipt(home, taskId).read(); } catch { /* The task's own time bounds the search. */ }
+        reply = await service.reconcile(structuredClone(account), name, request, {
+          signal: shutdown.signal, writeArtifact: files.write, attemptedAt: Date.parse(receipt?.attemptedAt ?? task.createdAt),
+          conversation: receipt?.externalConversationId ?? undefined,
+          readAsset(ref) {
+            if (!assets) throw failure(503, 'Input file unavailable');
+            return assets.read(ref);
+          },
+        });
+      } catch (error) {
+        checkOpen();
+        if (error?.remoteState !== 'completed') return waiting('这次没核对成：' + directProbeReason(error));
+        unblock(account, taskId);
+        return { outcome: 'failed', error: emptyHanded(account, name, input, error, directProbeReason(error),
+          { refs: [...new Set([...previous?.refs ?? [], ...references(input)])], taskId, onProgress }) };
+      }
+      const { outcome, complete } = reply;
+      if (outcome === 'unsent' || outcome === 'absent') {
+        const now = Date.now();
+        const since = history.pending(account.id).absentAt;
+        // Counted from the send itself: the task may have queued for a long time before it.
+        const sentAt = Date.parse(receipt?.attemptedAt ?? task.updatedAt);
+        if (outcome === 'absent' && !complete) return waiting('还没找到这次提交，但最近的对话没能全部核对完。');
+        if (outcome === 'absent' && !(now - sentAt >= absentAfterMs && since && now - since >= absentGapMs)) {
+          return waiting('Google 那边还没有这次提交的记录，过一会儿再核对一次才能下结论。', now - sentAt >= absentAfterMs ? since ?? now : null);
+        }
+        try { await service.release(structuredClone(account), input.requestId, { signal: shutdown.signal }); } catch (error) {
+          return waiting('确认没有提交，但本机标记没清掉：' + directProbeReason(error), since);
+        }
+        unblock(account, taskId);
+        return { outcome: 'notSubmitted' };
+      }
+      if (outcome === 'running') return waiting('Google 已收到，还在生成。');
+      if (outcome !== 'done') return waiting('记录不全，自动核对不了，需要人工核对。');
+      let result;
+      try {
+        result = history.finish({ account, previous, name, input, result: reply.result, outputs: files,
+          refs: [...new Set([...previous?.refs ?? [], ...references(input)])], origin, readOnly: false, taskId });
+      } catch {
+        // The worker already settled it: Google finished the request, only the local record failed.
+        unblock(account, taskId);
+        return { outcome: 'failed', error: failure(503, 'Google 已经完成这次请求，但成品没有通过核对，没有交付。可到 Gemini 网页的对话里查看，不要重发。', 'completed') };
+      }
+      unblock(account, taskId);
+      try {
+        noteLimit(name, input.operation, result, account.id);
+        // Only the live run may send the second message, on fresh evidence. It is over.
+        if (name === research && input.operation === 'run' && result.researchState === 'awaitingConfirmation') {
+          onProgress?.({ researchId: result.researchId, externalConversationId: result.externalConversationId,
+            researchState: result.researchState, planText: result.planText, checkedAt: new Date().toISOString() });
+          throw failure(503, '只生成了调研计划，调研没有开始，服务也不会替你继续。可以到 Gemini 网页的这个对话里点开始，或用新的 requestId 重新发起。', 'completed');
+        }
+        const open = unfinished.find(([field, value]) => result[field] === value);
+        if (open) {
+          const [field, value, key] = open;
+          onProgress?.({ [key]: result[key], externalConversationId: result.externalConversationId, [field]: value, checkedAt: new Date().toISOString() });
+          throw Object.assign(failure(503, 'Google 已收到这次请求，还没做完。稍后用 ' + key + '=' + result[key] + ' 执行 get 回读，不要重发。', 'unknown'), { unsettled: true });
+        }
+        return { outcome: 'done', result: conclude(name, input, result, { onProgress }) };
+      } catch (error) {
+        return { outcome: 'failed', error };
+      }
+    });
+  }
+
+  // A person checked it on the web. Works while the service runs; sends nothing.
+  async function releasePending(accountId, taskId, requestId) {
+    checkOpen();
+    const account = read().accounts.find(a => a.id === accountId);
+    if (!account) throw failure(409, '账号 ' + accountId + ' 不在当前配置里，请用离线命令处理。');
+    return enqueue(account, async () => {
+      checkOpen();
+      if (history.pending(accountId)?.taskId !== taskId) throw failure(409, '这个任务没有未决的提交。');
+      if (account.transport === 'gemini-webapi') {
+        if (!requestId) throw failure(409, '找不到原任务的请求编号，请用离线命令处理。');
+        try { await (await adapter(account)).release(structuredClone(account), requestId, { signal: shutdown.signal, confirmed: true }); } catch (error) {
+          throw failure(503, '没有放开：' + directProbeReason(error));
+        }
+      }
+      unblock(account, taskId);
+    });
   }
 
   function moduleFor({ name, group, description, schemaFor }, operations, published) {
@@ -757,7 +1054,7 @@ export function createAccess(home, provider, definitions, {
   function close() {
     if (!closing) {
       shutdown.abort();
-      closing = Promise.all(tails.values()).then(async () => {
+      closing = Promise.allSettled([...tails.values(), ...inFlight]).then(async () => {
         history.close();
         await Promise.allSettled([provider, direct].map(async pending => (await pending)?.close?.()));
       });
@@ -765,5 +1062,6 @@ export function createAccess(home, provider, definitions, {
     return closing;
   }
 
-  return { tools, describe, availableTools, prepare, admissionDiagnostic, invalidate, removeConversations, close };
+  return { tools, describe, availableTools, prepare, admissionDiagnostic, pendingDiagnostic, pendingSubmissions, settlePending,
+    releasePending, invalidate, removeConversations, close };
 }

@@ -14,7 +14,7 @@
 
 公布给 AI 的参数表跟着账号走：某个操作只有直连账号能做时，直连不收的参数不列出（`model` 只剩 `Auto`，数量类参数带上限）；同时有别的账号能做时照常列出，并在说明里写明直连不支持哪些。`sourceRefs` 网关对所有账号都拒绝，一律不列。定义在 `src/gemini/contracts.js` 的 `directParams`，新增参数要在那里表态，`test/direct-params.test.js` 会核对公布的参数都能走到工作进程。
 
-未注册的操作：`canvas.update`、`canvas.versions`、`slides.update`、`slides.versions`、`slides.export`。Google 没有公开的 PPTX 或 PDF 导出请求，幻灯片交付画布源码。`slideCount` 写进提示词，实际页数不同时按实际页数交付。
+未注册的操作：`canvas.update`、`canvas.versions`、`slides.update`、`slides.versions`、`slides.export`。Google 没有公开的 PPTX 或 PDF 导出请求，幻灯片交付画布源码。`slideCount` 写进提示词，实际页数不同时按实际页数交付。Gemini 用了网络图片时会自己多加一页 “Image Sources”（2026-12-22 实测，要 2 页给 3 页）。页数是调用方明确要的，所以指定 `slideCount` 时提示词同时要求不另加来源、参考资料或致谢页，来源写在对应页面里；这句没有做过真实生成验证。
 
 `edit`、`blend` 使用已导入的素材引用（见[素材导入](media.md)），只做过离线测试。
 
@@ -24,7 +24,9 @@
 node src/accounts-cli.js accept personal gemini.image generate --record <记录编号>
 ```
 
-`get` 只读回读本绑定自己创建的会话，额度用完时仍可用。
+`get` 只读回读本绑定自己创建的会话，额度用完时仍可用。图片和学习内容的 `get` 随生成操作一起开放，不用单独 `accept`。
+
+字段和命令示例见字段表：[图片](cli-tools.md#geminiimage)、[画布](cli-tools.md#geminicanvas)、[幻灯片](cli-tools.md#geminislides)。
 
 ## 一次调用的流程
 
@@ -34,9 +36,30 @@ node src/accounts-cli.js accept personal gemini.image generate --record <记录�
 4. 回复到手后先结清未决标记，再取文件写进临时目录。一行 JSON 只回传文件名、大小和摘要。
 5. Node 核对后交给任务产物目录，删除临时目录。
 
-回复中途断开时，worker 返回 `pending` 和会话编号，Node 间隔一段时间用只读回读确认，最多 6 次，不重发。仍不明确时任务失败、`remoteState=unknown`，账号保持未决。回复完整但没有文件（例如拒绝生成）时，免费再读一次，仍没有则任务失败、`remoteState=completed`，账号不阻塞。
+回复中途断开时，worker 返回 `pending` 和会话编号，Node 间隔一段时间用只读回读确认，最多 6 次，不重发。仍不明确时任务失败、`remoteState=unknown`；对话号未知时账号保持未决，由后台[自动核对](accounts.md#未决提交)。回复完整但没有文件（例如拒绝生成）时，免费再读一次，仍没有则任务失败、`remoteState=completed`，账号不阻塞。
 
 画布和幻灯片交付前检查是否完整：回复或画布带未完成标记、HTML 没有 `</html>`、片段断在标签或脚本里、JSON 解析不了、代码围栏没闭合，都算不完整。这时同样免费再读一次，仍不完整就以 `INCOMPLETE_DELIVERABLE` 失败（`remoteState=completed`），额度已经用掉，不自动重发。Python 等其他代码和文档只能靠标记和围栏判断。
+
+## 生成成功、取件失败
+
+生成已经完成，只是下载、解析或保存文件出错时（图片、画布、幻灯片、学习内容），先免费回读两次。仍拿不到则任务失败、`remoteState=completed`，错误说明额度已用掉、不要重发，并给出 ID（`imageId`、`canvasId`、`presentationId`、`learningId`，任务的 `progress` 里也有）。用这个 ID 执行 `get` 重新取件。取到之前清理命令不会删这个对话。音乐和视频照旧以 `interrupted` 结束，用 `musicId`、`videoId` 回读。
+
+请求发出之后的任何意外错误都按 `remoteState=unknown` 处理，不会报成没提交。
+
+## 没有成品时的说明
+
+回复结束了却没有成品，任务以 `remoteState=completed` 失败。错误信息以错误码开头，带下一步建议和 Gemini 的原话。是不是失败只看结构（有没有成品、回复结束标记），原话只用来选错误码。
+
+| 错误码 | 什么情况 | 对账号的影响 |
+| --- | --- | --- |
+| `REFUSED` | Gemini 明说帮不了（「我只是一个语言模型…」） | 无。账号受限时 Gemini 对无害内容也会回这类套话 |
+| `TOOL_LIMIT` | 明说工具或次数到了上限 | 该账号的这个工具避开 24 小时 |
+| `CAPACITY_BUSY` | 需求激增、容量上限、系统繁忙 | 无 |
+| `NO_DELIVERABLE` | 其他情况，例如「我似乎无权访问该内容」 | 无 |
+| `INCOMPLETE_DELIVERABLE` | 成品写到一半 | 无，额度已用掉 |
+| `UNUSABLE_REPLY` | 学习工具：回了内容但整理不成要求的结构 | 无，额度已用掉 |
+
+原话压成一行，最多 200 字，链接、邮箱、本机路径、Google 编号和长串换成占位词。`get` 回读同样带原话和错误码，但不记上限。定时任务没建出来时仍是原来那句通用提示。分类在 `src/gemini/direct/limits.js`。
 
 ## 接入新工具
 
@@ -96,6 +119,6 @@ Node 侧 `result({input, reply, files, write, invalid})`：`files` 是已核对�
 
 ## 限制
 
-三项与聊天共用账号的未决标记。生成结果长时间无法确认时账号保持未决，直连没有自动对账（调研除外），需要本人核对后处理。
+三项与聊天共用账号的未决标记。生成结果长时间无法确认、对话号未知时账号保持未决，由后台[自动核对](accounts.md#未决提交)。
 
 离线测试为 `direct/test_media.py`（实装 SDK 加模拟的 Google）和 `test/direct-media.test.js`（网关、任务、回读和中断）。

@@ -11,9 +11,10 @@
 | `gemini.video` | `generate` | `requestId`、`prompt`，可选 `aspectRatio`（`16:9` 默认、`9:16`）、`model` |
 | `gemini.video` | `get` | `videoId` |
 
-`prompt` 不超过 8000 字节。`model` 为 `Auto` 时选列表中第一个非 lite 的 flash 模型，没有则取第一个。
+全部字段和示例见[字段表](cli-tools.md#geminimusic)。`prompt` 不超过 8000 字节。`model` 为 `Auto` 时选列表中第一个非 lite 的 flash 模型，没有则取第一个。
 
 ```powershell
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 '{"operation":"instrumental","requestId":"music-001","prompt":"生成一段很短的轻松钢琴曲"}' | node src/main.js run gemini.music -
 '{"operation":"generate","requestId":"video-001","prompt":"海浪拍打礁石"}' | node src/main.js run gemini.video -
 node src/main.js get <任务编号>

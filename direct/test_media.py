@@ -82,6 +82,7 @@ class MediaWire(Wire):
         self.gets = []
         self.lose = False  # the stream names the conversation, then stops
         self.full_size = True
+        self.broken = False  # every media download fails
 
     async def request(self, method, url, **kwargs):
         rpc = kwargs.get("params", {}).get("rpcids")
@@ -99,6 +100,8 @@ class MediaWire(Wire):
         if method == "GET" and url != Endpoint.INIT:
             assert kwargs["allow_redirects"] is False
             self.gets.append(url)
+            if self.broken:
+                raise OSError("connection reset")
             if url.endswith("original=d-I?alr=yes"):
                 return Reply(content=b"https://work.fife.usercontent.google.com/hop")
             return Reply(content=PNG, kind="image/png")
@@ -168,6 +171,26 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(repeat["error"]["code"], "DUPLICATE")
         self.assertEqual(len(self.wire.posts), 1)
 
+    def test_failed_download_is_read_back_never_called_unsent(self):
+        self.wire.candidate, self.wire.broken = image_candidate(1), True
+        result = self.call("image", "generate", prompt="橘猫", requestId="one")["result"]
+        self.assertEqual((result["state"], result["externalConversationId"], "files" in result),
+                         ("downloadFailed", CID, False))
+        self.assertIsNone(self.saved()["pending"])
+        again = self.call("image", "read", externalConversationId=CID)["result"]
+        self.assertEqual(again["state"], "downloadFailed")
+        self.wire.broken = False
+        read = self.call("image", "read", externalConversationId=CID, stage=self.second())["result"]
+        self.assertEqual(read["state"], "done")
+        self.assertEqual(len(self.wire.posts), 1)
+
+    def test_unexpected_error_after_the_send_is_unknown(self):
+        self.wire.candidate = canvas_candidate(1, HTML)
+        with patch.object(media, "settle", side_effect=OSError("disk")):
+            error = self.call("canvas", "create", prompt="x", requestId="one", kind="app")["error"]
+        self.assertEqual((error["code"], error["remoteState"]), ("UNCERTAIN", "unknown"))
+        self.assertEqual(len(self.wire.posts), 1)
+
     def test_image_preview_fallback(self):
         self.wire.candidate, self.wire.full_size = image_candidate(1), False
         result = self.call("image", "generate", prompt="橘猫", requestId="one")["result"]
@@ -219,6 +242,7 @@ class MediaTests(unittest.TestCase):
                 extra = dict(kind="app") if action == "canvas" else {}
                 result = self.call(action, "create", prompt="x", requestId=action, **extra)["result"]
                 self.assertEqual((result["state"], "files" in result), ("incomplete", False))
+                self.assertIn("notice", result)  # what Gemini said travels with it
                 self.assertIsNone(self.saved()["pending"])
                 read = self.call(action, "read", externalConversationId=CID)["result"]
                 self.assertEqual(read["state"], "incomplete")
@@ -346,7 +370,7 @@ class MediaTests(unittest.TestCase):
 
     def test_probe_advertises_features(self):
         report = worker.process(dict(action="probe", accountId="alpha"))["result"]
-        self.assertEqual(report["capabilities"]["gemini.image"], ["generate", "edit", "blend"])
+        self.assertEqual(report["capabilities"]["gemini.image"], ["generate", "edit", "blend", "get"])
         self.assertEqual(report["capabilities"]["gemini.canvas"], ["create", "get"])
         self.assertEqual(report["capabilities"]["gemini.slides"], ["create", "get"])
 
@@ -366,6 +390,7 @@ class MediaTests(unittest.TestCase):
         inner = self.wire.generate[0][0]
         self.assertEqual(inner[49], 2)
         self.assertIn("一共正好 3 页", inner[0][0])
+        self.assertIn("不要另外加图片来源", inner[0][0])
 
         self.assertEqual(slides.pages("# 标题页\n内容\n---\n## 第二页\n---\n**第三页**"),
                          ("markdown", "md", ["标题页", "第二页", "第三页"]))

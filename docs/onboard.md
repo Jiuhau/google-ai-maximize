@@ -1,6 +1,6 @@
 # 本地 Gemini 账号管理
 
-在仓库根目录使用 Node.js 24.14+，先运行 `npm ci`。账号管理命令和服务使用同一数据目录（`GAM_HOME`，默认是本地应用数据目录下的 Google AI Maximize）。建议使用当前 Windows 用户专有的数据目录，确保其他用户没有读写权限。文件包含本地绑定摘要和浏览器选择信息，请勿公开、共享或提交到 Git。
+在仓库根目录使用 Node.js 24.14+，先运行 `npm ci`。账号管理命令和服务使用同一数据目录（[默认规则](../README.md#数据目录)，`GAM_HOME` 优先）。建议使用当前 Windows 用户专有的数据目录，确保其他用户没有读写权限。文件包含本地绑定摘要和浏览器选择信息，请勿公开、共享或提交到 Git。
 
 ## 绑定与查询
 
@@ -52,7 +52,7 @@ enable 和 disable 仅修改账号入口开关，prioritize 将指定账号移�
 - No verified operation available：没有已验收且当前可用的操作。
 - Paid fallback is enabled or unverified：额外费用状态不安全或不明确。
 - Quota exhausted：至少一个适用用量窗口已耗尽。
-- Previous submission needs reconciliation：有结果未知的提交，需先依照 [账号维护说明](accounts.md) 核实。
+- 「暂不接新的生成」：有结果未知的提交，需先依照 [账号维护说明](accounts.md) 核实。
 - 身份不匹配、登录或权限失败：检查目标浏览器和账号，保留既有绑定；更换账号用新的别名。
 
 当前管理入口已通过离线假适配器测试。真实浏览器权限、身份及额度读取仍需在用户自己的环境中验证。项目既有账号读取器对未知配置字段采用严格校验，管理入口保留这些字段；若服务报告配置格式错误，请结合对应版本的账号格式处理。
@@ -65,6 +65,7 @@ enable 和 disable 仅修改账号入口开关，prioritize 将指定账号移�
 node src/main.js pool gemini on
 node src/main.js tool gemini.chat on
 node src/main.js tools --available
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 @{accountId='work'; operation='new'; requestId=[guid]::NewGuid().ToString(); prompt='<本人确认的输入>'} | ConvertTo-Json -Compress | node src/main.js run gemini.chat -
 node src/main.js get "<返回的任务 ID>"
 node src/main.js cancel "<返回的任务 ID>"

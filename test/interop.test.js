@@ -155,5 +155,7 @@ test('CLI and MCP share tasks, artifacts and tool preferences', { timeout: 60000
   await cli('tool', 'test.echo', 'on');
   assert.deepEqual(await toolNames(second), ['test.echo']);
   const listed = await cli('list');
-  assert.deepEqual(listed.tasks, [completed]);
+  assert.deepEqual(listed.tasks.map(({ id, tool, status }) => ({ id, tool, status })),
+    [{ id: completed.id, tool: 'test.echo', status: 'succeeded' }]);
+  assert.deepEqual(await cli('get', completed.id), completed);
 });

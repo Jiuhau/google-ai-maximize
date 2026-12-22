@@ -9,14 +9,14 @@ import { chatId } from '../browser/session.js';
 import { createReceipt } from '../browser/receipt.js';
 import { directIdentity } from '../access/accounts.js';
 import { maxMediaBytes } from '../features/media-bytes.js';
-import { toolLimitReached } from './limits.js';
+import { failureCode, quoted } from './limits.js';
 
 const maxFile = 20 * 1024 * 1024;
 const fileName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/;
 const inputTypes = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
 // How a finished reply without a usable file is reported.
 const missing = reply => reply.state === 'incomplete' ? 'INCOMPLETE_DELIVERABLE'
-  : toolLimitReached(reply.notice) ? 'TOOL_LIMIT' : 'NO_DELIVERABLE';
+  : failureCode(reply.notice);
 const renderStates = ['generating', 'completed', 'failed', 'unknown', 'downloadFailed'];
 
 // The per-call directory a worker writes into, removed once the files are collected.
@@ -38,9 +38,25 @@ export function stagedBytes(stage, { name, sizeBytes, sha256 }, limit) {
   if (bytes.length === sizeBytes && createHash('sha256').update(bytes).digest('hex') === sha256) return bytes;
 }
 
-export function createMedia(home, { run, probe, authorize, DirectError, running, uncertain, observations,
+export function createMedia(home, { run, probe, authorize, begin, DirectError, running, uncertain,
   settleDelayMs = 10000, settleAttempts = 6 }) {
   const text = value => typeof value === 'string' && value.trim().length > 0;
+
+  // A finished turn without a usable file: the reason, with what Gemini said.
+  function undelivered(reply, state) {
+    const error = new DirectError(missing(reply), state);
+    const said = quoted(reply.notice);
+    if (said) error.reply = said;
+    return error;
+  }
+
+  // Generated, but the files did not reach this machine. Carries what a later read needs.
+  function undownloaded(reply, state) {
+    const error = new DirectError('DOWNLOAD_FAILED', state);
+    error.conversation = reply.externalConversationId;
+    error.detail = quoted(reply.notice);
+    return error;
+  }
 
   function collect(reply, stage, state, limit) {
     if (!Array.isArray(reply.files) || !reply.files.length || reply.files.length > 24) {
@@ -79,8 +95,34 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
       ...(mediaState === 'completed' && build(feature, input, reply, stage, writeArtifact, state)) };
   }
 
+  // The files of a turn known to be over.
+  function finished(feature, input, reply, stage, writeArtifact) {
+    try {
+      return build(feature, input, reply, stage, writeArtifact, 'completed');
+    } catch (error) {
+      // What Gemini answered stays as judged; a file that could not be checked or saved can be fetched again.
+      if (error instanceof DirectError && error.code !== 'INVALID_RESPONSE') throw error;
+      throw undownloaded(reply, 'completed');
+    }
+  }
+
+  // The same request again, only to recognise it and to read its reply. `parse` turns the worker's
+  // reply into this feature's result.
+  function recall(feature, input, writeArtifact) {
+    const fields = feature.fields(input);
+    if (!fields || !text(input.prompt)) return;
+    const request = { operation: input.operation, requestId: input.requestId, prompt: input.prompt,
+      model: input.model ?? 'Auto', ...fields };
+    return { action: feature.action, request, parse(reply, stage) {
+      if (feature.deferred) return rendered(feature, input, reply, stage, writeArtifact, 'completed');
+      if (reply.state === 'downloadFailed') throw undownloaded(reply, 'completed');
+      if (reply.state !== 'done') throw undelivered(reply, 'completed');
+      return finished(feature, input, reply, stage, writeArtifact);
+    } };
+  }
+
   async function execute(account, feature, input,
-    { signal, taskId, beforeSend, writeArtifact, readAsset } = {}) {
+    { signal, taskId, beforeSend, writeArtifact, readAsset, opened, exclusive } = {}) {
     const id = account.id;
     const op = input?.operation;
     const reading = feature.reads.includes(op);
@@ -101,10 +143,9 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
         const reply = await read(stage, input.externalConversationId, input.versionId);
         // Reading a rendered result settles nothing, so a lost submission stays blocked.
         if (feature.deferred) return rendered(feature, input, reply, stage, writeArtifact, 'notStarted');
-        if (reply.state !== 'done') {
-          throw new DirectError(reply.state === 'pending' ? 'WORKER_TIMEOUT'
-            : reply.state === 'incomplete' ? missing(reply) : 'NO_DELIVERABLE');
-        }
+        if (reply.state === 'pending') throw new DirectError('WORKER_TIMEOUT');
+        if (reply.state === 'downloadFailed') throw undownloaded(reply, 'notStarted');
+        if (reply.state !== 'done') throw undelivered(reply, 'notStarted');
         uncertain.delete(id);
         return build(feature, input, reply, stage, writeArtifact, 'notStarted');
       });
@@ -118,8 +159,7 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
         || (refs.length && typeof readAsset !== 'function') || typeof beforeSend !== 'function') {
       throw new DirectError('INVALID_REQUEST');
     }
-    if (running.has(id) || uncertain.has(id)) throw new DirectError('DUPLICATE_SUBMISSION', 'unknown');
-    running.add(id);
+    const turn = begin(id, { opened, exclusive });
     try {
       const report = await probe(account, { signal });
       authorize(report, model, op, feature.name);
@@ -143,7 +183,7 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
           if (allowed?.then) Promise.resolve(allowed).catch(() => {});
           if (allowed === false || allowed?.then) throw new DirectError('NOT_AUTHORIZED');
           try { receipt.begin(undefined, model); } catch { throw new DirectError('DUPLICATE_SUBMISSION', 'unknown'); }
-        });
+        }, turn.opens(conversation => receipt.bind(conversation)));
         const conversation = reply.externalConversationId;
         if (!chatId(conversation)) throw new DirectError('INVALID_RESPONSE', 'unknown');
         try { receipt.bind(conversation); } catch { throw new DirectError('DUPLICATE_SUBMISSION', 'unknown'); }
@@ -154,34 +194,41 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
         // An interrupted reply is settled by reading the conversation, never by resending.
         // A finished reply without a whole file gets one more free look (a download may have
         // failed, or the stream may have carried less than the stored conversation).
-        // A usage-limit refusal is final, so it needs no second look.
+        // A usage-limit refusal is final, so it needs no second look. A failed download gets two.
         const attempts = reply.state === 'pending' ? settleAttempts
-          : ['failed', 'incomplete'].includes(reply.state) && missing(reply) !== 'TOOL_LIMIT' ? 1 : 0;
+          : reply.state === 'downloadFailed' ? 2 : ['failed', 'incomplete'].includes(reply.state) && missing(reply) !== 'TOOL_LIMIT' ? 1 : 0;
         for (let attempt = 0; attempt < attempts; attempt++) {
-          await delay(attempt ? settleDelayMs : Math.min(settleDelayMs, 3000), null, { signal });
           let latest;
-          try { latest = await read(stage, conversation); } catch (error) {
-            if (signal?.aborted) throw error;
-            continue;
+          try {
+            await delay(attempt ? settleDelayMs : Math.min(settleDelayMs, 3000), null, { signal });
+            latest = await turn.step(() => read(stage, conversation));
+          } catch (error) {
+            // Stopped while looking. Only an unfinished reply leaves the outcome open.
+            if (!signal?.aborted) continue;
+            if (reply.state === 'pending') throw new DirectError('WORKER_TIMEOUT', 'unknown');
+            break;
           }
           const waiting = reply.state === 'pending';
-          if (latest.state !== 'pending') reply = latest;
-          if (!waiting || latest.state !== 'pending') break;
+          // Once a file is known to exist, a look that does not see it takes nothing back.
+          const lost = reply.state === 'downloadFailed';
+          if (lost ? latest.state === 'done' : latest.state !== 'pending') {
+            // A second look that carries no words must not erase the ones already heard.
+            reply = latest.state !== 'done' && !latest.notice ? { ...latest, notice: reply.notice } : latest;
+          }
+          if (lost ? reply.state === 'done' : !waiting || latest.state !== 'pending') break;
         }
         if (reply.state === 'pending') throw new DirectError('WORKER_TIMEOUT', 'unknown');
-        if (reply.state !== 'done') {
-          throw new DirectError(missing(reply), 'completed');
-        }
-        return build(feature, input, reply, stage, writeArtifact, 'completed');
+        if (reply.state === 'downloadFailed') throw undownloaded(reply, 'completed');
+        if (reply.state !== 'done') throw undelivered(reply, 'completed');
+        return finished(feature, input, reply, stage, writeArtifact);
       });
     } catch (error) {
-      if (error?.remoteState === 'unknown') uncertain.add(id);
+      turn.failed(error);
       throw error;
     } finally {
-      observations.delete(id);
-      running.delete(id);
+      turn.end();
     }
   }
 
-  return { execute };
+  return { execute, recall };
 }

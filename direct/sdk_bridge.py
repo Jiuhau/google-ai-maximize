@@ -227,15 +227,19 @@ class DirectClient(GeminiClient):
             await super()._fetch_usage_info()
 
 
-def reply_deadline(client, chat, hold=None):
+def reply_deadline(client, chat, hold=None, opened=None):
     """When the reply being received may be left, as a callable for BoundSession.deadline.
 
     A turn is over once Google has saved it (it hands out the conversation context) and marked
     every candidate of it finished. With `hold`, a rendering that continues on Google's side is
     left that many seconds after its conversation is known; the rest is read back later.
+
+    `opened(cid)` is called once Google has taken the message: it named the new conversation or,
+    in an existing one, began to answer.
     """
     clock = asyncio.get_running_loop().time
     before, context, known = set(client.candidates or ()), chat.metadata[9], None
+    existing = chat.cid
 
     def deadline():
         nonlocal known
@@ -244,6 +248,8 @@ def reply_deadline(client, chat, hold=None):
         fresh = [value for key, value in (client.candidates or {}).items() if key not in before]
         if fresh:
             timing.mark("answer")
+        if opened and chat.cid and (fresh or not existing):
+            opened(chat.cid)
         if (fresh and chat.metadata[9] and chat.metadata[9] != context
                 and all(get_nested_value(value, [8, 0]) == 2 for value in fresh)):
             timing.mark("finished")
@@ -381,7 +387,7 @@ async def send_once(client, chat, prompt, before_post, *, deep_research=False, f
     session.before_post = before_post
     session.before_upload = before_post if files else None
     session.uploads = len(files or ())
-    session.deadline = reply_deadline(client, chat, hold)
+    session.deadline = reply_deadline(client, chat, hold, getattr(before_post, "opened", None))
     client.generating = True
     if deep_research:
         client.research_cid = chat.cid or None

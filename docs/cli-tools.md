@@ -1,0 +1,466 @@
+# 各工具的字段和示例
+
+本页由 `src/cli-help.js` 生成（`node src/cli-help.js`），不要手改。命令行里 `node src/main.js help <工具名> [操作]` 给出同样的内容。
+上手步骤见[服务已经在运行，怎么用 CLI](cli-quickstart.md)。
+
+示例在项目目录里执行，PowerShell 5.1、7 和 Git Bash 通用。PowerShell 里先执行：
+
+```powershell
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)      # 发中文必须；PowerShell 5.1 每个新窗口执行一次
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8        # 要用变量接住输出或接 ConvertFrom-Json 时再加
+```
+
+- `requestId` 每个新请求换一个。照抄示例第二次执行，拿到的是上一次的任务；换了内容没换号会报 `Conflicting request ID`。
+- 两种 `get` 不一样：`node src/main.js get <任务号>` 用 `run` 返回的 `id` 查任务；工具的 `get` 操作用对象 ID（`videoId`、`canvasId` 等）让服务回读 Gemini 上的成品。
+- 下面的字段是本机订阅直连账号实际接受的。
+
+## test.echo
+
+回显文字，用来验证服务和命令行。耗时：立刻完成，不耗额度，适合先验证环境。
+
+run 直接给出结果；返回的 id 是任务号，可用 get <任务号> 再查。
+
+| 操作 | 必填 | 可选 |
+| --- | --- | --- |
+| `run` | `text` | `delayMs`、`writeFile`、`requestId` |
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `text` | 文本 | 要回显的文字 |
+| `delayMs` | 整数，0–60000 | 先等多少毫秒 |
+| `writeFile` | true / false | 同时写一个文本文件 |
+| `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+
+```powershell
+'{"text":"你好"}' | node src/main.js run test.echo - --wait
+```
+
+## gemini.chat
+
+新建对话或继续已有会话。耗时：10–60 秒。
+
+续聊：conversationId 填上次的 result.conversationId，expectedTurnId 填上次的 result.turnId。
+
+| 操作 | 必填 | 可选 |
+| --- | --- | --- |
+| `new` | `requestId`、`prompt` | `accountId`、`model` |
+| `continue` | `requestId`、`conversationId`、`prompt`、`expectedTurnId` | `accountId`、`model` |
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `prompt` | 文本 | 要 Gemini 做什么 |
+| `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
+| `model` | 只能是 Auto | 模型名，一般不填；直连账号只能是 Auto |
+| `conversationId` | 文本 | 上次结果的 result.conversationId |
+| `expectedTurnId` | 文本 | 上次结果的 result.turnId |
+
+- `new`：model 只能 Auto
+- `continue`：model 只能 Auto
+
+```powershell
+'{"operation":"new","requestId":"chat-001","prompt":"用一句话介绍你自己"}' | node src/main.js run gemini.chat - --wait
+'{"operation":"continue","requestId":"chat-002","conversationId":"<result.conversationId>","expectedTurnId":"<result.turnId>","prompt":"再详细一点"}' | node src/main.js run gemini.chat - --wait
+```
+
+## gemini.search
+
+联网查询并返回可追溯来源。耗时：10–20 秒。
+
+回答在 result.text，链接在 result.sources。
+
+| 操作 | 必填 | 可选 |
+| --- | --- | --- |
+| `search` | `requestId`、`query` | `accountId`、`model`、`language`、`domains`、`dateFrom`、`dateTo`、`maxSources` |
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `query` | 文本 | 要查的问题 |
+| `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
+| `model` | 只能是 Auto | 模型名，一般不填；直连账号只能是 Auto |
+| `language` | 文本 | 希望的回答语言，不保证 |
+| `domains` | 数组（每项文本） | 只要这些网站，如 ["microsoft.com"]，不保证 |
+| `dateFrom` | 文本 | 起始日期 YYYY-MM-DD，不保证 |
+| `dateTo` | 文本 | 截止日期 YYYY-MM-DD，不保证 |
+| `maxSources` | 整数，≥1 | 最多列几个来源链接 |
+
+- `search`：model 只能 Auto；domains/dateFrom/dateTo/maxSources/language 以提示词要求实现，Google 不保证遵守；sources 只列 domains 内的链接且总数不超过 maxSources，其余放 unverifiedSources；直连来源没有发布日期，带 dateFrom/dateTo 时链接全部在 unverifiedSources
+
+```powershell
+'{"operation":"search","requestId":"search-001","query":"Windows 11 最新正式版版本号"}' | node src/main.js run gemini.search - --wait
+```
+
+## gemini.research
+
+制定、确认和执行深度调研计划，查询或导出报告。耗时：4–9 分钟，个别更久。run 会自动确认计划并等到报告完成。
+
+get、status、followUp 的 researchId 填 result.researchId（还在跑时看 progress.researchId），不是任务号。报告在 result.reportText。
+
+| 操作 | 必填 | 可选 |
+| --- | --- | --- |
+| `run` | `requestId`、`topic` | `accountId`、`requirements`、`model` |
+| `followUp` | `requestId`、`researchId`、`expectedTurnId`、`prompt` | `accountId`、`model` |
+| `status` | `researchId` | `accountId`、`requestId` |
+| `get` | `researchId` | `accountId`、`requestId`、`versionId` |
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `topic` | 文本 | 调研主题 |
+| `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
+| `requirements` | 文本 | 对报告的额外要求 |
+| `model` | 只能是 Auto | 模型名，一般不填；直连账号只能是 Auto |
+| `researchId` | 文本 | 调研结果的 result.researchId（还在跑时看 progress.researchId），不是任务号 |
+| `expectedTurnId` | 文本 | 上次结果的 result.turnId |
+| `prompt` | 文本 | 要 Gemini 做什么 |
+| `versionId` | 文本 | 要读哪个版本，取结果里的 versionId |
+
+- `run`：自动确认计划并等到报告完成，通常 4–9 分钟，个别更久；进行中的任务 progress 含 researchId，中断后用 get 回读，不要重发；model 只能 Auto；topic 与 requirements 合计不超过 32000 字节
+- `followUp`：expectedTurnId 取上次结果的 turnId；model 只能 Auto
+
+```powershell
+'{"operation":"run","requestId":"research-001","topic":"2026 年 Windows 11 功能更新摘要"}' | node src/main.js run gemini.research - --wait
+'{"operation":"followUp","requestId":"research-002","researchId":"<result.researchId>","expectedTurnId":"<result.turnId>","prompt":"列出三个要点"}' | node src/main.js run gemini.research - --wait
+'{"operation":"status","researchId":"<result.researchId>"}' | node src/main.js run gemini.research - --wait
+'{"operation":"get","researchId":"<result.researchId>"}' | node src/main.js run gemini.research - --wait
+```
+
+本机订阅直连账号不支持（只有网页账号实现过），现在调用会被拒：`plan`、`revisePlan`、`confirmPlan`、`cancel`、`export`。
+
+## gemini.analyze
+
+分析指定文件或来源，并继续材料分析会话。耗时：实测约 30 秒。
+
+followUp 的 conversationId、expectedTurnId 取上次的 result.conversationId、result.turnId，并再给一次同一个文件。
+
+| 操作 | 必填 | 可选 |
+| --- | --- | --- |
+| `analyze` | `requestId`、`prompt`、`inputRefs` | `accountId`、`model`、`language`、`outputFormat` |
+| `followUp` | `requestId`、`conversationId`、`expectedTurnId`、`prompt`、`inputRefs` | `accountId`、`outputFormat`、`language` |
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `prompt` | 文本 | 要 Gemini 做什么 |
+| `inputRefs` | 数组（每项文本，正好 1 项） | 一个本机 TXT（≤64 KiB）、PDF 或 PNG（≤4 MiB）的绝对路径，或素材引用 |
+| `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
+| `model` | 只能是 Auto | 模型名，一般不填；直连账号只能是 Auto |
+| `language` | 文本 | 希望的回答语言，不保证 |
+| `outputFormat` | 只能是 text / json / table | 回答格式 |
+| `conversationId` | 文本 | 上次结果的 result.conversationId |
+| `expectedTurnId` | 文本 | 上次结果的 result.turnId |
+
+- `analyze`：inputRefs 至少一项非空；直连账号只收一个 inputRefs，可直接填本机 TXT/PDF/PNG 绝对路径；model 只能 Auto；文件限 TXT 64 KiB、PDF/PNG 4 MiB；outputFormat=table 时 data.answer 是 Markdown 表格
+- `followUp`：直连账号须再次给出同一个文件的 inputRefs；outputFormat=table 时 data.answer 是 Markdown 表格
+
+```powershell
+'{"operation":"analyze","requestId":"analyze-001","prompt":"总结这份文件","inputRefs":["C:\\work\\notes.txt"]}' | node src/main.js run gemini.analyze - --wait
+'{"operation":"followUp","requestId":"analyze-002","conversationId":"<result.conversationId>","expectedTurnId":"<result.turnId>","prompt":"把第二点展开","inputRefs":["C:\\work\\notes.txt"]}' | node src/main.js run gemini.analyze - --wait
+```
+
+## gemini.image
+
+生成、编辑或融合图片。耗时：约 45 秒。
+
+图片文件路径在 result.artifacts。改图或融合前，先用 node src/assets-cli.js import <账号> <文件> 导入素材拿到 ref。只有取件失败时才用 get，imageId 取报错或 progress 里的。
+
+| 操作 | 必填 | 可选 |
+| --- | --- | --- |
+| `generate` | `requestId`、`prompt` | `accountId`、`count`、`model` |
+| `edit` | `requestId`、`imageRef`、`prompt` | `accountId`、`count`、`expectedVersionId` |
+| `blend` | `requestId`、`imageRefs`、`prompt` | `accountId`、`count`、`model` |
+| `get` | `imageId` | `accountId`、`requestId` |
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `prompt` | 文本 | 要 Gemini 做什么 |
+| `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
+| `count` | 只能是 1 | 张数 |
+| `model` | 只能是 Auto | 模型名，一般不填；直连账号只能是 Auto |
+| `imageRef` | 文本 | 要改的图片素材引用（先用 assets-cli.js 导入） |
+| `expectedVersionId` | 文本 | 最近一次结果的 versionId |
+| `imageRefs` | 数组（每项文本） | 图片素材引用数组（先用 assets-cli.js 导入） |
+| `imageId` | 文本 | 取件失败时报错和 progress.imageId 里的编号，不是任务号 |
+
+- `generate`：model 只能 Auto；每次 1 张；比例、尺寸要求只能写进 prompt，不保证
+- `edit`：编辑已有成品须 expectedVersionId；每次 1 张；图片须是已导入素材的 ref，不收本机路径
+- `blend`：imageRefs 至少两项；model 只能 Auto；每次 1 张，imageRefs 2–4 项；图片须是已导入素材的 ref，不收本机路径
+- `get`：仅直连账号：生成成功但取件失败时，按报错里的 imageId 重新下载，不重新生成
+
+```powershell
+'{"operation":"generate","requestId":"image-001","prompt":"一只在窗台上睡觉的橘猫，水彩风"}' | node src/main.js run gemini.image - --wait
+'{"operation":"edit","requestId":"image-002","imageRef":"<素材 ref>","prompt":"把背景换成夜晚"}' | node src/main.js run gemini.image - --wait
+'{"operation":"blend","requestId":"image-003","imageRefs":["<素材 ref 1>","<素材 ref 2>"],"prompt":"把两张图融合成一张海报"}' | node src/main.js run gemini.image - --wait
+'{"operation":"get","imageId":"<progress.imageId>"}' | node src/main.js run gemini.image - --wait
+```
+
+## gemini.video
+
+生成、编辑视频或原生 GIF。耗时：75–105 秒，最多等 10 分钟。
+
+get 的 videoId 填结果的 result.videoId（任务 interrupted 时看 progress.videoId），只回读，不重新生成。
+
+| 操作 | 必填 | 可选 |
+| --- | --- | --- |
+| `generate` | `requestId`、`prompt` | `accountId`、`aspectRatio`、`model` |
+| `get` | `videoId` | `accountId`、`requestId` |
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `prompt` | 文本 | 要 Gemini 做什么 |
+| `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
+| `aspectRatio` | 只能是 16:9 / 9:16 | 宽:高，如 16:9 |
+| `model` | 只能是 Auto | 模型名，一般不填；直连账号只能是 Auto |
+| `videoId` | 文本 | 结果的 result.videoId（任务没成时看 progress.videoId），不是任务号 |
+
+- `generate`：model 只能 Auto；prompt 不超过 8000 字节
+- `get`：直连账号按 videoId 回读成片，不重新生成；生成任务以 interrupted 结束时表示结果未定，用 progress 里的 videoId 回读
+
+```powershell
+'{"operation":"generate","requestId":"video-001","prompt":"海浪拍打礁石"}' | node src/main.js run gemini.video - --wait
+'{"operation":"get","videoId":"<result.videoId>"}' | node src/main.js run gemini.video - --wait
+```
+
+本机订阅直连账号不支持（只有网页账号实现过），现在调用会被拒：`edit`、`gif`。
+
+## gemini.music
+
+生成歌曲或纯音乐。耗时：90–100 秒，最多等 10 分钟。成品是 MP3。
+
+get 的 musicId 填结果的 result.musicId（任务 interrupted 时看 progress.musicId），只回读，不重新生成。
+
+| 操作 | 必填 | 可选 |
+| --- | --- | --- |
+| `song` | `requestId`、`prompt` | `accountId`、`language`、`genre`、`model` |
+| `instrumental` | `requestId`、`prompt` | `accountId`、`genre`、`model` |
+| `get` | `musicId` | `accountId`、`requestId` |
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `prompt` | 文本 | 要 Gemini 做什么 |
+| `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
+| `language` | 文本 | 希望的回答语言，不保证 |
+| `genre` | 文本 | 曲风，不保证 |
+| `model` | 只能是 Auto | 模型名，一般不填；直连账号只能是 Auto |
+| `musicId` | 文本 | 结果的 result.musicId（任务没成时看 progress.musicId），不是任务号 |
+
+- `song`：model 只能 Auto；genre/language 以提示词要求实现，不保证；歌词、时长要求只能写进 prompt；prompt 不超过 8000 字节
+- `instrumental`：model 只能 Auto；genre 以提示词要求实现，不保证；prompt 不超过 8000 字节
+- `get`：直连账号按 musicId 回读成片，不重新生成；生成任务以 interrupted 结束时表示结果未定，用 progress 里的 musicId 回读
+
+```powershell
+'{"operation":"song","requestId":"music-001","prompt":"一首关于秋天的短歌"}' | node src/main.js run gemini.music - --wait
+'{"operation":"instrumental","requestId":"music-002","prompt":"一段很短的轻松钢琴曲"}' | node src/main.js run gemini.music - --wait
+'{"operation":"get","musicId":"<result.musicId>"}' | node src/main.js run gemini.music - --wait
+```
+
+## gemini.podcast
+
+基于一份深度调研报告生成音频概览；可能要等几十分钟，目前 Google 端成功率低。耗时：要等几十分钟，Google 端成功率低；本机正式服务目前关闭了它。
+
+generate 的 researchId 取做完的调研结果；get 的 podcastId 取结果或 progress 里的 podcastId。
+
+| 操作 | 必填 | 可选 |
+| --- | --- | --- |
+| `generate` | `requestId`、`researchId` | `accountId`、`model` |
+| `get` | `podcastId` | `accountId`、`requestId` |
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `researchId` | 文本 | 调研结果的 result.researchId（还在跑时看 progress.researchId），不是任务号 |
+| `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
+| `model` | 只能是 Auto | 模型名，一般不填；直连账号只能是 Auto |
+| `podcastId` | 文本 | 结果的 result.podcastId（任务没成时看 progress.podcastId），不是任务号 |
+
+- `generate`：model 只能 Auto；只能用本服务做过的调研 researchId；通常数分钟到数十分钟，中断后用 get 回读，不要重发
+
+```powershell
+'{"operation":"generate","requestId":"podcast-001","researchId":"<调研的 result.researchId>"}' | node src/main.js run gemini.podcast - --wait
+'{"operation":"get","podcastId":"<result.podcastId>"}' | node src/main.js run gemini.podcast - --wait
+```
+
+## gemini.canvas
+
+创建、更新和查看 Canvas 及其版本。耗时：约 30 秒。
+
+get 的 canvasId 填结果的 result.canvasId。正文在 result.content，文件路径在 result.artifacts。
+
+| 操作 | 必填 | 可选 |
+| --- | --- | --- |
+| `create` | `requestId`、`kind`、`prompt` | `accountId`、`model`、`language`、`title` |
+| `get` | `canvasId` | `accountId`、`requestId`、`versionId` |
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `kind` | 只能是 document / code / app | create 必填：document 文档、code 代码、app 网页应用 |
+| `prompt` | 文本 | 要 Gemini 做什么 |
+| `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
+| `model` | 只能是 Auto | 模型名，一般不填；直连账号只能是 Auto |
+| `language` | 文本 | 希望的回答语言，不保证 |
+| `title` | 文本 | 标题 |
+| `canvasId` | 文本 | 画布结果的 result.canvasId，不是任务号 |
+| `versionId` | 文本 | 要读哪个版本，取结果里的 versionId |
+
+- `create`：model 只能 Auto
+
+```powershell
+'{"operation":"create","requestId":"canvas-001","kind":"app","prompt":"一个单文件网页计数器"}' | node src/main.js run gemini.canvas - --wait
+'{"operation":"get","canvasId":"<result.canvasId>"}' | node src/main.js run gemini.canvas - --wait
+```
+
+本机订阅直连账号不支持（只有网页账号实现过），现在调用会被拒：`update`、`versions`。
+
+## gemini.slides
+
+创建、修改和导出演示文稿。耗时：约 25 秒，页数多时更久。交付画布源码，不是 PPTX 或 PDF。
+
+get 的 presentationId 填结果的 result.presentationId。
+
+| 操作 | 必填 | 可选 |
+| --- | --- | --- |
+| `create` | `requestId`、`prompt` | `accountId`、`model`、`language`、`title`、`slideCount`、`theme` |
+| `get` | `presentationId` | `accountId`、`requestId`、`versionId` |
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `prompt` | 文本 | 要 Gemini 做什么 |
+| `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
+| `model` | 只能是 Auto | 模型名，一般不填；直连账号只能是 Auto |
+| `language` | 文本 | 希望的回答语言，不保证 |
+| `title` | 文本 | 标题 |
+| `slideCount` | 整数，≥1 | 页数（写进提示词，实际页数可能不同） |
+| `theme` | 文本 | 主题风格 |
+| `presentationId` | 文本 | 幻灯片结果的 result.presentationId，不是任务号 |
+| `versionId` | 文本 | 要读哪个版本，取结果里的 versionId |
+
+- `create`：model 只能 Auto
+
+```powershell
+'{"operation":"create","requestId":"slides-001","prompt":"三页：本周工作总结","slideCount":3}' | node src/main.js run gemini.slides - --wait
+'{"operation":"get","presentationId":"<result.presentationId>"}' | node src/main.js run gemini.slides - --wait
+```
+
+本机订阅直连账号不支持（只有网页账号实现过），现在调用会被拒：`update`、`versions`、`export`。
+
+## gemini.learning
+
+生成故事书、测验或学习卡片。耗时：20–70 秒，故事书更久。
+
+题目、卡片和故事页直接在结果里。取件失败时用 get 重新取，learningId 取报错或 progress 里的。
+
+| 操作 | 必填 | 可选 |
+| --- | --- | --- |
+| `storybook` | `requestId`、`prompt` | `accountId`、`ageRange`、`pageCount`、`language` |
+| `quiz` | `requestId`、`prompt` | `accountId`、`questionCount`、`questionTypes`、`difficulty`、`language` |
+| `flashcards` | `requestId`、`prompt` | `accountId`、`cardCount`、`language` |
+| `get` | `learningId` | `accountId`、`requestId` |
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `prompt` | 文本 | 要 Gemini 做什么 |
+| `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
+| `ageRange` | 文本 | 适读年龄，如 8-10 |
+| `pageCount` | 整数，1–10 | 页数 |
+| `language` | 文本 | 希望的回答语言，不保证 |
+| `questionCount` | 整数，1–50 | 题数（默认 5） |
+| `questionTypes` | 数组（每项只能是 singleChoice / multipleChoice / trueFalse / shortAnswer） | 题型（默认单选） |
+| `difficulty` | 只能是 easy / medium / hard | 难度 |
+| `cardCount` | 整数，1–100 | 卡片数（默认 10） |
+| `learningId` | 文本 | 结果的 result.learningId（取件失败时看 progress.learningId），不是任务号 |
+
+- `storybook`：prompt 不超过 16000 字节
+- `quiz`：prompt 不超过 16000 字节
+- `flashcards`：prompt 不超过 16000 字节
+- `get`：仅直连账号：生成成功但取件失败时，按报错里的 learningId 重新取件，不重新生成
+
+```powershell
+'{"operation":"storybook","requestId":"story-001","prompt":"小刺猬学过马路","pageCount":3}' | node src/main.js run gemini.learning - --wait
+'{"operation":"quiz","requestId":"quiz-001","prompt":"光合作用基础","questionCount":5}' | node src/main.js run gemini.learning - --wait
+'{"operation":"flashcards","requestId":"cards-001","prompt":"常见 HTTP 状态码","cardCount":5}' | node src/main.js run gemini.learning - --wait
+'{"operation":"get","learningId":"<progress.learningId>"}' | node src/main.js run gemini.learning - --wait
+```
+
+## gemini.agent
+
+启动多步任务、确认操作、补充输入或查询取消。耗时：没有统计。start 需要先用 consent-cli.js 做一次本地授权（见 docs/consent.md）。
+
+status、get 的 agentId 填结果的 result.agentId。
+
+| 操作 | 必填 | 可选 |
+| --- | --- | --- |
+| `start` | `requestId`、`goal` | `accountId`、`constraints`、`model` |
+| `status` | `agentId` | `accountId`、`requestId` |
+| `get` | `agentId` | `accountId`、`requestId` |
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `goal` | 文本 | 要完成的任务 |
+| `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
+| `constraints` | 文本 | 限制条件 |
+| `model` | 只能是 Auto | 模型名，一般不填；直连账号只能是 Auto |
+| `agentId` | 文本 | 多步任务结果的 result.agentId，不是任务号 |
+
+- `start`：model 只能 Auto；限定网站等要求只能写进 constraints，不保证；goal 与 constraints 合计不超过 32000 字节
+
+```powershell
+'{"operation":"start","requestId":"agent-001","goal":"整理三款降噪耳机的公开参数"}' | node src/main.js run gemini.agent - --wait
+'{"operation":"status","agentId":"<result.agentId>"}' | node src/main.js run gemini.agent - --wait
+'{"operation":"get","agentId":"<result.agentId>"}' | node src/main.js run gemini.agent - --wait
+```
+
+本机订阅直连账号不支持（只有网页账号实现过），现在调用会被拒：`confirmAction`、`provideInput`、`cancel`。
+
+## gemini.schedule
+
+创建、查看、修改和管理云端定时任务。耗时：没有统计。新建、修改、暂停、恢复、删除需要先用 consent-cli.js 做一次本地授权（见 docs/consent.md）；新建还要账号已关联 Google Tasks。
+
+scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结果的 versionId。list 和 create 必须填 accountId（node src/accounts-cli.js list 查别名）。
+
+| 操作 | 必填 | 可选 |
+| --- | --- | --- |
+| `create` | `accountId`、`requestId`、`kind`、`prompt`、`timing` | `title` |
+| `list` | `accountId` | `requestId`、`kind`、`state`、`limit` |
+| `get` | `scheduleId` | `accountId`、`requestId` |
+| `update` | `requestId`、`scheduleId`、`expectedVersionId`、`changes` | `accountId` |
+| `pause` | `requestId`、`scheduleId`、`expectedVersionId` | `accountId` |
+| `resume` | `requestId`、`scheduleId`、`expectedVersionId` | `accountId` |
+| `delete` | `requestId`、`scheduleId`、`expectedVersionId` | `accountId` |
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `accountId` | 文本 | 账号别名；create、list 必填 |
+| `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `kind` | 只能是 chat；只能是 chat / tasks | 直连账号只支持 chat（提醒） |
+| `prompt` | 文本 | 要 Gemini 做什么 |
+| `timing` | 对象 | 执行时间，如 {"mode":"once","runAt":"2027-01-05T09:00:00+08:00"}；runAt 须晚于现在且秒为 00，时区默认 Asia/Shanghai |
+| `title` | 文本 | 标题 |
+| `state` | 只能是 active / paused / deleted | 按状态筛选 |
+| `limit` | 整数，≥1 | 每页条数 |
+| `scheduleId` | 文本 | 计划任务的 scheduleId（创建或 list 的结果里），不是任务号 |
+| `expectedVersionId` | 文本 | 最近一次结果的 versionId |
+| `changes` | 对象 | 要改的内容，title、prompt、timing 至少一项 |
+
+- `create`：只支持 kind=chat；只支持单次计划：timing.mode=once，runAt 须晚于现在 1 分钟以上且秒为 00
+- `list`：结果不分页
+- `update`：changes 只收 title/prompt/timing，至少一项；只支持单次计划：timing.mode=once，runAt 须晚于现在 1 分钟以上且秒为 00
+
+```powershell
+'{"operation":"create","requestId":"schedule-001","accountId":"<账号别名>","kind":"chat","prompt":"提醒我交周报","timing":{"mode":"once","runAt":"2027-01-05T09:00:00+08:00"}}' | node src/main.js run gemini.schedule - --wait
+'{"operation":"list","accountId":"<账号别名>"}' | node src/main.js run gemini.schedule - --wait
+'{"operation":"get","scheduleId":"<scheduleId>"}' | node src/main.js run gemini.schedule - --wait
+'{"operation":"update","requestId":"schedule-002","scheduleId":"<scheduleId>","expectedVersionId":"<versionId>","changes":{"title":"交周报"}}' | node src/main.js run gemini.schedule - --wait
+'{"operation":"pause","requestId":"schedule-003","scheduleId":"<scheduleId>","expectedVersionId":"<versionId>"}' | node src/main.js run gemini.schedule - --wait
+'{"operation":"resume","requestId":"schedule-004","scheduleId":"<scheduleId>","expectedVersionId":"<versionId>"}' | node src/main.js run gemini.schedule - --wait
+'{"operation":"delete","requestId":"schedule-005","scheduleId":"<scheduleId>","expectedVersionId":"<versionId>"}' | node src/main.js run gemini.schedule - --wait
+```
+
+本机订阅直连账号不支持（只有网页账号实现过），现在调用会被拒：`history`。

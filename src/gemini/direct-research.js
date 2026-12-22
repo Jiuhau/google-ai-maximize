@@ -6,6 +6,8 @@ import { validateSnapshot } from './features/research.js';
 export const research = 'gemini.research';
 export const researchOperations = Object.freeze(['run', 'followUp', 'status', 'get']);
 
+export const researchPrompt = ({ topic, requirements }) => [topic, requirements].filter(Boolean).join('\n\n').trim();
+
 // Turn a worker reply into the same shape as the browser research adapter. The
 // conversation is the native research object here: Google exposes no separate task ID.
 export function researchResult(value, invalid) {
@@ -39,11 +41,11 @@ export function createResearch(home, { run, probe, authorize, DirectError, diagn
       input: { operation: 'read', externalConversationId } }, signal), invalid('notStarted'));
   }
 
-  async function settle(account, id, signal, pendingState) {
+  async function settle(account, id, signal, pendingState, turn) {
     let latest;
     for (let attempt = 0; attempt < 6; attempt++) {
       await delay(attempt ? settleDelayMs : Math.min(settleDelayMs, 3000), null, { signal });
-      try { latest = await read(account, id, signal); } catch (error) {
+      try { latest = await turn.step(() => read(account, id, signal)); } catch (error) {
         if (signal?.aborted) throw error;
         continue;
       }
@@ -52,33 +54,45 @@ export function createResearch(home, { run, probe, authorize, DirectError, diagn
     return latest;
   }
 
-  async function start(account, input, report, model, { signal, taskId, beforeSend, beforeConfirm, checkpoint }) {
+  async function start(account, input, report, model, { signal, taskId, beforeSend, beforeConfirm, checkpoint }, turn) {
     const receipt = createReceipt(home, taskId);
-    const send = (fields, guard) => run({ action: 'research', accountId: account.id,
-      expectedIdentity: account.identity, taskId, input: { requestId: input.requestId, ...fields } }, signal, guard);
+    const send = (fields, guard, bind) => run({ action: 'research', accountId: account.id,
+      expectedIdentity: account.identity, taskId, input: { requestId: input.requestId, ...fields } }, signal, guard,
+    turn.opens(bind));
     const allow = callback => {
       const allowed = callback();
       if (allowed?.then) Promise.resolve(allowed).catch(() => {});
       if (allowed === false || allowed?.then) throw new DirectError('NOT_AUTHORIZED');
     };
-    const prompt = [input.topic, input.requirements].filter(Boolean).join('\n\n').trim();
+    const prompt = researchPrompt(input);
     const sent = await send({ operation: 'plan', prompt, model }, () => {
       authorize(report, model, 'run');
       allow(beforeSend);
       try { receipt.begin(undefined, model); } catch { throw new DirectError('DUPLICATE_SUBMISSION', 'unknown'); }
-    });
+    }, conversation => receipt.bind(conversation));
     let plan = researchResult(sent, invalid('unknown'));
     const id = plan.externalConversationId;
     try { receipt.bind(id); } catch { throw new DirectError('DUPLICATE_SUBMISSION', 'unknown'); }
     // The conversation must be findable again before anything else can go wrong.
     checkpoint?.(plan);
     if (plan.researchState === 'planning') {
-      plan = await settle(account, id, signal, 'planning') ?? plan;
+      plan = await settle(account, id, signal, 'planning', turn) ?? plan;
       if (plan.researchState === 'planning') throw new DirectError('WORKER_TIMEOUT', 'unknown');
       checkpoint?.(plan);
     }
     if (plan.researchState !== 'awaitingConfirmation') return plan;
 
+    // Other work may have used the account while the plan was being written: wait for a turn again.
+    try {
+      return await turn.step(() => confirm(account, input, model, plan, { signal, beforeConfirm, allow, send, turn }), true);
+    } catch (error) {
+      if (signal?.aborted || error?.remoteState === 'unknown') throw error;
+      return { ...plan, notice: '计划已生成，调研未开始。' + (diagnostic(error) ?? '') };
+    }
+  }
+
+  async function confirm(account, input, model, plan, { signal, beforeConfirm, allow, send, turn }) {
+    const id = plan.externalConversationId;
     let confirmed;
     try {
       // Planning outlives the first quota sample, so the second message needs its own.
@@ -96,7 +110,7 @@ export function createResearch(home, { run, probe, authorize, DirectError, diagn
       confirmed = { researchState: 'unknown' };
     }
     if (confirmed.researchState === 'unknown') {
-      confirmed = await settle(account, id, signal, 'unknown');
+      confirmed = await settle(account, id, signal, 'unknown', turn);
       if (!confirmed || confirmed.researchState === 'unknown') throw new DirectError('WORKER_TIMEOUT', 'unknown');
     }
     const { planId, planText, versionId } = plan;

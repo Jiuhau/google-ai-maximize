@@ -1,8 +1,8 @@
 # 直连联网搜索和文件分析
 
-`gemini.search` 和 `gemini.analyze` 在 `transport=gemini-webapi` 账号上走 SDK。每次调用发送一条普通对话消息，消耗订阅的对话额度。发送前的额度、扣费关闭、账号绑定检查和 `requestId` 防重与聊天相同，回复丢失时账号保持未决，不重发。
+`gemini.search` 和 `gemini.analyze` 在 `transport=gemini-webapi` 账号上走 SDK。每次调用发送一条普通对话消息，消耗订阅的对话额度。发送前的额度、扣费关闭、账号绑定检查和 `requestId` 防重与聊天相同，回复丢失时不重发，对话号未知时账号保持未决。
 
-三个操作各自登记验收后才能使用：
+字段表见[这里](cli-tools.md#geminisearch)。三个操作各自登记验收后才能使用：
 
 ```powershell
 node src/accounts-cli.js accept personal gemini.search search --record <记录编号>
@@ -15,6 +15,7 @@ node src/main.js tool gemini.analyze on
 ## 搜索
 
 ```powershell
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 '{"operation":"search","requestId":"search-001","query":"Windows 11 最新正式版版本号"}' | node src/main.js run gemini.search -
 ```
 
@@ -40,11 +41,12 @@ node src/main.js tool gemini.analyze on
 
 ## 等待与中断
 
-联网搜索期间 Google 可能长时间不发数据（实测静默 34 秒）。SDK 默认 90 秒无数据就断开，搜索和分析放宽到 180 秒，整次生成最多 240 秒。仍被掐断时返回 `REPLY_LOST`，远端结果未知，账号保持未决，和聊天一样需要本人核对后处理。Google 明确回复额度用尽时返回 `QUOTA_EXHAUSTED`，不留未决。
+联网搜索期间 Google 可能长时间不发数据（实测静默 34 秒）。SDK 默认 90 秒无数据就断开，搜索和分析放宽到 180 秒，整次生成最多 240 秒。仍被掐断时返回 `REPLY_LOST`，不重发；对话号未知时账号保持未决，由后台[自动核对](accounts.md#未决提交)。Google 明确回复额度用尽时返回 `QUOTA_EXHAUSTED`，不留未决。
 
 ## 文件分析
 
 ```powershell
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 '{"operation":"analyze","requestId":"analyze-001","prompt":"图里写的数字是多少","inputRefs":["C:\\work\\shot.png"]}' | node src/main.js run gemini.analyze -
 ```
 

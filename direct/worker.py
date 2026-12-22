@@ -16,9 +16,19 @@ import cleanup
 import features
 import longrun
 import media
+import reconcile
 import research
 import timing
 from vault import Failure, Vault, digest, valid
+
+
+# Signing in, reading the quota and preparing a request normally take 2-4 s. Together they may
+# take this long, then the request ends as not started. Generation has its own limits.
+PREPARE = {"probe": 60}
+PREPARE_SUBMIT = 90
+
+# Set once a request of this process has left: from then on an unexpected error is never "not started".
+posted = False
 
 
 def now():
@@ -128,19 +138,44 @@ async def dispatch_gate(client, vault, state, expected, key, mark=lambda: None):
     async def refresh():
         # An upload can outlast the 15 s snapshot. Observe again before generating.
         nonlocal sample
+        client.preparing.reschedule(asyncio.get_running_loop().time() + PREPARE_SUBMIT)
         sample = await usage(client, state["sid"])
 
     def before_post():
+        global posted
         # send_message can still perform a read before its POST. Recheck the
         # actual binding and snapshot at the transport boundary, under lock.
         check()
         mark()
         state["pending"] = key
         vault.save(state)
-        before_post.started = True
+        before_post.started = posted = True
+        client.preparing.reschedule(None)
 
-    before_post.started = False
-    before_post.check, before_post.refresh = check, refresh
+    def opened(cid):
+        """Google has the message and named its conversation, so the outcome can always be read.
+
+        The request is on record and never sent again; the account is free for the next one
+        while this process receives the rest of the reply.
+        """
+        if vault.announce is None or before_post.open or not valid(cid) or before_post.record(cid) is False:
+            return
+        state["requests"][key], state["pending"] = True, None
+        # Tells this conversation from one whose submission got lost, see reconcile.locate.
+        state.setdefault("opened", {})[cid] = key
+        try:
+            vault.give_back(state)
+        except Exception:  # keep the account until the reply is over, as without this step
+            state["pending"], vault.announce = key, None
+            del state["requests"][key], state["opened"][cid]
+            return
+        before_post.open = True
+        timing.mark("released")
+        vault.announce(cid)
+
+    before_post.started = before_post.open = False
+    before_post.record = lambda cid: None  # what a feature must keep to find its conversation again
+    before_post.check, before_post.refresh, before_post.opened = check, refresh, opened
     return before_post
 
 
@@ -186,15 +221,29 @@ async def submit(client, vault, state, data, previous, models, expected,
         raise Failure(code, "Generation outcome unknown. Do not resend.", "unknown") from None
 
 
-async def run(request):
+async def run(request, announce=None):
+    limit = asyncio.timeout(PREPARE.get(request.get("action"), PREPARE_SUBMIT) if isinstance(request, dict) else None)
+    try:
+        async with limit:
+            return await handle(request, limit, announce)
+    except TimeoutError:
+        if not limit.expired():
+            raise
+        raise Failure("SDK_TIMEOUT", "Account check timed out. Nothing was submitted.") from None
+
+
+async def handle(request, limit, announce=None):
     if not isinstance(request, dict) or request.get("action") not in (
-            "probe", "chat", "research", "search", "analyze", "delete", *features.ACTIONS, *longrun.ACTIONS):
+            "probe", "chat", "research", "search", "analyze", "delete", "reconcile", *features.ACTIONS, *longrun.ACTIONS):
         raise Failure("INVALID_REQUEST", "Unknown direct action.")
     feature = features.ACTIONS.get(request["action"])
     task = longrun.ACTIONS.get(request["action"])  # podcast, schedule, agent
     vault = Vault(request.get("accountId"))
     with vault.locked():
         state = vault.load()
+        vault.absorb(state)
+        # Only for messages that open a conversation or confirm a research plan (see direct.js).
+        vault.announce = announce if request.get("early") is True else None
         data = request.get("input")
         expected = request.get("expectedIdentity")
         if request["action"] != "probe":
@@ -202,6 +251,12 @@ async def run(request):
             attachment = None
             if request["action"] == "delete":
                 removals = cleanup.validate(data)
+            elif request["action"] == "reconcile":
+                reconcile.validate(data)
+                if data["operation"] == "release":
+                    return reconcile.release(vault, state, data["request"]["requestId"],
+                                             data.get("confirmed") is True)
+                stage = media.staging(request.get("stagingDir"))
             elif task:
                 task.validate(data, state)
                 # Only the podcast writes a file; the others get no directory.
@@ -221,6 +276,7 @@ async def run(request):
                 raise Failure("BINDING_CHANGED", "Account alias mismatch.")
         from sdk_bridge import authenticated_account
         async with authenticated_account(vault, state) as client:
+            client.preparing = limit
             models = {m.model_name: m for m in client.list_models() if m.is_available and m.model_name}
             if request["action"] == "probe":
                 sample = await usage(client, state["sid"])
@@ -232,6 +288,11 @@ async def run(request):
                                 "gemini.analyze": ["analyze", "followUp"],
                                 **features.capabilities(), **longrun.capabilities(),
                             }, **sample)
+            if request["action"] in ("delete", "reconcile") or data["operation"] in ("read", "finish"):
+                client.preparing.reschedule(None)  # nothing to send; the caller limits the whole read
+            if request["action"] == "reconcile":
+                context = media.Context(client, vault, state, data["request"], models, expected, stage, None)
+                return await reconcile.run(context, data, now)
             if request["action"] == "delete":
                 return await cleanup.run(client, state, removals)
             if task or feature:
@@ -258,19 +319,23 @@ async def run(request):
             return await submit(client, vault, state, data, previous, models, expected, **options)
 
 
-def process(request):
+def process(request, announce=None):
+    global posted
+    posted = False
     timing.reset()
-    reply = attempt(request)
+    reply = attempt(request, announce)
     timing.mark("done")
     return {**reply, "timing": dict(timing.stages)}
 
 
-def attempt(request):
+def attempt(request, announce=None):
     try:
-        return {"ok": True, "result": asyncio.run(run(request), loop_factory=asyncio.SelectorEventLoop)}
+        return {"ok": True, "result": asyncio.run(run(request, announce), loop_factory=asyncio.SelectorEventLoop)}
     except Failure as exc:
         return {"ok": False, "error": exc.error}
     except Exception:
+        if posted:
+            return {"ok": False, "error": Failure("UNCERTAIN", "Generation outcome unknown. Do not resend.", "unknown").error}
         return {"ok": False, "error": Failure("SDK_UNAVAILABLE", "SDK check failed.").error}
 
 
@@ -284,7 +349,11 @@ def main():
         request = json.loads(sys.stdin.buffer.readline().decode("utf-8"))
     except Exception:
         request = None
-    reply = process(request)
+
+    def announce(cid):
+        os.write(out, json.dumps(dict(event="opened", externalConversationId=cid)).encode() + b"\n")
+
+    reply = process(request, announce)
     with os.fdopen(out, "wb") as stream:
         stream.write(json.dumps(reply, ensure_ascii=False, allow_nan=False).encode() + b"\n")
 
