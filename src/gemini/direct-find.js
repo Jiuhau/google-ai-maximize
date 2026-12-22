@@ -4,7 +4,8 @@ import { verifyEvidence } from './features/analyze.js';
 export const search = 'gemini.search';
 export const analyze = 'gemini.analyze';
 
-// The SDK has no search, language or filter switch, so ask for all of them in the message itself.
+// The worker switches on Gemini's own search tool (direct/ask.py). Language and filters have no
+// switch, so they are asked for in the message; the request to search there is only a supplement.
 // One reply has a limited number of tool calls. Strict filters alone can make Gemini spend them all
 // on searching and then answer nothing (seen 2026-12-22), so filters come with a stop rule.
 export function searchPrompt(query, { language, domains, dateFrom, dateTo, maxSources } = {}) {
