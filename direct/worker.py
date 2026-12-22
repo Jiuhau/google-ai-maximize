@@ -11,6 +11,8 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import features
+import media
 import research
 from vault import Failure, Vault, digest, valid
 
@@ -159,8 +161,10 @@ async def submit(client, vault, state, data, previous, models, expected):
 
 
 async def run(request):
-    if not isinstance(request, dict) or request.get("action") not in ("probe", "chat", "research"):
-        raise Failure("INVALID_REQUEST", "Expected probe, chat or research.")
+    if not isinstance(request, dict) or request.get("action") not in (
+            "probe", "chat", "research", *features.ACTIONS):
+        raise Failure("INVALID_REQUEST", "Expected probe, chat, research or a feature.")
+    feature = features.ACTIONS.get(request["action"])
     vault = Vault(request.get("accountId"))
     with vault.locked():
         state = vault.load()
@@ -168,8 +172,12 @@ async def run(request):
         expected = request.get("expectedIdentity")
         if request["action"] != "probe":
             check_binding(state, expected)
-            validate = validate_chat if request["action"] == "chat" else research.validate
-            previous = validate(data, state)
+            if feature:
+                previous = media.validate(feature, data, state)
+                stage = media.staging(request.get("stagingDir"))
+            else:
+                validate = validate_chat if request["action"] == "chat" else research.validate
+                previous = validate(data, state)
             if data.get("accountId", request["accountId"]) != request["accountId"]:
                 raise Failure("BINDING_CHANGED", "Account alias mismatch.")
         from sdk_bridge import authenticated_account
@@ -181,7 +189,13 @@ async def run(request):
                             models=list(models), capabilities={
                                 "gemini.chat": ["new", "continue"],
                                 "gemini.research": ["run", "followUp", "status", "get"],
+                                **features.capabilities(),
                             }, **sample)
+            if feature:
+                context = media.Context(
+                    client, vault, state, data, models, expected, stage,
+                    lambda key: dispatch_gate(client, vault, state, expected, key))
+                return await media.run(feature, context, previous)
             if request["action"] == "research":
                 if data["operation"] == "read":
                     # Authentication may have replaced the state; address the live record.

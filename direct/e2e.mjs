@@ -47,8 +47,8 @@ try {
     cpSync(path.join(root, name), path.join(project, name), { recursive: true });
   }
   mkdirSync(path.join(project, 'direct'));
-  for (const name of ['quota.py', 'login.py', 'vault.py', 'sdk_bridge.py', 'research.py', 'test_worker.py']) {
-    cpSync(path.join(root, 'direct', name), path.join(project, 'direct', name));
+  for (const name of ['quota.py', 'login.py', 'vault.py', 'sdk_bridge.py', 'research.py', 'media.py', 'features', 'test_worker.py']) {
+    cpSync(path.join(root, 'direct', name), path.join(project, 'direct', name), { recursive: true });
   }
   cpSync(path.join(root, 'direct', 'worker.py'), path.join(project, 'direct', 'worker_impl.py'));
   cpSync(path.join(root, 'direct', 'e2e_wire.py'), path.join(project, 'direct', 'worker.py'));

@@ -47,6 +47,9 @@ class BoundSession(AsyncSession):
     sent = False
     before_post = None
     rejected = None
+    # Feature hooks (direct/media.py). Both are None outside the single call that sets them.
+    rewrite = None  # edits the generation request body and headers in place
+    permit = None  # allows one extra (method, url), such as an upload or a media download
 
     async def request(self, method, url, **kwargs):
         # Reject preflight/guest fallback before network I/O. No redirect may
@@ -62,7 +65,10 @@ class BoundSession(AsyncSession):
                 self.rejected = exc
                 raise
             self.sent = True
-        elif (method, url) not in (("GET", Endpoint.INIT), ("POST", Endpoint.BATCH_EXEC)):
+            if self.rewrite:
+                self.rewrite(kwargs)
+        elif ((method, url) not in (("GET", Endpoint.INIT), ("POST", Endpoint.BATCH_EXEC))
+                and not (self.permit and self.permit(method, url))):
             raise AuthError()
         kwargs["allow_redirects"] = False
         return await super().request(method, url, **kwargs)
@@ -75,6 +81,7 @@ class DirectClient(GeminiClient):
     generating = False
     research_cid = None  # own conversation whose confirmation is being sent
     observed_cid = None  # conversation the interrupted stream already named
+    frames = None  # (rcid, native candidate) pairs, kept only when a feature asks
 
     async def init(self, **kwargs):
         if self.initialized_once:  # SDK decorators can reinitialize a closed session
@@ -96,6 +103,11 @@ class DirectClient(GeminiClient):
             self.observed_cid = cid
             raise Failure("UNCERTAIN", "Unconfirmed stream.", "unknown")
         return await super().read_chat(cid, limit=limit)
+
+    def _parse_candidate(self, candidate_data, cid, rid, rcid):
+        if self.frames is not None:
+            self.frames.append((rcid, candidate_data))
+        return super()._parse_candidate(candidate_data, cid, rid, rcid)
 
     def confirm(self, sid):
         if (self.account_status == AccountStatus.UNAUTHENTICATED or not self.access_token
@@ -202,7 +214,8 @@ async def authenticated_account(vault, state):
         yield client
 
 
-async def send_once(client, chat, prompt, before_post, *, deep_research=False):
+async def send_once(client, chat, prompt, before_post, *, deep_research=False, files=None,
+                    timeout=100, definite_refusal=False):
     session = client.client
     session.before_post = before_post
     client.generating = True
@@ -211,11 +224,12 @@ async def send_once(client, chat, prompt, before_post, *, deep_research=False):
     # 2.1.1 forwards this kwarg through send_message into @running(retry=5).
     # BoundSession independently caps the number of generation requests.
     try:
-        async with asyncio.timeout(100):
-            return await chat.send_message(prompt, deep_research=deep_research, current_retry=0)
+        async with asyncio.timeout(timeout):
+            return await chat.send_message(prompt, files=files or None, deep_research=deep_research,
+                                           current_retry=0)
     except UsageLimitExceededError:
-        # An explicit refusal from Google. Only research treats it as definitive.
-        if deep_research:
+        # An explicit refusal from Google. Chat keeps it uncertain; research and features do not.
+        if deep_research or definite_refusal:
             raise Failure("QUOTA_EXHAUSTED", "Gemini declined: usage limit reached.") from None
         raise
     except Exception:
@@ -227,11 +241,10 @@ async def send_once(client, chat, prompt, before_post, *, deep_research=False):
         session.before_post = None
 
 
-async def read_turns(client, cid, limit=10):
-    """Read one known conversation, newest turn first. A single call, no SDK retry.
+async def read_rows(client, cid, limit=10):
+    """Native turns of one known conversation, newest first. A single call, no SDK retry.
 
-    ChatMixin.read_chat drops research plans and hides unfinished turns, so parse the
-    same RPC with the SDK's own extractors instead.
+    Yields (rid, rcid, candidate) for each turn's first candidate.
     """
     rpc = GRPC.LIST_CONVERSATION_TURNS
     async with asyncio.timeout(60):
@@ -250,11 +263,22 @@ async def read_turns(client, cid, limit=10):
         rid = get_nested_value(native, [0, 1])
         for candidate in (get_nested_value(native, [3, 0]) or [])[:1]:
             rcid = get_nested_value(candidate, [0])
-            if not rid or not rcid:
-                continue
-            text = client._parse_candidate(candidate, cid, rid, rcid)[0]
-            turns.append(dict(rid=rid, rcid=rcid, text=text,
-                              finished=get_nested_value(candidate, [8, 0]) == 2,
-                              plan=extract_deep_research_plan(candidate, fallback_text=text),
-                              document=extract_deep_research_document(candidate)))
+            if rid and rcid:
+                turns.append((rid, rcid, candidate))
+    return turns
+
+
+async def read_turns(client, cid, limit=10):
+    """Read one known conversation, newest turn first.
+
+    ChatMixin.read_chat drops research plans and hides unfinished turns, so parse the
+    same RPC with the SDK's own extractors instead.
+    """
+    turns = []
+    for rid, rcid, candidate in await read_rows(client, cid, limit):
+        text = client._parse_candidate(candidate, cid, rid, rcid)[0]
+        turns.append(dict(rid=rid, rcid=rcid, text=text,
+                          finished=get_nested_value(candidate, [8, 0]) == 2,
+                          plan=extract_deep_research_plan(candidate, fallback_text=text),
+                          document=extract_deep_research_document(candidate)))
     return turns

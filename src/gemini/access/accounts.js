@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { definitions } from '../contracts.js';
+import { featureOperations, featureReads } from '../direct/registry.js';
 
 export function routes(registry) {
   const available = new Map();
@@ -33,6 +34,7 @@ export const directAlias = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/)
 export const directOperations = Object.freeze({
   'gemini.chat': ['new', 'continue'],
   'gemini.research': ['run', 'followUp', 'status', 'get'],
+  ...featureOperations,
 });
 export const directIdentity = z.string().regex(/^[a-f0-9]{64}$/);
 
@@ -195,8 +197,9 @@ export function assess(account, response, registry = implemented) {
   const { capabilities, model } = features.data ?? {};
   const supportedOperations = {};
   const billingSafe = response.paidFallbackDisabled === true;
-  // Reading back a submitted research costs nothing, so an empty quota must not hide it.
-  const readable = (name, op) => direct && name === 'gemini.research' && ['status', 'get'].includes(op);
+  // Reading back a submitted object costs nothing, so an empty quota must not hide it.
+  const readable = (name, op) => direct && ((name === 'gemini.research' && ['status', 'get'].includes(op))
+    || featureReads[name]?.includes(op) === true);
   if (features.success && (!direct || model)) {
     for (const [name, ops] of registry) {
       if (direct && !Object.hasOwn(directOperations, name)) continue;
