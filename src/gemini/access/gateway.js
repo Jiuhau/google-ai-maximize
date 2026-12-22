@@ -7,7 +7,7 @@ import { planCleanup, recordRemoval } from '../cleanup.js';
 import { permissionDiagnostic } from '../browser/session.js';
 import { requiresConsent, consumeConsent } from '../consent.js';
 import { materials, outputs, references } from './materials.js';
-import { followMedia } from './media-follow.js';
+import { followMedia, nextLook } from './media-follow.js';
 import { renderKeys } from '../direct/registry.js';
 import { longrunFollows } from '../longrun/registry.js';
 import { compare, rank } from './selection.js';
@@ -429,7 +429,9 @@ export function createAccess(home, provider, definitions, {
     progress();
     releaseAccount?.();
     while (Date.now() - begun < researchWaitMs) {
-      await delay(researchPollMs, null, { signal });
+      // Failed and quiet looks are counted, so they keep the full spacing.
+      await delay(failures || quiet ? researchPollMs
+        : Math.max(nextLook(begun, researchPollMs), Math.min(researchPollMs, 20_000)), null, { signal });
       try {
         latest = await enqueue(account, async () => {
           checkOpen(signal);

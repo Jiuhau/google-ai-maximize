@@ -17,6 +17,7 @@ import features
 import longrun
 import media
 import research
+import timing
 from vault import Failure, Vault, digest, valid
 
 
@@ -258,6 +259,13 @@ async def run(request):
 
 
 def process(request):
+    timing.reset()
+    reply = attempt(request)
+    timing.mark("done")
+    return {**reply, "timing": dict(timing.stages)}
+
+
+def attempt(request):
     try:
         return {"ok": True, "result": asyncio.run(run(request), loop_factory=asyncio.SelectorEventLoop)}
     except Failure as exc:

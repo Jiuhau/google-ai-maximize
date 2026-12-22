@@ -249,6 +249,7 @@ test('a daily tool limit reply stops new work for that tool only', async t => {
   const task = await f.run('gemini.image', { operation: 'generate', prompt: '橘猫', requestId: 'one' });
   assert.deepEqual([task.status, task.remoteState], ['failed', 'completed']);
   assert.match(task.error, /TOOL_LIMIT/);
+  assert.equal(f.log().filter(row => row.input.operation === 'read').length, 0); // final: no second look
   f.update({ mode: 'ok' });
   await assert.rejects(f.run('gemini.image', { operation: 'generate', prompt: '橘猫', requestId: 'two' }), /TOOL_LIMIT/);
   const other = await f.run('gemini.canvas', { operation: 'create', kind: 'app', prompt: '计数器', requestId: 'three' });

@@ -154,9 +154,11 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
         // An interrupted reply is settled by reading the conversation, never by resending.
         // A finished reply without a whole file gets one more free look (a download may have
         // failed, or the stream may have carried less than the stored conversation).
-        const attempts = reply.state === 'pending' ? settleAttempts : ['failed', 'incomplete'].includes(reply.state) ? 1 : 0;
+        // A usage-limit refusal is final, so it needs no second look.
+        const attempts = reply.state === 'pending' ? settleAttempts
+          : ['failed', 'incomplete'].includes(reply.state) && missing(reply) !== 'TOOL_LIMIT' ? 1 : 0;
         for (let attempt = 0; attempt < attempts; attempt++) {
-          await delay(settleDelayMs, null, { signal });
+          await delay(attempt ? settleDelayMs : Math.min(settleDelayMs, 3000), null, { signal });
           let latest;
           try { latest = await read(stage, conversation); } catch (error) {
             if (signal?.aborted) throw error;

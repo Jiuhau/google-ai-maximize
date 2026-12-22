@@ -278,7 +278,8 @@ async def submit(feature, ctx):
         session.rewrite = feature.rewrite(data)
         try:
             output = await send_once(client, chat, feature.prompt(data), check, files=paths,
-                                     timeout=feature.TIMEOUT, definite_refusal=True)
+                                     timeout=feature.TIMEOUT, definite_refusal=True,
+                                     hold=getattr(feature, "HOLD", None))
         finally:
             session.rewrite = None
         if not check.started:
@@ -321,10 +322,13 @@ async def submit(feature, ctx):
 async def read(feature, ctx, record):
     """Re-read an own conversation. Free, never sends a message."""
     from gemini_webapi.utils import get_nested_value
-    from sdk_bridge import read_rows
+    from sdk_bridge import NotStored, read_rows
 
     cid, wanted = ctx.data["externalConversationId"], ctx.data.get("versionId")
-    rows = await read_rows(ctx.client, cid)
+    try:
+        rows = await read_rows(ctx.client, cid)
+    except NotStored:
+        rows = []
     row = next((r for r in rows if wanted in (None, r[1])), None)
     if getattr(feature, "DEFERRED", False):
         if not row:

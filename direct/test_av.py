@@ -3,6 +3,7 @@
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -13,6 +14,7 @@ from gemini_webapi.constants import MODEL_HEADER_KEY, Endpoint, GRPC
 
 import media
 import test_worker
+import features
 from features import av
 from test_worker import Response, Wire, worker
 from vault import Vault
@@ -60,6 +62,7 @@ class MediaWire(Wire):
         self.headers = []
         self.reads = []
         self.downloads = []
+        self.stored = True  # Google keeps a turn only once it is over
         self.served = {VIDEO_URL: Binary(content=FILE), SONG_URL: Binary(content=FILE),
                        CDN_URL: Binary(content=FILE)}
 
@@ -73,7 +76,7 @@ class MediaWire(Wire):
             cid = json.loads(json.loads(kwargs["data"]["f.req"])[0][0][1])[0]
             self.reads.append(cid)
             body = [[[[cid, "r_1"], None, [["主题"]], [[self.native]]]]]
-            return Response(json.dumps([["wrb.fr", rpc, json.dumps(body)]]))
+            return Response(json.dumps([["wrb.fr", rpc, json.dumps(body) if self.stored else None]]))
         if url != Endpoint.GENERATE:
             return await super().request(method, url, **kwargs)
         inner = json.loads(json.loads(kwargs["data"]["f.req"])[1])
@@ -86,6 +89,8 @@ class MediaWire(Wire):
             raise ReadTimeout("private-fixture")
         body = [None] * 26
         body[1] = [CID, "r_1"]
+        if self.mode == "rendering":  # the stream stays open while Google renders
+            return test_worker.OpenResponse(self.frame([["wrb.fr", None, json.dumps(body)]]).text)
         if self.mode != "dropped":  # otherwise the stream names the conversation, then stops
             body[4] = [self.native]
             body[25] = "context"
@@ -241,6 +246,25 @@ class MediaTests(unittest.TestCase):
                 result = look(text=text, marker=2)
                 self.assertEqual((result["state"], result.get("notice", "")), ("failed", text))
                 self.assertEqual(look(card, text, marker=2)["state"], "completed")
+
+    def test_rendering_does_not_hold_the_account_while_the_stream_stays_open(self):
+        for tool in (features.ACTIONS["music"], features.ACTIONS["video"]):
+            self.enterContext(patch.object(tool, "HOLD", .05))
+        self.wire.mode = "rendering"
+        started = time.monotonic()
+        self.assertEqual(self.song()["result"], dict(state="submitted", externalConversationId=CID))
+        self.state = self.enroll("beta")
+        submitted = self.call("beta", operation="submit", tool="gemini.video", kind="generate", prompt="海浪",
+                              requestId="v", aspectRatio="16:9")
+        self.assertEqual(submitted["result"], dict(state="submitted", externalConversationId=CID))
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertEqual(len(self.wire.posts), 2)
+        # Until the turn is over Google has nothing to show; that is not a failed read.
+        self.wire.stored = False
+        look = lambda: self.call("beta", operation="read", tool="gemini.video", externalConversationId=CID)["result"]
+        self.assertEqual(look()["state"], "unknown")
+        self.wire.stored, self.wire.native = True, reply(video_card(VIDEO_URL), marker=2)
+        self.assertEqual(look()["state"], "completed")
 
     def test_only_outright_failures_count(self):
         for text in ("这次的音乐生成未能完成，请稍后再试一次。", "抱歉，这次没能完成轻松钢琴背景音乐的生成。",
