@@ -217,9 +217,8 @@ async function storeAsset(home, accountOwner, filename, bytes, declaredMime) {
   return { ref, filename, mimeType, sizeBytes: bytes.length };
 }
 
-export async function importAsset(home, accountId, file) {
-  home = path.resolve(home);
-  const { key: accountOwner } = await owner(home, accountId);
+// An explicit local file named by the caller. `home` itself is never readable this way.
+function localSource(home, file) {
   const source = path.resolve(file);
   if (process.platform === 'win32' && !/^[a-z]:\\/i.test(source)) throw invalid();
   const relative = path.relative(home, source);
@@ -227,6 +226,22 @@ export async function importAsset(home, accountId, file) {
   // Reject alternate data streams and explicit parent traversal, even on the operator CLI.
   if (file.split(/[\\/]/).includes('..') || !filenameValid(path.basename(source))
       || (process.platform === 'win32' && source.slice(2).includes(':'))) throw invalid();
+  return source;
+}
+
+export async function readLocalFile(home, file, limit = 4 * 1024 * 1024) {
+  if (typeof file !== 'string' || !path.isAbsolute(file)) throw invalid();
+  const source = localSource(path.resolve(home), file);
+  const filename = path.basename(source);
+  if (!/\.(txt|pdf|png)$/i.test(filename)) throw invalid();
+  const bytes = await boundedRead(source, limit);
+  return { filename, mimeType: identify(filename, bytes), bytes };
+}
+
+export async function importAsset(home, accountId, file) {
+  home = path.resolve(home);
+  const { key: accountOwner } = await owner(home, accountId);
+  const source = localSource(home, file);
   return storeAsset(home, accountOwner, path.basename(source), await boundedRead(source, MAX_ASSET_BYTES));
 }
 

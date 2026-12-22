@@ -245,7 +245,7 @@ export function createAccess(home, provider, definitions, {
       if (target !== undefined && target !== account.id) continue;
       if (!account.verified[name]?.includes(input.operation) || disabled(account)) continue;
       try {
-        const assets = await materials(home, account, input, previous?.refs);
+        const assets = await materials(home, account, input, previous?.refs, name);
         history.source(account.id, input, assets.digests);
       } catch (error) {
         if (target !== undefined || error?.statusCode !== 403) throw error;
@@ -343,7 +343,7 @@ export function createAccess(home, provider, definitions, {
     return enqueue(account, async () => {
       checkCurrent(account, combined);
       let previous = history.lookup(name, input, account.id);
-      const assets = await materials(home, account, input, previous?.refs);
+      const assets = await materials(home, account, input, previous?.refs, name);
       const origin = history.source(account.id, input, assets.digests);
       let status = await inspect(account, combined);
       checkCurrent(account, combined);

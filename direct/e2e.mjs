@@ -47,7 +47,7 @@ try {
     cpSync(path.join(root, name), path.join(project, name), { recursive: true });
   }
   mkdirSync(path.join(project, 'direct'));
-  for (const name of ['quota.py', 'login.py', 'vault.py', 'sdk_bridge.py', 'research.py', 'test_worker.py']) {
+  for (const name of ['quota.py', 'login.py', 'vault.py', 'sdk_bridge.py', 'research.py', 'ask.py', 'test_worker.py', 'test_ask.py']) {
     cpSync(path.join(root, 'direct', name), path.join(project, 'direct', name));
   }
   cpSync(path.join(root, 'direct', 'worker.py'), path.join(project, 'direct', 'worker_impl.py'));
@@ -70,6 +70,14 @@ try {
   assert.deepEqual(report.windows.map(w => [w.kind, w.remainingPercent]), [['5h', 75], ['week', 50]]);
   assert.equal(Object.hasOwn(report, 'identity'), false);
   // Simulated acceptance of the synthetic fixture, using the normal account management API.
+  writeFileSync(path.join(project, 'fixture-accept-one.mjs'), `
+    import { runAccountsCli } from './src/accounts-cli.js';
+    const [tool, operation] = process.argv.slice(2);
+    const code = await runAccountsCli(['accept', 'alpha', tool, operation, '--record', 'offline-fixture'],
+      { confirm: async () => true, stdout: () => {} });
+    if (code) process.exit(code);
+    console.log('{}');
+  `);
   writeFileSync(path.join(project, 'fixture-accept.mjs'), `
     import { runAccountsCli } from './src/accounts-cli.js';
     for (const operation of ['new', 'continue']) {
@@ -105,8 +113,34 @@ try {
   assert.notEqual(second.result.turnId, first.result.turnId);
   assert.equal(submit(firstInput).id, first.id);
   assert.equal(submit(secondInput).id, second.id);
-  assert.equal(readFileSync(path.join(home, 'posts.txt'), 'utf8').trim().split(/\r?\n/).length, 2);
-  console.log('PASS CLI → Node account/task → Python worker → Gemini-API 2.1.1: two turns, replay, missing login, separate quota windows.');
+  const stopped = once(server, 'close');
+  server.kill();
+  await stopped;
+  rmSync(path.join(home, 'connection.json'), { force: true });
+  const image = path.join(temporary, 'shot.png');
+  writeFileSync(image, Buffer.from('89504e470d0a1a0a0000000d49484452000000280000001408020000000000000000000000'
+    + '49454e44ae426082', 'hex'));
+  for (const [tool, input] of [
+    ['gemini.search', { operation: 'search', query: '版本号', requestId: 'search' }],
+    ['gemini.analyze', { operation: 'analyze', prompt: '图里写了什么', requestId: 'analyze', inputRefs: [image] }],
+  ]) {
+    command(['fixture-accept-one.mjs', tool, input.operation]);
+  }
+  server = spawn(process.execPath, ['src/main.js', 'serve'], { cwd: project, env, windowsHide: true, stdio: 'ignore' });
+  const restarted = Date.now() + 20000;
+  while (!existsSync(path.join(home, 'connection.json')) && Date.now() < restarted) await delay(100);
+  cli('tool', 'gemini.search', 'on');
+  cli('tool', 'gemini.analyze', 'on');
+  const found = await finish(command(['src/main.js', 'run', 'gemini.search', '-'],
+    JSON.stringify({ operation: 'search', query: '版本号', requestId: 'search' })).id);
+  assert.deepEqual(found.result.sources, [{ sourceId: '1', url: 'https://a.example/1', title: '来源一' }]);
+  assert.equal(found.result.citations.length, 1);
+  const analyzed = await finish(command(['src/main.js', 'run', 'gemini.analyze', '-'],
+    JSON.stringify({ operation: 'analyze', prompt: '图里写了什么', requestId: 'analyze', inputRefs: [image] })).id);
+  assert.equal(analyzed.result.evidenceUnavailable, true);
+  assert.equal(analyzed.result.processedInputs[0].inputRef, image);
+  assert.equal(readFileSync(path.join(home, 'posts.txt'), 'utf8').trim().split(/\r?\n/).length, 4);
+  console.log('PASS CLI → Node account/task → Python worker → Gemini-API 2.1.1: two turns, replay, missing login, separate quota windows, search sources and one local file upload.');
 } finally {
   if (server && server.exitCode === null) {
     const closed = once(server, 'close');

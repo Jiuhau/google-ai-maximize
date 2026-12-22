@@ -73,7 +73,7 @@ test('direct acceptance and gateway share pool, require fresh positive quota and
   for (const operation of ['new', 'continue']) {
     assert.equal((await f.run('accept', 'alpha', 'gemini.chat', operation, '--record', 'fixture')).code, 0);
   }
-  assert.equal((await f.run('accept', 'alpha', 'gemini.search', 'search', '--record', 'fixture')).code, 1);
+  assert.equal((await f.run('accept', 'alpha', 'gemini.image', 'generate', '--record', 'fixture')).code, 1);
   assert.equal((await f.run('enable', 'alpha')).code, 0);
   const account = accountReader(f.home, definitions)().accounts[0];
   assert.equal(account.transport, 'gemini-webapi');

@@ -11,6 +11,7 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import ask
 import research
 from vault import Failure, Vault, digest, valid
 
@@ -110,9 +111,7 @@ async def dispatch_gate(client, vault, state, expected, key, mark=lambda: None):
     if not ready(sample):
         raise quota_error
 
-    def before_post():
-        # send_message can still perform a read before its POST. Recheck the
-        # actual binding and snapshot at the transport boundary, under lock.
+    def check():
         current = vault.load()
         check_binding(current, expected)
         if current != state:
@@ -120,16 +119,28 @@ async def dispatch_gate(client, vault, state, expected, key, mark=lambda: None):
         client.confirm(current["sid"])
         if not ready(sample):
             raise quota_error
+
+    async def refresh():
+        # An upload can outlast the 15 s snapshot. Observe again before generating.
+        nonlocal sample
+        sample = await usage(client, state["sid"])
+
+    def before_post():
+        # send_message can still perform a read before its POST. Recheck the
+        # actual binding and snapshot at the transport boundary, under lock.
+        check()
         mark()
         state["pending"] = key
         vault.save(state)
         before_post.started = True
 
     before_post.started = False
+    before_post.check, before_post.refresh = check, refresh
     return before_post
 
 
-async def submit(client, vault, state, data, previous, models, expected):
+async def submit(client, vault, state, data, previous, models, expected,
+                 *, attachment=None, extra=None, timeout=100):
     from sdk_bridge import send_once
 
     model = data.get("model", "Auto")
@@ -138,7 +149,8 @@ async def submit(client, vault, state, data, previous, models, expected):
     before_post = await dispatch_gate(client, vault, state, expected, key)
 
     try:
-        output = await send_once(client, chat, data["prompt"], before_post)
+        output = await send_once(client, chat, data["prompt"], before_post,
+                                 attachment=attachment, timeout=timeout)
         if not before_post.started:
             raise ValueError
         cid, rid, turn = chat.metadata[:3]
@@ -150,8 +162,9 @@ async def submit(client, vault, state, data, previous, models, expected):
         state["chats"][cid] = chat.metadata
         state["requests"][key] = True
         state["pending"] = None
+        more = extra(state, cid, output) if extra else {}
         vault.save(state)
-        return dict(text=output.text, externalConversationId=cid, turnId=turn, model=model)
+        return dict(text=output.text, externalConversationId=cid, turnId=turn, model=model, **more)
     except (Exception, asyncio.CancelledError):
         if not before_post.started:
             raise
@@ -159,8 +172,9 @@ async def submit(client, vault, state, data, previous, models, expected):
 
 
 async def run(request):
-    if not isinstance(request, dict) or request.get("action") not in ("probe", "chat", "research"):
-        raise Failure("INVALID_REQUEST", "Expected probe, chat or research.")
+    if not isinstance(request, dict) or request.get("action") not in (
+            "probe", "chat", "research", "search", "analyze"):
+        raise Failure("INVALID_REQUEST", "Expected probe, chat, research, search or analyze.")
     vault = Vault(request.get("accountId"))
     with vault.locked():
         state = vault.load()
@@ -168,8 +182,15 @@ async def run(request):
         expected = request.get("expectedIdentity")
         if request["action"] != "probe":
             check_binding(state, expected)
-            validate = validate_chat if request["action"] == "chat" else research.validate
-            previous = validate(data, state)
+            attachment = None
+            if request["action"] == "chat":
+                previous = validate_chat(data, state)
+            elif request["action"] == "research":
+                previous = research.validate(data, state)
+            elif request["action"] == "search":
+                previous = ask.validate_search(data, state, validate_chat)
+            else:
+                previous, attachment = ask.validate_analyze(data, state, validate_chat)
             if data.get("accountId", request["accountId"]) != request["accountId"]:
                 raise Failure("BINDING_CHANGED", "Account alias mismatch.")
         from sdk_bridge import authenticated_account
@@ -181,6 +202,8 @@ async def run(request):
                             models=list(models), capabilities={
                                 "gemini.chat": ["new", "continue"],
                                 "gemini.research": ["run", "followUp", "status", "get"],
+                                "gemini.search": ["search"],
+                                "gemini.analyze": ["analyze", "followUp"],
                             }, **sample)
             if request["action"] == "research":
                 if data["operation"] == "read":
@@ -192,7 +215,13 @@ async def run(request):
                 return await research.submit(
                     client, vault, state, data, record, model,
                     lambda key, mark: dispatch_gate(client, vault, state, expected, key, mark), now)
-            return await submit(client, vault, state, data, previous, models, expected)
+            options = {}
+            if request["action"] == "search":
+                options = dict(extra=ask.grounding, timeout=ask.TIMEOUT)
+            elif request["action"] == "analyze":
+                options = dict(attachment=attachment[:2], extra=ask.remember(attachment[2]),
+                               timeout=ask.TIMEOUT)
+            return await submit(client, vault, state, data, previous, models, expected, **options)
 
 
 def process(request):

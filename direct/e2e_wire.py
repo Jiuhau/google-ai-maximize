@@ -1,5 +1,6 @@
 """Test-only worker wrapper copied into a disposable project with synthetic data."""
 import asyncio
+import json
 import os
 from pathlib import Path
 import secrets
@@ -40,20 +41,29 @@ assert Path(__file__).resolve().parents[2].name.startswith(".direct-e2e-")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import worker_impl
 sys.modules["worker"] = worker_impl
-from test_worker import Wire
+from test_ask import FindWire
 from vault import Vault
 import login
 
-wire = Wire()
+wire = FindWire()
 
 
 async def request(self, method, url, **kwargs):
     from gemini_webapi.constants import Endpoint
+    cid = None
     if url == Endpoint.GENERATE:
+        native = json.loads(json.loads(kwargs["data"]["f.req"])[1])
+        # Search and analysis each start their own conversation; same length keeps framing valid.
+        cid = "c_file" if native[0][3] else "c_srch" if "联网" in native[0][0] else None
+        wire.cited = cid == "c_srch"
+
         counter = Path(os.environ["GAM_HOME"]) / "posts.txt"
         with counter.open("a", encoding="utf-8") as stream:
             stream.write("post\n")
-    return await wire.request(method, url, **kwargs)
+    response = await wire.request(method, url, **kwargs)
+    if cid:
+        response.text = response.text.replace("c_test", cid)
+    return response
 
 
 AsyncSession.request = request

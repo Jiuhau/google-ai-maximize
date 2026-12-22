@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { readAsset } from '../assets.js';
+import { readAsset, readLocalFile } from '../assets.js';
 import { failure } from './conversations.js';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -22,14 +22,17 @@ function accepts(input, ref, mime) {
 
 // Preflight without retaining file contents. Recheck ownership and bytes on every
 // provider read. Inherited attachments are not an authority to upload them again.
-export async function materials(home, account, input, inherited = []) {
+export async function materials(home, account, input, inherited = [], tool) {
   const declared = references(input);
   const digests = new Map();
   const used = new Set();
   const denied = () => failure(403, 'Gemini input material unavailable');
+  // Direct file analysis also takes the caller's own local path instead of an imported ref.
+  const local = tool === 'gemini.analyze' && account.transport === 'gemini-webapi';
   async function load(ref) {
     try {
-      const value = await readAsset(home, account.id, ref);
+      const value = local && !/^[a-f0-9]{112}$/.test(ref)
+        ? await readLocalFile(home, ref) : await readAsset(home, account.id, ref);
       const { filename, mimeType, bytes } = value;
       if (!Buffer.isBuffer(bytes) || !bytes.length || !filename || !mimeType || !accepts(input, ref, mimeType)) throw denied();
       const digest = hash(bytes);

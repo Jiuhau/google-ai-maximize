@@ -4,7 +4,7 @@ import asyncio
 import json
 import os
 import time
-from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, nullcontext, suppress
 from importlib import import_module
 from importlib.metadata import version
 from unittest.mock import patch
@@ -46,11 +46,13 @@ def google_proxy():
 class BoundSession(AsyncSession):
     sent = False
     before_post = None
+    before_upload = None
     rejected = None
 
     async def request(self, method, url, **kwargs):
         # Reject preflight/guest fallback before network I/O. No redirect may
-        # replay the POST. The pinned SDK uses just these three URLs here.
+        # replay the POST. The pinned SDK uses just these URLs here; the upload
+        # endpoint opens once, only for a request that carries the caller's file.
         if not self.cookies.get("__Secure-1PSID", domain=".google.com"):
             raise AuthError()
         if method == "POST" and url == Endpoint.GENERATE:
@@ -62,10 +64,28 @@ class BoundSession(AsyncSession):
                 self.rejected = exc
                 raise
             self.sent = True
+        elif method == "POST" and url == Endpoint.UPLOAD:
+            return await self.upload(url, kwargs)
         elif (method, url) not in (("GET", Endpoint.INIT), ("POST", Endpoint.BATCH_EXEC)):
             raise AuthError()
         kwargs["allow_redirects"] = False
         return await super().request(method, url, **kwargs)
+
+    async def upload(self, url, kwargs):
+        gate, self.before_upload = self.before_upload, None
+        if gate is None or self.sent:
+            raise AuthError()
+        try:
+            gate.check()
+            kwargs["allow_redirects"] = False
+            response = await super().request("POST", url, **kwargs)
+            if response.status_code != 200 or not response.text.strip():
+                raise Failure("UPLOAD_FAILED", "File upload was not accepted.")
+            await gate.refresh()
+        except Failure as exc:
+            self.rejected = exc
+            raise
+        return response
 
 
 class DirectClient(GeminiClient):
@@ -202,17 +222,34 @@ async def authenticated_account(vault, state):
         yield client
 
 
-async def send_once(client, chat, prompt, before_post, *, deep_research=False):
+@contextmanager
+def named_upload(name):
+    """2.1.1 names in-memory files input_N.txt, which would mislabel a PNG or PDF."""
+    upload = sdk.upload_file
+
+    async def named(file, **kwargs):
+        return await upload(file, filename=name, **kwargs)
+
+    with patch.object(sdk, "upload_file", named), patch.object(sdk, "parse_file_name", lambda file: name):
+        yield
+
+
+async def send_once(client, chat, prompt, before_post, *, deep_research=False,
+                    attachment=None, timeout=100):
     session = client.client
     session.before_post = before_post
+    session.before_upload = before_post if attachment else None
     client.generating = True
     if deep_research:
         client.research_cid = chat.cid or None
     # 2.1.1 forwards this kwarg through send_message into @running(retry=5).
     # BoundSession independently caps the number of generation requests.
     try:
-        async with asyncio.timeout(100):
-            return await chat.send_message(prompt, deep_research=deep_research, current_retry=0)
+        with named_upload(attachment[0]) if attachment else nullcontext():
+            async with asyncio.timeout(timeout):
+                return await chat.send_message(
+                    prompt, files=[attachment[1]] if attachment else None,
+                    deep_research=deep_research, current_retry=0)
     except UsageLimitExceededError:
         # An explicit refusal from Google. Only research treats it as definitive.
         if deep_research:
@@ -222,9 +259,11 @@ async def send_once(client, chat, prompt, before_post, *, deep_research=False):
         # The SDK wraps exceptions from the transport in APIError.
         if session.rejected:
             raise session.rejected from None
+        if attachment and not before_post.started:
+            raise Failure("UPLOAD_FAILED", "File upload failed. Nothing was submitted.") from None
         raise
     finally:
-        session.before_post = None
+        session.before_post = session.before_upload = None
 
 
 async def read_turns(client, cid, limit=10):
