@@ -46,8 +46,8 @@ node src/accounts-cli.js accept alpha gemini.video get --record <记录编号>
 - 出片即成功结束。Google 明确拒绝、限额或回复生成失败时，生成和 `get` 都以任务失败结束（`remoteState=completed`），错误里带 Gemini 的回复，`progress` 里有 `mediaState=failed` 和 ID。额度可能已用掉，账号上不留未决标记，服务不自动重发；要再试请换 `requestId`。
 - 失败看回复自带的结束标记：生成中为 1，结束为 2（2026-12-22 实测）。已结束却没有成片就是失败，不管 Gemini 怎么措辞。等待期间要连续两次读到失败才算数，防止成片晚一步挂上；`get` 只读一次。有成片时始终以成片为准。标记为 1 时一律算生成中；只有标记缺失才看文字（`direct/features/av.py` 的 `DECLINED` 和 `FAILED`）。
 - 「系统已达到容量上限」「需求激增」是 Google 整体容量不足，不是账号当日上限，不触发 24 小时避让。
-- 最多等 10 分钟。超时、登录失效、连续 10 次读取失败或 3 次下载失败时，任务以 `interrupted`、`remoteState=unknown` 结束，表示结果未定，不算成功也不算失败：`error` 写明原因和 Gemini 的原话，`progress` 里有 ID，用它执行 `get` 取回，不要重发。原请求号重试只会返回这个任务，账号可以继续接新任务。账号被其他任务占用不计入失败次数。
-- 服务重启后任务显示 `interrupted`，启动后服务自动按 `progress` 里的 ID 在后台只读取回（原等待上限再加 2 小时内），取到后任务自动更新。超过期限的用该 ID 执行 `get`，不要换请求号重发。
+- 最多等 10 分钟。超时、登录失效、连续 10 次读取失败或 3 次下载失败时，任务以 `interrupted`、`remoteState=unknown` 结束，表示结果未定，不算成功也不算失败：`error` 写明原因和 Gemini 的原话，`progress` 里有 ID，用它执行 `get` 取回，不要重发。原请求号重试只会返回这个任务，账号可以继续接新任务。账号被其他任务占用不计入失败次数。服务随后按这个 ID 在后台继续只读回读（`recovery.state: fetching`，`get <任务号> --wait` 会接着等），取到成片后任务改为 `succeeded`，Google 明确没做成改为 `failed`；从结束等待起再过 2 小时仍没有就停止（`gaveUp`），见[未决提交](accounts.md#未决提交)。
+- 服务重启后任务显示 `interrupted`，启动后服务自动按 `progress` 里的 ID 在后台只读取回（原等待上限再加 2 小时内），取到后任务自动更新。超过期限的用该 ID 执行 `get`，不要换请求号重发。手动取消（`cancel`）的任务不在此列：服务不再取回，任务状态不变。
 - 回复流中途中断时，沿用流里已给出的会话 ID 继续读取。连会话 ID 都没有时保持未决，阻止该账号的新提交，不重发。
 
 ## 边界

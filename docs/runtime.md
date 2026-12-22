@@ -29,8 +29,8 @@
 受理成功返回任务 `id`。用 CLI 的 `get <id>`（加 `--wait` 一直等到结束）、HTTP 的 `GET /tasks/<id>` 或 MCP 资源 `tasks:///<id>` 查询。任务 ID、请求键和会话 ID 各有用途，不能互换。同账号的请求逐个发送，排队中的任务带 `queueReason` 说明在等哪个任务（订阅直连账号的只读查询 `get`、`list`、`status`、`versions` 不排队，见[直连 SDK](direct-sdk.md)），CLI、HTTP 和 MCP 看到的相同。CLI 的等待、列表和编码用法见[上手说明](cli-quickstart.md)。
 
 - `queued` 和 `running` 分别表示已排队、正在执行。要等同账号的其他任务时，排队中的任务带 `queueReason`，说明在等哪个任务、前面还有几个；它在查询时现算，不入库。`progress.phase` 为 `receiving` 表示 Google 已收下请求、正在收回复，账号已放开。`succeeded` 时读取 `result`，`failed` 时检查 `error`。
-- `cancel <id>` 可以取消尚未执行的任务。已经开始的账号任务在本地中断时可显示 `interrupted` 和 `remoteState: unknown`，此时远端结果仍需核实。
-- 音乐和视频等满上限仍没有结果时，也以 `interrupted` 结束。`error` 说明原因，用 `progress` 里的 `musicId` 或 `videoId` 执行 `get` 回读，不要重发，见[直连音乐与视频](direct-av.md)。
+- `cancel <id>` 可以取消尚未执行的任务。已经开始的账号任务在本地中断时可显示 `interrupted` 和 `remoteState: unknown`，此时远端结果仍需核实。手动取消过的任务（记有 `cancelledAt`）服务不再取回结果、不改状态，重启后也一样。例外是提交结果不明、账号还被占着的：后台照常只读核对以放开账号，但任务记录保持取消时的样子。
+- 音乐、视频、播客等满上限仍没有结果时，也以 `interrupted` 结束。`error` 说明原因，服务在后台按 `progress` 里的 `musicId`、`videoId` 或 `podcastId` 继续只读回读，做完后任务自动更新，也可以自己执行 `get`，不要重发，见[直连音乐与视频](direct-av.md)。
 - 深度调研 `run` 和 `agent.start` 同样：等满仍没做完时是 `interrupted`，带 `researchId` 或 `agentId`，服务在后台继续回读，做完后任务自动更新；Gemini 明确没做成时是 `failed`。见[直连深度调研](direct-research.md#等待与中断)。
 - 深度调研 `run` 只生成了计划、调研没开始（确认前额度用完、确认被 Google 拒绝等）时是 `failed`，`error` 带原因、计划摘要和 `researchId`，见[直连深度调研](direct-research.md#等待与中断)。直连账号的 `agent.start` 停在需要确认的步骤时，服务取消任务，也是 `failed`，见[直连 Agent](direct-tasks.md#agent)。
 - 服务重启会将未完成的任务标为中断，不自动重发。直连账号的任务如果有提交记录，或 `progress` 里有对象 ID 且还在取回期内，服务启动后在后台继续只读取回（`recovery.state: fetching`），见[未决提交](accounts.md#未决提交)。存在未决提交的账号会暂停新提交，由后台只读核对后自动放开，人工处理也不用停服务。

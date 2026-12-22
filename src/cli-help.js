@@ -146,7 +146,7 @@ const guides = {
   },
   'gemini.video': {
     time: '75–105 秒，最多等 10 分钟。',
-    ids: 'get 的 videoId 填结果的 result.videoId（任务 interrupted 时看 progress.videoId），只回读，不重新生成。',
+    ids: 'get 的 videoId 填结果的 result.videoId（任务 interrupted 时看 progress.videoId，服务也会在后台继续取回），只回读，不重新生成。',
     examples: {
       generate: { requestId: 'video-001', prompt: '海浪拍打礁石' },
       get: { videoId: '<result.videoId>' },
@@ -154,7 +154,7 @@ const guides = {
   },
   'gemini.music': {
     time: '90–100 秒，最多等 10 分钟。成品是 MP3。',
-    ids: 'get 的 musicId 填结果的 result.musicId（任务 interrupted 时看 progress.musicId），只回读，不重新生成。',
+    ids: 'get 的 musicId 填结果的 result.musicId（任务 interrupted 时看 progress.musicId，服务也会在后台继续取回），只回读，不重新生成。',
     examples: {
       song: { requestId: 'music-001', prompt: '一首关于秋天的短歌' },
       instrumental: { requestId: 'music-002', prompt: '一段很短的轻松钢琴曲' },

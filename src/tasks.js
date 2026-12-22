@@ -9,6 +9,11 @@ function requestError(message, statusCode) {
   return Object.assign(new Error(message), { statusCode });
 }
 
+// Cancelled by a caller while running. Records from before `cancelledAt` are told by what only
+// cancel writes: not retryable, without any error.
+const cancelledByCaller = task => Boolean(task?.cancelledAt)
+  || (task?.status === 'interrupted' && task.retryable === false && task.error === undefined);
+
 function checkDirectory(directory) {
   const stat = lstatSync(directory);
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
@@ -364,7 +369,7 @@ export function createTasks(store, home, gemini) {
   // What a queued task is waiting for, or whether an unknown result is still being fetched.
   // Derived when read, never stored.
   function annotate(task) {
-    if (task?.status === 'interrupted' && task.accountId && !active.has(task.id)) {
+    if (task?.status === 'interrupted' && task.accountId && !active.has(task.id) && !cancelledByCaller(task)) {
       const recovery = gemini?.recovery?.(task);
       return recovery ? { ...task, recovery } : task;
     }
@@ -400,7 +405,7 @@ export function createTasks(store, home, gemini) {
     const task = store.get(id);
     if (!task || !['queued', 'running'].includes(task.status) || closed) return task;
     const stopped = task.accountId && task.status === 'running'
-      ? transition(task, 'interrupted', { remoteState: 'unknown', retryable: false })
+      ? transition(task, 'interrupted', { remoteState: 'unknown', retryable: false, cancelledAt: new Date().toISOString() })
       : transition(task, 'cancelled', task.accountId ? { remoteState: 'notStarted' } : {});
     const entry = active.get(id);
     if (entry) {
@@ -450,13 +455,18 @@ export function createTasks(store, home, gemini) {
     let progress;
     // Its own folder: an earlier attempt may have left a file of the same name.
     const folder = path.join(id, 'reconciled-' + Date.now());
+    // A cancelled task keeps the state the cancel gave it, whatever a check finds.
+    const cancelled = cancelledByCaller(task);
     const { outcome, finding, result, error, progress: left } = await gemini.settlePending(task, {
+      cancelled,
       onProgress(value) { progress = value; },
       writeArtifact: (name, data) => saveArtifact(artifactHome, folder, name, data),
     });
     const close = (status, fields) => transition(store.get(id), status,
       { error: undefined, remoteState: undefined, retryable: undefined, recovery: undefined, progress, ...fields,
         reconciledAt: new Date().toISOString() });
+    const answer = { taskId: id, accountId: task.accountId, outcome, ...(finding && { finding }) };
+    if (cancelled) return answer;
     // Given up: the outcome stays unknown, and the task keeps saying where to look.
     if (outcome === 'abandoned') {
       const current = store.get(id);
@@ -471,14 +481,14 @@ export function createTasks(store, home, gemini) {
       close('failed', { error: '自动核对过了：Google 那边没有这次提交，没有产生结果，账号已放开。需要的话用新的 requestId 再提交一次。',
         remoteState: 'notStarted', retryable: false });
     }
-    return { taskId: id, accountId: task.accountId, outcome, ...(finding && { finding }) };
+    return answer;
   }
 
   // Once, as the service starts: tasks whose wait was cut off go back to being read.
   function resumeWaiting() {
     for (const task of store.list()) {
       if (task.status !== 'interrupted' || task.remoteState !== 'unknown' || !task.accountId || active.has(task.id)
-          || task.recovery || task.manuallyReleasedAt || task.conversationDeleted) continue;
+          || task.recovery || task.manuallyReleasedAt || task.conversationDeleted || cancelledByCaller(task)) continue;
       // One unreadable task must not keep the service from starting.
       try { gemini?.resumeFollow?.(task); } catch { /* It stays readable with get. */ }
     }

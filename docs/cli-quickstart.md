@@ -80,13 +80,13 @@ node src/main.js help gemini.research run
 | `succeeded` | 服务拿到了回应，内容在 `result`。带 `notice` 时见下 |
 | `failed` | 没成，原因在 `error` |
 | `cancelled` | 开始前取消了 |
-| `interrupted` | 结果未定（等超时、服务重启、执行中被取消）。不要直接重发，先看 `error` 和 `progress`，有对象 ID 就用工具的 `get` 回读。服务重启后会自动接着取回期限内的任务。带 `recovery.state: fetching` 时服务正在自动取回，`get <任务号> --wait` 可以等到最终结果 |
+| `interrupted` | 结果未定（等超时、服务重启、执行中被取消）。不要直接重发，先看 `error` 和 `progress`，有对象 ID 就用工具的 `get` 回读。服务重启后会自动接着取回期限内的任务（手动取消的除外）。带 `recovery.state: fetching` 时服务正在自动取回，`get <任务号> --wait` 可以等到最终结果 |
 
 `succeeded` 带 `notice` 表示还有话要交代，成品不一定到手。看 `notice` 和状态字段（`researchState`、`agentState`、`podcastState`、`mediaState`）：还不是 `completed` 就按提示用工具的 `get` 回读，是 `failed` 就是没做成。
 
 生成的文件路径在 `result.artifacts`。
 
-`failed` 的 `error` 开头是错误码（`REFUSED`、`TOOL_LIMIT` 等），含义和下一步见[错误码](runtime.md#失败错误码)。音乐、视频、深度调研、agent 等满上限没出结果时是 `interrupted`，用 `progress` 里的 ID 执行 `get`。后台核对结果不明的提交见[未决提交](accounts.md#未决提交)（`node src/main.js pending`），删掉本服务留在网页历史里的对话见[清理](cleanup.md)（`node src/main.js cleanup`）。
+`failed` 的 `error` 开头是错误码（`REFUSED`、`TOOL_LIMIT` 等），含义和下一步见[错误码](runtime.md#失败错误码)。音乐、视频、播客、深度调研、agent 等满上限没出结果时是 `interrupted`，服务在后台继续取回，也可以用 `progress` 里的 ID 执行 `get`。后台核对结果不明的提交见[未决提交](accounts.md#未决提交)（`node src/main.js pending`），删掉本服务留在网页历史里的对话见[清理](cleanup.md)（`node src/main.js cleanup`）。
 
 ## 6. 找以前的任务
 

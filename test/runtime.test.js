@@ -159,6 +159,21 @@ test('cancel aborts signals and distinguishes local stops from unknown remote ou
   assert.equal(tool.execute.mock.callCount(), 1);
 });
 
+test('a check of a cancelled submission releases its account without changing the task', async t => {
+  const { tasks, tool, gateway } = fixture(t);
+  tool.execute.mock.mockImplementation(async () => new Promise(() => {}));
+  const { id } = await tasks.submit(name, input);
+  await tick();
+  const cancelled = tasks.cancel(id);
+  gateway.pendingSubmissions = () => [{ taskId: id, accountId: 'b', automatic: true }];
+  for (const outcome of ['done', 'failed', 'notSubmitted']) {
+    gateway.settlePending = t.mock.fn(async () => ({ outcome, result: 'late', error: new Error('late') }));
+    assert.equal((await tasks.checkPending(id)).outcome, outcome);
+    assert.equal(gateway.settlePending.mock.calls[0].arguments[1].cancelled, true);
+    assert.deepEqual(tasks.getTask(id), cancelled);
+  }
+});
+
 test('recovery never resends queued or in-flight remote work', async t => {
   const { store, tasks, gateway, tool } = fixture(t);
   for (const status of ['queued', 'running']) {
