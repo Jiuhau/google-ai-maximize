@@ -63,9 +63,12 @@ const messages = {
 
 export class DirectError extends BrowserError {
   constructor(code, remoteState = 'notStarted') {
+    const reported = code;
     code = workerCodes.get(code) ?? code;
     super(Object.hasOwn(messages, code) ? messages[code] : messages.WORKER_ERROR, remoteState === 'unknown' ? 409 : 503);
     this.code = Object.hasOwn(messages, code) ? code : 'WORKER_ERROR';
+    // What the worker said before mapping, so a generic failure can still be traced.
+    if (reported !== this.code) this.reportedCode = reported;
     this.remoteState = remoteState;
     this.retryable = false;
   }
@@ -338,7 +341,7 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
         || !directOperations[name].includes(op) || !account.verified?.[name]?.includes(op)
         || (input.accountId !== undefined && input.accountId !== id) || Object.hasOwn(input, 'confirmed')
         || ![input.requestId, options.taskId, name === search ? input.query : input.prompt].every(text)
-        || !modelName(model) || input.language !== undefined || input.sourceRefs?.length
+        || !modelName(model) || (input.language !== undefined && !text(input.language)) || input.sourceRefs?.length
         || (follow ? !chatId(input.externalConversationId) || !token(input.expectedTurnId)
           : input.externalConversationId !== undefined || input.expectedTurnId !== undefined)) {
       throw new DirectError('INVALID_REQUEST');
@@ -350,7 +353,7 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
       // Same limits as the web adapter: no verifiable native filters exist.
       if (input.domains !== undefined || input.dateFrom !== undefined || input.dateTo !== undefined
           || input.maxSources !== undefined) throw new DirectError('INVALID_REQUEST');
-      fields.prompt = searchPrompt(input.query);
+      fields.prompt = searchPrompt(input.query, input.language);
     } else {
       if (input.inputRefs?.length !== 1 || input.outputFormat === 'table'
           || typeof options.readAsset !== 'function') throw new DirectError('INVALID_REQUEST');
@@ -360,7 +363,7 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
         asset = await options.readAsset(inputRef);
         material = decodeAsset(asset);
       } catch { throw new DirectError('INVALID_FILE'); }
-      fields.prompt = analysisPrompt(input.prompt, material);
+      fields.prompt = analysisPrompt(input.prompt, material, input.language);
       fields.file = { name: asset.filename, data: asset.bytes.toString('base64') };
     }
     const { result, value } = await submit(account, { action: name === search ? 'search' : 'analyze', name, op, fields }, options);

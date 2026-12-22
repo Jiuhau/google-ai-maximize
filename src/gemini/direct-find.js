@@ -3,9 +3,10 @@ import { verifyEvidence } from './features/analyze.js';
 export const search = 'gemini.search';
 export const analyze = 'gemini.analyze';
 
-// The SDK has no search switch, so ask for it in the message itself.
-export function searchPrompt(query) {
-  return '请先用 Google 搜索联网查询最新信息，再回答下面的问题，并注明来源。\n\n'
+// The SDK has no search or language switch, so ask for both in the message itself.
+export function searchPrompt(query, language) {
+  return '请先用 Google 搜索联网查询最新信息，再回答下面的问题，并注明来源。'
+    + (language ? '回答使用语言：' + language + '。' : '') + '\n\n'
     + query.replace(/\r\n/g, '\n');
 }
 
@@ -39,7 +40,7 @@ export function searchResult(answer, value) {
     ...((!sources.length || !citations.length) && { groundingUnavailable: true }) };
 }
 
-export function analysisPrompt(prompt, { kind }) {
+export function analysisPrompt(prompt, { kind }, language) {
   const locator = {
     text: 'line (1-based integer) and quote (exact entire original line)',
     pdf: 'page (1-based integer) and quote (original words on that page)',
@@ -47,7 +48,8 @@ export function analysisPrompt(prompt, { kind }) {
   }[kind];
   return prompt.replace(/\r\n/g, '\n')
     + '\n\nUse the attached original file. Return only a JSON object with answer (string) and evidence (array of objects with '
-    + locator + '). Include evidence for each key claim; if unable to read the file, leave evidence empty.';
+    + locator + '). Include evidence for each key claim; if unable to read the file, leave evidence empty.'
+    + (language ? ' Write answer in this language: ' + language + '. Never translate quotes copied from the file.' : '');
 }
 
 // Same fields as the browser analysis adapter. Evidence that cannot be located in the file
