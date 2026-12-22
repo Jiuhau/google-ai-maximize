@@ -1,9 +1,10 @@
-﻿# 一键回退：删除计划任务、停掉它启动的服务、把客户端脚本还原成开通前的版本。
-# 数据目录原样保留。-StartOldService 另外按开通前的方式（默认数据目录）启动旧服务。
+﻿# 一键回退：删除计划任务、停掉它启动的服务。数据目录原样保留。
+# -StartOldService 另外按开通前的方式（默认数据目录）启动旧服务。
+# -Bridge <路径>：多个客户端共用一个中转脚本时传入，用 <路径>.before-release 备份还原它；不传就不动客户端脚本。
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [switch]$StartOldService,
-    [string]$Bridge = (Join-Path $env:USERPROFILE '.agents\mcp\google-ai-maximize\bridge.mjs')
+    [string]$Bridge
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,7 +34,14 @@ foreach ($process in $ours) {
     }
 }
 
-& (Join-Path $PSScriptRoot 'switch-bridge.ps1') -Mode off -Bridge $Bridge
+if (-not $Bridge) {
+    Write-Output '未传 -Bridge，没有改动任何客户端脚本。'
+} elseif (-not (Test-Path -LiteralPath "$Bridge.before-release")) {
+    Write-Output "没有备份，未改动：$Bridge"
+} elseif ($PSCmdlet.ShouldProcess($Bridge, '还原备份')) {
+    Copy-Item -LiteralPath "$Bridge.before-release" -Destination $Bridge -Force
+    Write-Output "已还原：$Bridge"
+}
 
 if ($StartOldService -and $PSCmdlet.ShouldProcess($main, '启动旧服务')) {
     # 旧服务固定用开通前的旧默认目录，不能按新规则落到正式数据目录上。
@@ -42,4 +50,4 @@ if ($StartOldService -and $PSCmdlet.ShouldProcess($main, '启动旧服务')) {
     Start-Process (Join-Path $env:SystemRoot 'System32\conhost.exe') -WorkingDirectory $root `
         -ArgumentList "--headless `"$node`" `"$main`" serve"
 }
-Write-Output '回退完成。已经开着的 AI 会话要重新连接 MCP 才会换回去。'
+Write-Output '回退完成。客户端的 MCP 登记按各自的配置方式撤掉，已经开着的 AI 会话要重新连接 MCP。'
