@@ -53,7 +53,7 @@ node src/main.js help gemini.research run
 
 等待时进度写在错误输出里，标准输出只有一份 JSON。按 Ctrl+C 只是停止等待，任务照常执行。`--wait` 的退出码：0 成功，1 任务 `failed`、`cancelled` 或 `interrupted`，2 超时还没完成。
 
-同一账号一次只执行一个任务。排队时结果里的 `queueReason` 说明在等哪个账号的哪个任务。
+同一账号逐个发送：Google 收下一个请求、给出对话号后就轮到下一个，不等回复收完。排队时结果里的 `queueReason` 说明在等哪个账号的哪个任务。
 
 通常要多久：
 

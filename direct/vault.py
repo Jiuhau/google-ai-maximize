@@ -7,7 +7,8 @@ import math
 import secrets
 import re
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from copy import deepcopy
 from pathlib import Path
 
 
@@ -61,7 +62,16 @@ def data_root():
     return Path(root).resolve() / "direct"
 
 
+# State kept per conversation, request or run. A request that gave the account back early may
+# still add to these; everything else is only ever written while holding the account.
+LATE = ("chats", "requests", "media", "research", "agents", "analyses", "scheduleCreate")
+
+
 class Vault:
+    announce = None  # tells the caller that the account is free again, see worker.dispatch_gate
+    _lock = None
+    _base = None  # the state as it was when the account was given back
+
     def __init__(self, account):
         if (not isinstance(account, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", account)
                 or re.fullmatch(r"con|prn|aux|nul|com[1-9]|lpt[1-9]", account, re.IGNORECASE)):
@@ -87,16 +97,48 @@ class Vault:
                 msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError:
                 raise Failure("ACCOUNT_BUSY", "Account in use by another worker.") from None
-            yield
+            self._lock = lock
+            try:
+                yield
+            finally:
+                self._lock = None
 
-    def load(self):
+    def give_back(self, state):
+        """Save, then let the next request use the account while this one receives its reply.
+
+        From here on `save` only leaves a note of what this request added (see `absorb`): the
+        saved state belongs to whoever holds the account now.
+        """
+        import msvcrt
+
+        self.save(state)
+        self._base = deepcopy(state)
+        self._lock.seek(0)
+        msvcrt.locking(self._lock.fileno(), msvcrt.LK_UNLCK, 1)
+
+    def absorb(self, state):
+        """Take over what earlier requests noted after giving the account back."""
+        notes = []
+        for path in self.path.parent.glob(self.path.stem + ".*.late"):
+            with suppress(Exception):
+                notes.append((path.stat().st_mtime_ns, path, self._read(path)))
+        for _, _, note in sorted(notes, key=lambda item: item[0]):
+            for section, rows in note.items():
+                state[section] = {**(state.get(section) or {}), **rows}
+        if notes:
+            self.save(state)
+            for _, path, _ in notes:
+                path.unlink(missing_ok=True)
+
+    def _read(self, path):
         import win32crypt
 
+        _, clear = win32crypt.CryptUnprotectData(path.read_bytes(), self.entropy, None, None, 1)
+        return json.loads(clear)
+
+    def load(self):
         try:
-            _, clear = win32crypt.CryptUnprotectData(
-                self.path.read_bytes(), self.entropy, None, None, 1
-            )
-            state = json.loads(clear)
+            state = self._read(self.path)
             if state["version"] != 1 or not valid(state["sid"]):
                 raise ValueError
             return state
@@ -104,6 +146,18 @@ class Vault:
             raise login_required() from None
 
     def save(self, state):
+        if self._base is None:
+            return self._write(self.path, state)
+        note = {}
+        for section in LATE:
+            before = self._base.get(section) or {}
+            rows = {key: value for key, value in (state.get(section) or {}).items() if before.get(key) != value}
+            if rows:
+                note[section] = rows
+        if note:
+            self._write(self.path.with_suffix(f".{secrets.token_hex(8)}.late"), note)
+
+    def _write(self, path, state):
         import win32crypt
 
         blob = win32crypt.CryptProtectData(
@@ -116,7 +170,7 @@ class Vault:
             tmp.flush()
             os.fsync(tmp.fileno())
             tmp.close()
-            os.replace(tmp.name, self.path)
+            os.replace(tmp.name, path)
 
     def credentials(self, sid, timestamp, timestamp_expires=None, cookies=None):
         if not valid(sid) or not isinstance(timestamp, str) or any(

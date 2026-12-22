@@ -118,7 +118,8 @@ async def locate(ctx, data, sent, settled):
     since = data["attemptedAt"] / 1000 - SKEW
     key = digest(ctx.data["requestId"])
     # Settled before, but the answer never reached the service: the record names the conversation.
-    own = next((cid for cid, item in state.get("media", {}).items() if item.get("key") == key), None)
+    own = next((cid for cid, item in state.get("media", {}).items() if item.get("key") == key), None) \
+        or next((cid for cid, owner in state.get("opened", {}).items() if owner == key), None)
     cid, complete = data.get("externalConversationId") or own, True
     if cid:
         cids = [cid]
@@ -126,7 +127,7 @@ async def locate(ctx, data, sent, settled):
         found, complete = await recent(ctx.client, since)
         # Conversations of other submissions. A settled one may already be on record itself.
         known = set() if settled else {
-            *(cid for kind in ("chats", "media", "research", "agents") for cid in state.get(kind, {})),
+            *(cid for kind in ("chats", "media", "research", "agents", "opened") for cid in state.get(kind, {})),
             *(entry.get("cid") for entry in state.get("podcasts", {}).values())}
         found = sorted((row for row in found if row[0] not in known), key=lambda row: row[1])
         complete = complete and len(found) <= READS

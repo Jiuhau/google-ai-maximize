@@ -249,7 +249,7 @@ test('a queued task says which task holds its account, to HTTP, CLI and MCP read
   const second = await tasks.submit('gemini.chat', { text: 'b' });
   const third = await tasks.submit('gemini.chat', { text: 'c', requestId: 'third' });
   assert.equal(tasks.getTask(first.id).queueReason, undefined);
-  assert.equal(second.queueReason, `账号 alpha 正在执行任务 ${first.id}（gemini.chat）。同一账号一次只执行一个。`);
+  assert.equal(second.queueReason, `账号 alpha 正在执行任务 ${first.id}（gemini.chat）。`);
   assert.match(third.queueReason, /还有 1 个任务排在本任务前面/);
   assert.match(tasks.list().find(task => task.id === third.id).queueReason, new RegExp(first.id));
   assert.match((await tasks.submit('gemini.chat', { text: 'c', requestId: 'third' })).queueReason, new RegExp(first.id));

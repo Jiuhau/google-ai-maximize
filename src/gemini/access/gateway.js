@@ -19,6 +19,9 @@ import { tasksHint, tasksMark, tasksMarkMs } from '../longrun/tasks-link.js';
 const displayBudget = 150;
 const research = 'gemini.research';
 const queries = new Set(['get', 'versions', 'status', 'list', 'history']);
+// Replies one account may still be receiving while it already takes the next request. With this
+// many open, a further one keeps the account until it is over.
+const maxOpenReplies = 3;
 const states = ['mediaState', 'researchState', 'agentState', 'podcastState'];
 // Finished turns that delivered nothing, each with its own reason and next step.
 const explained = new Set(['REFUSED', 'TOOL_LIMIT', 'CAPACITY_BUSY', 'NO_DELIVERABLE', 'INCOMPLETE_DELIVERABLE',
@@ -110,6 +113,11 @@ export function createAccess(home, provider, definitions, {
   const shutdown = new AbortController();
   const tails = new Map();
   const working = new Map();
+  // Replies still arriving per account after it was given back, and everything not yet finished.
+  const replies = new Map();
+  const inFlight = new Set();
+  // The latest scheduled-task creation per account: they are told apart by what the list gained.
+  const creations = new Map();
   // Queued or running work per account other than eligibility probes: a new probe would wait for it.
   const occupied = new Map();
   // Resolved by the next finished inspection of an account, whoever asked for it.
@@ -132,21 +140,34 @@ export function createAccess(home, provider, definitions, {
 
   // The server holds the exclusive home lock. Serialize both probes and submissions
   // by local account ID even if a new config was loaded while a call was running.
+  // Work may call the function it is given to let the next one start before it is done itself.
   function enqueue(account, work, probing = false) {
     const id = account.id;
-    const next = (tails.get(id) ?? Promise.resolve()).then(work);
-    if (!probing) occupied.set(id, (occupied.get(id) ?? 0) + 1);
+    const early = Promise.withResolvers();
+    const next = (tails.get(id) ?? Promise.resolve()).then(() => work(early.resolve));
+    const leave = probing ? () => {} : count(occupied, id);
     function release() {
-      if (!probing) {
-        const left = occupied.get(id) - 1;
-        if (left) occupied.set(id, left);
-        else occupied.delete(id);
-      }
+      leave();
       if (tails.get(id) === tail) tails.delete(id);
     }
-    const tail = next.then(release, release);
+    const tail = Promise.race([next, early.promise]).then(release, release);
     tails.set(id, tail);
+    inFlight.add(next);
+    next.catch(() => {}).finally(() => inFlight.delete(next));
     return next;
+  }
+
+  // Count one more for this account. The returned function takes it back, once.
+  function count(map, id) {
+    map.set(id, (map.get(id) ?? 0) + 1);
+    let counted = true;
+    return () => {
+      if (!counted) return;
+      counted = false;
+      const left = map.get(id) - 1;
+      if (left) map.set(id, left);
+      else map.delete(id);
+    };
   }
 
   function disabled(account) {
@@ -357,7 +378,10 @@ export function createAccess(home, provider, definitions, {
       && !history.limitedUntil(a.id, tasksMark)).map(a => a.id);
   }
 
-  async function prepare(name, raw) {
+  // `load(id)` tells how many of the caller's tasks need the account next (`waiting`) and how many
+  // only await Google there (`background`). `claim(id)` is called at the moment of the decision,
+  // so that a request arriving at the same time already counts this one.
+  async function prepare(name, raw, { load = () => ({ waiting: 0, background: 0 }), claim } = {}) {
     checkOpen();
     const input = validate(name, raw);
     const previous = history.lookup(name, input);
@@ -391,19 +415,26 @@ export function createAccess(home, provider, definitions, {
       checkCurrent(account);
       candidates.push(account);
     }
-    // Order: see selection.js. Accounts in the middle of a submission, or nearly empty
-    // ones, are only weighed when the free ones leave nothing better.
+    // Order: see selection.js. Accounts with work in front, or nearly empty ones, are only
+    // weighed when the free ones leave nothing better.
+    const waiting = id => Math.max(load(id).waiting, working.get(id) ?? 0);
     const eligible = [];
+    const crowded = new Set(candidates.filter(a => waiting(a.id)));
     for (const busy of [false, true]) {
-      const probed = await Promise.all(candidates.filter(a => working.has(a.id) === busy).map(async account => {
+      const probed = await Promise.all(candidates.filter(a => crowded.has(a) === busy).map(async account => {
         const { status, ok } = await evidence(account, name, input);
         checkCurrent(account);
         return { account, status, ok };
       }));
       diagnostic ??= probed.map(({ status }) => probePermissionReason(status)).find(Boolean);
       eligible.push(...probed.filter(({ ok }) => ok)
-        .map(entry => ({ ...entry, busy, ...rank(entry.status) })));
-      if (eligible.some(entry => !entry.low)) break;
+        .map(entry => ({ ...entry, ...rank(entry.status) })));
+      if (eligible.some(entry => !entry.low && !waiting(entry.account.id))) break;
+    }
+    // Counted last: other requests may have been placed while the accounts were being checked.
+    for (const entry of eligible) {
+      entry.waiting = waiting(entry.account.id);
+      entry.background = load(entry.account.id).background;
     }
     eligible.sort(compare);
     let refused;
@@ -415,6 +446,7 @@ export function createAccess(home, provider, definitions, {
         continue;
       }
       history.bind(account);
+      claim?.(account.id);
       return { accountId: account.id };
     }
     if (refused) throw refused;
@@ -589,7 +621,19 @@ export function createAccess(home, provider, definitions, {
     return account ? follow(account, result, { ...context, signal }) : result;
   }
 
-  async function dispatch(name, raw, { signal, accountId, writeArtifact, taskId, assertEnabled, onProgress }) {
+  async function dispatch(name, raw, context) {
+    if (!createsSchedule(name, raw.operation)) return send(name, raw, context);
+    const { accountId } = context;
+    const before = creations.get(accountId);
+    // Other work need not wait along.
+    if (before) context.releaseAccount?.();
+    const next = Promise.resolve(before).then(() => send(name, raw, context));
+    const settled = next.catch(() => {}).then(() => { if (creations.get(accountId) === settled) creations.delete(accountId); });
+    creations.set(accountId, settled);
+    return next;
+  }
+
+  async function send(name, raw, { signal, accountId, writeArtifact, taskId, assertEnabled, onProgress, releaseAccount }) {
     checkOpen(signal);
     const input = validate(name, raw);
     const account = read().accounts.find(a => a.id === accountId);
@@ -599,13 +643,55 @@ export function createAccess(home, provider, definitions, {
     }
     const combined = signal ? AbortSignal.any([signal, shutdown.signal]) : shutdown.signal;
     cache.delete(account);
-    working.set(account.id, (working.get(account.id) ?? 0) + 1);
-    const settled = () => {
-      const left = working.get(account.id) - 1;
-      if (left) working.set(account.id, left);
-      else working.delete(account.id);
-    };
-    return enqueue(account, async () => {
+    let settled = count(working, account.id);
+    let received;
+    // Gives up the place in the account queue this request holds. Undefined while it holds none.
+    let release;
+    // Whether the pending row is this request's.
+    let marked = false;
+    function mark() {
+      history.begin(account, taskId);
+      sending.set(account.id, taskId);
+      marked = true;
+    }
+    function unmark() {
+      if (sending.get(account.id) === taskId) sending.delete(account.id);
+      marked = false;
+    }
+    // Google has the message and its conversation is known, so nothing is left to reconcile and
+    // the next request may start. The reply still belongs to this one.
+    function opened(externalConversationId) {
+      if (!release) return;
+      history.clear(account, taskId);
+      unmark();
+      onProgress?.({ externalConversationId, phase: 'receiving', checkedAt: new Date().toISOString() });
+      if (!received && (replies.get(account.id) ?? 0) >= maxOpenReplies) return;
+      received ??= count(replies, account.id);
+      settled();
+      const free = release;
+      release = undefined;
+      free();
+      releaseAccount?.();
+    }
+    // A short later step: a read, or with `sends` a second message, which is recorded like the first.
+    async function exclusive(work, sends = false) {
+      const record = () => { if (sends && !marked) mark(); };
+      if (release) { record(); return work(); }
+      return enqueue(account, async free => {
+        checkCurrent(account, combined);
+        release = free;
+        if (sends) settled = count(working, account.id);
+        try {
+          record();
+          return await work();
+        } finally {
+          release = undefined;
+          if (sends) settled();
+        }
+      });
+    }
+    return enqueue(account, async free => {
+      release = free;
       checkCurrent(account, combined);
       let previous = history.lookup(name, input, account.id);
       const source = podcastSource(name, input, account.id);
@@ -626,17 +712,14 @@ export function createAccess(home, provider, definitions, {
       const files = outputs(writeArtifact);
       const refs = [...new Set([...previous?.refs ?? [], ...references(input)])];
       const consentRequired = requiresConsent(name, input);
-      if (!readOnly) {
-        history.begin(account, taskId);
-        sending.set(account.id, taskId);
-      }
+      if (!readOnly) mark();
       let confirmed = false;
       if (consentRequired) {
         try {
           confirmed = consumeConsent(home, account.id, name, input) === true;
         } catch { /* Missing, expired and consumed grants all fail closed. */ }
         if (!confirmed) {
-          if (!readOnly) history.clear(account);
+          if (!readOnly) history.clear(account, taskId);
           throw failure(403, 'Explicit local consent required or invalid');
         }
       }
@@ -682,7 +765,8 @@ export function createAccess(home, provider, definitions, {
         const request = providerInput(input, previous, origin);
         if (source) request.externalConversationId = source.externalConversationId;
         response = await (await adapter(account)).execute(structuredClone(account), name, request,
-          { signal: combined, writeArtifact: files.write, readAsset, taskId, beforePrepare, beforeSend, beforeConfirm, checkpoint, confirmed });
+          { signal: combined, writeArtifact: files.write, readAsset, taskId, beforePrepare, beforeSend, beforeConfirm, checkpoint, confirmed,
+            opened, exclusive });
       } catch (error) {
         const diagnostic = account.transport !== 'gemini-webapi' ? permissionDiagnostic(error)
           : dispatched && error?.remoteState === 'unknown' ? directSubmissionReason(error) : directProbeReason(error);
@@ -696,14 +780,17 @@ export function createAccess(home, provider, definitions, {
           history.limit(account.id, name, Date.now() + toolLimitMs);
         }
         if (error?.remoteState === 'notStarted') {
-          history.clear(account);
+          history.clear(account, taskId);
           throw failure(503, diagnostic ? 'Gemini submission did not start. ' + diagnostic : 'Gemini submission did not start');
         }
         // The turn finished but produced nothing to deliver: a known outcome, so no reconciliation.
         if (error?.remoteState === 'completed') {
-          history.clear(account);
+          history.clear(account, taskId);
           throw emptyHanded(account, name, input, error, diagnostic, { refs, taskId, onProgress });
         }
+        // Known to have arrived, in a known conversation: only this task's result is missing.
+        if (!marked) throw failure(503, 'Google 已收到这次请求，但没有拿到结果，服务不会重发。'
+          + '内容可到 Gemini 网页的对话里查看；这个账号照常接新任务。' + (diagnostic ?? ''), 'unknown');
         throw failure(503, unresolvedText(account, taskId, diagnostic), 'unknown');
       }
       try {
@@ -712,11 +799,13 @@ export function createAccess(home, provider, definitions, {
         return finish(response, false);
       } catch {
         if (readOnly) throw failure(503, 'Unconfirmed Gemini query result');
-        throw failure(503, unresolvedText(account, taskId, '返回的结果没有通过核对。'), 'unknown');
+        throw failure(503, marked ? unresolvedText(account, taskId, '返回的结果没有通过核对。')
+          : 'Google 已收到并回复，但结果没有通过核对，没有交付。不要重发；这个账号照常接新任务。', 'unknown');
       }
     }).finally(() => {
       if (sending.get(account.id) === taskId) sending.delete(account.id);
       settled();
+      received?.();
     });
   }
 
@@ -762,8 +851,8 @@ export function createAccess(home, provider, definitions, {
     }));
   }
 
-  function unblock(account) {
-    history.clear(account);
+  function unblock(account, taskId) {
+    history.clear(account, taskId);
     cache.delete(account);
   }
 
@@ -810,7 +899,7 @@ export function createAccess(home, provider, definitions, {
       } catch (error) {
         checkOpen();
         if (error?.remoteState !== 'completed') return waiting('这次没核对成：' + directProbeReason(error));
-        unblock(account);
+        unblock(account, taskId);
         return { outcome: 'failed', error: emptyHanded(account, name, input, error, directProbeReason(error),
           { refs: [...new Set([...previous?.refs ?? [], ...references(input)])], taskId, onProgress }) };
       }
@@ -827,7 +916,7 @@ export function createAccess(home, provider, definitions, {
         try { await service.release(structuredClone(account), input.requestId, { signal: shutdown.signal }); } catch (error) {
           return waiting('确认没有提交，但本机标记没清掉：' + directProbeReason(error), since);
         }
-        unblock(account);
+        unblock(account, taskId);
         return { outcome: 'notSubmitted' };
       }
       if (outcome === 'running') return waiting('Google 已收到，还在生成。');
@@ -838,10 +927,10 @@ export function createAccess(home, provider, definitions, {
           refs: [...new Set([...previous?.refs ?? [], ...references(input)])], origin, readOnly: false, taskId });
       } catch {
         // The worker already settled it: Google finished the request, only the local record failed.
-        unblock(account);
+        unblock(account, taskId);
         return { outcome: 'failed', error: failure(503, 'Google 已经完成这次请求，但成品没有通过核对，没有交付。可到 Gemini 网页的对话里查看，不要重发。', 'completed') };
       }
-      unblock(account);
+      unblock(account, taskId);
       try {
         noteLimit(name, input.operation, result, account.id);
         // Only the live run may send the second message, on fresh evidence. It is over.
@@ -877,7 +966,7 @@ export function createAccess(home, provider, definitions, {
           throw failure(503, '没有放开：' + directProbeReason(error));
         }
       }
-      unblock(account);
+      unblock(account, taskId);
     });
   }
 
@@ -965,7 +1054,7 @@ export function createAccess(home, provider, definitions, {
   function close() {
     if (!closing) {
       shutdown.abort();
-      closing = Promise.all(tails.values()).then(async () => {
+      closing = Promise.allSettled([...tails.values(), ...inFlight]).then(async () => {
         history.close();
         await Promise.allSettled([provider, direct].map(async pending => (await pending)?.close?.()));
       });

@@ -24,7 +24,7 @@ $py = Join-Path (Get-Location) 'direct\.venv\Scripts\python.exe'
 
 ## 调用约定
 
-以 `& $py -I direct/worker.py` 启动。每个进程只读一行 UTF-8 JSON，标准输出仅一行 JSON。父进程通过私有管道传入请求并解析结果。不能把完整协议内容输出到终端或日志。
+以 `& $py -I direct/worker.py` 启动。每个进程只读一行 UTF-8 JSON，标准输出仅一行 JSON。请求顶层带 `early: true` 时，Google 给出会话号后先多输出一行 `{"event":"opened","externalConversationId":…}`：此时未决标记已清、请求号已登记、账号文件锁已放开，进程继续收回复。之后新增的记录写入同目录加密的 `.late` 文件，由下一个拿到锁的进程并入。父进程通过私有管道传入请求并解析结果。不能把完整协议内容输出到终端或日志。
 
 | 操作 | 字段及结果 |
 | --- | --- |
@@ -41,7 +41,7 @@ SDK 公共入口使用 `GeminiClient.init/list_models/start_chat`、`ChatSession
 
 一轮回复已存入会话且标为完成后，最多再等 3 秒就断开，不等 Google 关连接。到了时限同样直接断开。首页、账号状态、用量和会话读取这几种只读请求，若久无回应（4–12 秒）会换新连接再问一次；生成和任何修改都不会重发。发送前的登录、额度检查和准备合计最多 90 秒（单独探测 60 秒），超时按未开始处理。
 
-每个工作进程的分段耗时记在 `GAM_HOME\logs\timing.jsonl`，只有时间、账号别名、操作和各段毫秒数，没有问答内容，超过 1 MB 换新文件并保留一份旧的。各段依次为 `signedIn`（登录就绪）、`sent`（发出）、`opened`（Google 开始回应）、`firstData`、`conversation`（拿到会话 ID）、`answer`、`finished`（回答完成）、`left`（主动断开）、`done`。`stalled` 表示有只读请求卡住并换了连接。
+每个工作进程的分段耗时记在 `GAM_HOME\logs\timing.jsonl`，只有时间、账号别名、操作和各段毫秒数，没有问答内容，超过 1 MB 换新文件并保留一份旧的。各段依次为 `signedIn`（登录就绪）、`sent`（发出）、`opened`（Google 开始回应）、`firstData`、`conversation`（拿到会话 ID）、`answer`、`finished`（回答完成）、`released`（放开账号）、`left`（主动断开）、`done`。`stalled` 表示有只读请求卡住并换了连接。
 
 聊天、搜索和分析的回复最多静默 180 秒、总共 240 秒（联网问题可长时间无数据）；产出文件的功能按各模块的 `TIMEOUT`。超时、异常中断或无法确认返回时，已有的未决标记阻止后续生成，仍允许只读探测。不要重发、换请求号重试或删除状态。需由本人核对远端结果后处理，本入口不自动消除未决状态。成功的请求号也不可复用。
 

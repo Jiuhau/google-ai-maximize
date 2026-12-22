@@ -5,7 +5,7 @@ import { failureCode, quoted, toolLimitReached } from '../src/gemini/direct/limi
 
 const now = Date.parse('2027-01-01T00:00:00Z');
 const at = minutes => new Date(now + minutes * 60_000).toISOString();
-const account = (short, week, shortReset, weekReset) => ({ busy: false, ...rank({ windows: [
+const account = (short, week, shortReset, weekReset) => ({ waiting: 0, ...rank({ windows: [
   { kind: '5h', remainingPercent: short, ...(shortReset !== undefined && { resetAt: at(shortReset) }) },
   { kind: 'week', remainingPercent: week, ...(weekReset !== undefined && { resetAt: at(weekReset) }) },
 ] }, now) });
@@ -35,8 +35,15 @@ test('order: enough left, then free, then expiring first, then most left', () =>
   assert.equal(empty.low, true);
   assert.equal(account(90, 5).low, false);
   assert.equal(best(empty, poor), poor);
-  assert.equal(best({ ...rich, busy: true }, poor), poor);
-  assert.equal(best(empty, { ...poor, busy: true }).low, false);
+  assert.equal(best({ ...rich, waiting: 1 }, poor), poor);
+  assert.equal(best({ ...expiring, waiting: 1 }, poor), poor);
+  assert.equal(best({ ...rich, waiting: 2 }, { ...poor, waiting: 1 }).waiting, 1);
+  assert.equal(best(empty, { ...poor, waiting: 3 }).low, false);
+  // Work that only awaits Google weighs little: it decides between similar accounts, no more.
+  const similar = account(87, 90);
+  assert.equal(best({ ...rich, background: 1 }, similar), similar);
+  assert.equal(best({ ...rich, background: 1 }, poor).headroom, 90);
+  assert.equal(best({ ...expiring, background: 1 }, rich).headroom, 30);
 });
 
 test('only explicit usage-limit wording counts as a daily tool limit', () => {

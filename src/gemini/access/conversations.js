@@ -113,9 +113,12 @@ export function conversations(home) {
     db.prepare('INSERT INTO pending VALUES (?, ?)').run(account.id, taskId);
   }
 
-  function clear(account) {
-    db.prepare('DELETE FROM pendingChecks WHERE taskId IN (SELECT taskId FROM pending WHERE accountId = ?)').run(account.id);
-    db.prepare('DELETE FROM pending WHERE accountId = ?').run(account.id);
+  // With a task ID, only that task's row: another submission may hold the account by now.
+  function clear(account, taskId) {
+    const mine = 'accountId = ? AND taskId = coalesce(?, taskId)';
+    const values = [account.id, taskId ?? null];
+    db.prepare(`DELETE FROM pendingChecks WHERE taskId IN (SELECT taskId FROM pending WHERE ${mine})`).run(...values);
+    db.prepare(`DELETE FROM pending WHERE ${mine}`).run(...values);
   }
 
   function saveConversation({ account, previous, expectedModel, result, name, input, refs }) {
@@ -146,13 +149,13 @@ export function conversations(home) {
   }
 
   function finish(context) {
-    const { name, account, input, expectedModel, result, readOnly, keepPending } = context;
+    const { name, account, input, expectedModel, result, readOnly, keepPending, taskId } = context;
     validateEnvelope(account, input, expectedModel, result);
     db.exec('BEGIN IMMEDIATE');
     try {
       const output = ['gemini.chat', 'gemini.analyze'].includes(name)
         ? saveConversation(context) : business.finish(context);
-      if (!readOnly && !keepPending) clear(account);
+      if (!readOnly && !keepPending) clear(account, taskId);
       db.exec('COMMIT');
       return output;
     } catch (error) {

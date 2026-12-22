@@ -113,7 +113,8 @@ async def send(ctx, chat, prompt, check, rewrite, timeout):
         if not check.started:
             raise
         if isinstance(exc, Failure) and exc.error["code"] == "QUOTA_EXHAUSTED":
-            settle(ctx.state, ctx.state["pending"])
+            if ctx.state["pending"]:  # otherwise settled when the conversation opened
+                settle(ctx.state, ctx.state["pending"])
             ctx.vault.save(ctx.state)
             raise
         output = None

@@ -8,6 +8,7 @@ import { createReceipt } from './browser/receipt.js';
 import { directAlias, directIdentity, directOperations } from './access/accounts.js';
 import { createResearch, research, researchOperations, researchPrompt, researchResult } from './direct-research.js';
 import { createMedia, withStage } from './direct/media.js';
+import { createTurns } from './direct/turn.js';
 import { directFeatures, featureOperations } from './direct/registry.js';
 import { analyze, analysisPrompt, analysisResult, search, searchFailure, searchPrompt, searchResult } from './direct-find.js';
 import { decodeAsset } from './features/analyze.js';
@@ -185,14 +186,18 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
   const runningAccounts = new Set();
   const uncertainAccounts = new Set();
   const observations = new Map();
+  const begin = createTurns({ DirectError, running: runningAccounts, uncertain: uncertainAccounts, observations });
   const deepResearch = createResearch(home, { run, probe, DirectError, diagnostic: directDiagnostic, settleDelayMs,
     authorize: (report, model, op) => authorize(report, model, op, research) });
-  const media = createMedia(home, { run, probe, DirectError, settleDelayMs, authorize,
-    running: runningAccounts, uncertain: uncertainAccounts, observations });
-  const longrun = createLongrun(home, { run, probe, DirectError, settleDelayMs, authorize,
-    running: runningAccounts, uncertain: uncertainAccounts, observations });
+  const media = createMedia(home, { run, probe, DirectError, settleDelayMs, authorize, begin,
+    running: runningAccounts, uncertain: uncertainAccounts });
+  const longrun = createLongrun(home, { run, probe, DirectError, settleDelayMs, authorize, begin,
+    running: runningAccounts, uncertain: uncertainAccounts });
 
-  function run(request, callerSignal, beforeWrite) {
+  // With `opened`, the worker gives the account back as soon as Google names the conversation and
+  // says so in a line of its own before the reply. See give_back in direct/vault.py.
+  function run(request, callerSignal, beforeWrite, opened) {
+    if (opened) request = { ...request, early: true };
     // Reading a research conversation submits nothing, like a probe.
     const submits = request.action !== 'probe' && !['read', 'release'].includes(request.input.operation);
     // Conversation turns wait up to 240 s for a silent reply, see direct/sdk_bridge.py.
@@ -238,6 +243,17 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
         size += chunk.length;
         if (size > limit) stop('INVALID_RESPONSE');
         else chunks.push(chunk);
+        if (!opened || !chunk.includes(10)) return;
+        const received = Buffer.concat(chunks);
+        const end = received.indexOf(10) + 1;
+        let event;
+        try { event = JSON.parse(received.subarray(0, end).toString('utf8')); } catch { return; }
+        if (event?.event !== 'opened') return;
+        chunks.splice(0, chunks.length, received.subarray(end));
+        const report = opened;
+        opened = undefined;
+        if (!chatId(event.externalConversationId) || stopped) return;
+        try { report(event.externalConversationId); } catch { /* The account then stays taken until the reply is over. */ }
       });
       child.stdin.on('error', () => stop('WORKER_ERROR'));
       child.on('error', () => stop('NOT_INSTALLED'));
@@ -323,13 +339,14 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
   }
 
   // One generation request: fresh evidence, a local receipt, then exactly one worker.
-  async function submit(account, { action, name, op, fields }, { signal, taskId, beforeSend, observeBefore },
+  async function submit(account, { action, name, op, fields }, { signal, taskId, beforeSend, observeBefore, opened, exclusive },
     verification = false) {
     const id = account.id;
     const expectedIdentity = account.identity;
     const { model } = fields;
-    if (runningAccounts.has(id) || uncertainAccounts.has(id)) throw new DirectError('DUPLICATE_SUBMISSION', 'unknown');
-    runningAccounts.add(id);
+    // A turn in an existing conversation keeps the account to its end: a second one sent there
+    // meanwhile could not be told apart from it.
+    const turn = begin(id, fields.externalConversationId === undefined && !verification ? { opened, exclusive } : {});
     try {
       const report = await probe(account, { signal, fresh: verification });
       observeBefore?.(report);
@@ -346,17 +363,16 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
         if (allowed === false || allowed?.then) throw new DirectError('NOT_AUTHORIZED');
         try { receipt.begin(verification ? undefined : fields.externalConversationId, model); }
         catch { throw new DirectError('DUPLICATE_SUBMISSION', 'unknown'); }
-      });
+      }, turn.opens(conversation => receipt.bind(conversation)));
       const result = answer(value, fields);
       try { if (!verification) receipt.bind(result.externalConversationId); }
       catch { throw new DirectError('DUPLICATE_SUBMISSION', 'unknown'); }
       return { result, value };
     } catch (error) {
-      if (error?.remoteState === 'unknown') uncertainAccounts.add(id);
+      turn.failed(error);
       throw error;
     } finally {
-      observations.delete(id);
-      runningAccounts.delete(id);
+      turn.end();
     }
   }
 
@@ -453,18 +469,16 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
         || typeof options.beforeSend !== 'function' || typeof options.beforeConfirm !== 'function') {
       throw new DirectError('INVALID_REQUEST');
     }
-    if (runningAccounts.has(id) || uncertainAccounts.has(id)) throw new DirectError('DUPLICATE_SUBMISSION', 'unknown');
-    runningAccounts.add(id);
+    const turn = begin(id, options);
     try {
       const report = await probe(account, { signal: options.signal });
       authorize(report, model, op, research);
-      return await deepResearch.start(account, input, report, model, options);
+      return await deepResearch.start(account, input, report, model, options, turn);
     } catch (error) {
-      if (error?.remoteState === 'unknown') uncertainAccounts.add(id);
+      turn.failed(error);
       throw error;
     } finally {
-      observations.delete(id);
-      runningAccounts.delete(id);
+      turn.end();
     }
   }
 
