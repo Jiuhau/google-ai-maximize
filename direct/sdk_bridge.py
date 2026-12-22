@@ -80,7 +80,6 @@ class BoundSession(AsyncSession):
         elif ((method, url) not in (("GET", Endpoint.INIT), ("POST", Endpoint.BATCH_EXEC))
                 and not (self.permit and self.permit(method, url))):
             raise AuthError()
-            raise AuthError()
         kwargs["allow_redirects"] = False
         return await super().request(method, url, **kwargs)
 
