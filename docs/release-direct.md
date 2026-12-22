@@ -93,7 +93,7 @@ python -B bin\mcp-sync.py --plan --json @targets    # 应无改动
 
 ### 取结果
 
-工具调用只返回任务记录（含 `id`），结果用 MCP 资源 `tasks:///<id>` 读。Claude 和 Codex 支持读资源。Antigravity 和 Kimi 是否支持未验证，冒烟时确认；不支持就用命令行 `node <仓库>\src\main.js get <id>`（先设同样的 `GAM_HOME`）。
+工具调用只返回任务记录（含 `id`），结果用 MCP 资源 `tasks:///<id>` 读。2026-12-22 开通冒烟实测：Claude、Codex、Antigravity 能读资源；Kimi 不能，要用命令行 `node <仓库>\src\main.js get <id>`（先设同样的 `GAM_HOME`）。
 
 ## 旧服务
 
