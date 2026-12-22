@@ -9,7 +9,7 @@ import { directAlias, directIdentity, directOperations } from './access/accounts
 import { createResearch, research, researchOperations } from './direct-research.js';
 import { createMedia } from './direct/media.js';
 import { directFeatures, featureOperations } from './direct/registry.js';
-import { analyze, analysisPrompt, analysisResult, search, searchPrompt, searchResult } from './direct-find.js';
+import { analyze, analysisPrompt, analysisResult, search, searchFailure, searchPrompt, searchResult } from './direct-find.js';
 import { decodeAsset } from './features/analyze.js';
 // Podcast, scheduled tasks and agent live in longrun/.
 import { createLongrun } from './longrun/index.js';
@@ -57,6 +57,7 @@ const messages = {
   DUPLICATE_SUBMISSION: 'Direct Gemini submission needs reconciliation.',
   NO_DELIVERABLE: 'Gemini replied without the requested file.',
   INCOMPLETE_DELIVERABLE: 'Gemini delivered an incomplete file; quota was used.',
+  SEARCH_UNANSWERED: 'Gemini replied without searching or answering; quota may have been used.',
   TOOL_LIMIT: 'Gemini refused this tool: daily usage limit reached.',
   WRITE_REJECTED: 'Gemini did not apply the change.',
   TASKS_NOT_CONNECTED: 'Google Tasks is not connected to Gemini. No task was created.',
@@ -371,6 +372,12 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
       fields.file = { name: asset.filename, data: asset.bytes.toString('base64') };
     }
     const { result, value } = await submit(account, { action: name === search ? 'search' : 'analyze', name, op, fields }, options);
+    const failure = name === search && searchFailure(result, value);
+    if (failure) {
+      const error = new DirectError(failure, 'completed');
+      error.reply = result.text.trim().slice(0, 200);
+      throw error;
+    }
     return name === search ? searchResult(result, value, input)
       : analysisResult(result, material, inputRef, input.expectedTurnId);
   }

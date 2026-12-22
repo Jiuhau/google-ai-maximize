@@ -580,7 +580,8 @@ export function createAccess(home, provider, definitions, {
             history.limit(account.id, tasksMark, Date.now() + tasksMarkMs);
             throw failure(503, tasksHint([account.id], connected(name, input.operation)), 'completed');
           }
-          throw failure(503, ['UNUSABLE_REPLY', 'TOOL_LIMIT', 'INCOMPLETE_DELIVERABLE'].includes(error.code) ? diagnostic
+          const said = error.reply ? '（Gemini 回复：' + error.reply + '）' : '';
+          throw failure(503, ['UNUSABLE_REPLY', 'TOOL_LIMIT', 'INCOMPLETE_DELIVERABLE', 'SEARCH_UNANSWERED'].includes(error.code) ? diagnostic + said
             : 'Gemini replied without a deliverable. Do not assume quota was not used.', 'completed');
         }
         throw failure(503, diagnostic ? 'Gemini submission needs reconciliation. ' + diagnostic
