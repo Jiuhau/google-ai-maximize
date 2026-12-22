@@ -58,6 +58,7 @@ async function fixture(t, { fastPoll = false, fastPending = false } = {}) {
         break;
       case 'tools/call':
         state.calls.push(msg.params);
+        if (msg.params.arguments?.hold) await state.hold;
         if (state.callDelay) await delay(state.callDelay);
         result = { content: [{ type: 'text', text: 'ok' }] };
         break;
@@ -275,6 +276,25 @@ test('actual tool call permits slow response and is sent exactly once', async t 
   const reply = await rpc('tools/call', { name: 'test_echo', arguments: { text: 'hello' } });
   assert.ok(reply.result);
   assert.equal(state.calls.length, 1);
+});
+
+test('a slow call does not hold up parallel calls, and replies survive the end of input', async t => {
+  const { state, rpc, initialize, take, child } = await fixture(t);
+  await initialize();
+  await rpc('tools/list');
+  const held = Promise.withResolvers();
+  state.hold = held.promise;
+  const write = (id, args) => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call',
+    params: { name: 'test_echo', arguments: args } }) + '\n');
+  try {
+    write('slow', { hold: true });
+    write('quick', {});
+    assert.ok((await take(reply => reply.id === 'slow' || reply.id === 'quick')).id === 'quick');
+    assert.ok((await rpc('tools/list')).result);
+    child.stdin.end();
+  } finally { held.resolve(); }
+  assert.ok((await take(reply => reply.id === 'slow')).result);
+  assert.equal(state.calls.length, 2);
 });
 
 test('timed out real tool call is never retried', async t => {

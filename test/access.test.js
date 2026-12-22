@@ -9,6 +9,8 @@ import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { createAccess } from '../src/gemini/access/gateway.js';
 import { BrowserPermissionError } from '../src/gemini/browser/session.js';
+import { createStore } from '../src/store.js';
+import { createTasks } from '../src/tasks.js';
 
 const chat = 'gemini.chat';
 const search = 'gemini.search';
@@ -403,6 +405,119 @@ test('queued execution rechecks quota and user switches without switching accoun
   await assert.rejects(execute(), { statusCode: 503 });
   assert.equal(submissions.length, 0);
   assert.deepEqual(await gateway.availableTools(), []);
+});
+
+// A generation that holds the account queue until the returned gate opens.
+function holdGeneration(fake) {
+  const gate = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  fake.execute = async (a, input, options) => {
+    options.beforeSend();
+    started.resolve();
+    await gate.promise;
+    return response(1);
+  };
+  return { gate, started: started.promise };
+}
+
+test('submissions and lookups answer at once while the same account is generating', async t => {
+  const { home, gateway, configure, fake, probes, submissions } = setup(t);
+  configure(account());
+  const { gate, started } = holdGeneration(fake);
+  const store = createStore(path.join(home, 'tasks.sqlite'), gateway.tools);
+  const tasks = createTasks(store, home, gateway);
+  const settled = async id => {
+    for (let i = 0; i < 200 && ['queued', 'running'].includes(tasks.getTask(id).status); i++) await delay(10);
+    return tasks.getTask(id);
+  };
+  const first = await tasks.submit(chat, initial);
+  await started;
+  const before = probes.length;
+  const begun = performance.now();
+  try {
+    const second = await tasks.submit(chat, { ...initial, requestId: 'second' });
+    assert.equal(second.status, 'queued');
+    const named = await tasks.submit(chat, { ...initial, requestId: 'named', accountId: 'a' });
+    assert.equal(named.status, 'queued');
+    await assert.rejects(tasks.submit(chat, { ...initial, operation: 'continue', requestId: 'missing',
+      conversationId: 'unknown', expectedTurnId: 'turn-1' }), error => [400, 404].includes(error.statusCode));
+    assert.ok(performance.now() - begun < 3000);
+    assert.equal(tasks.getTask(first.id).status, 'running');
+    assert.equal(probes.length, before);
+    assert.equal(submissions.length, 1);
+    // The quota is gone by the time the queue is free: fresh evidence refuses both, unsent.
+    fake.probe = a => evidence(a, { paidFallbackDisabled: false });
+    gate.resolve();
+    assert.equal((await settled(first.id)).status, 'succeeded');
+    for (const { id } of [second, named]) {
+      const task = await settled(id);
+      assert.equal(task.status, 'failed');
+      assert.equal(task.remoteState, 'notStarted');
+    }
+    assert.ok(probes.length > before);
+    assert.equal(submissions.length, 1);
+  } finally {
+    gate.resolve();
+    tasks.close();
+    await gateway.close();
+    store.close();
+  }
+});
+
+test('an idle account is probed and preferred; a generating one takes work only when none is left', async t => {
+  const { gateway, configure, fake, execute, probes } = setup(t);
+  const left = percent => ['5h', 'week'].map(kind => ({ kind, remainingPercent: percent }));
+  configure(account(), account('b'));
+  fake.probe = a => evidence(a, { windows: left(a.id === 'a' ? 90 : 40) });
+  const { gate, started } = holdGeneration(fake);
+  const running = execute();
+  await started;
+  try {
+    assert.deepEqual(await gateway.prepare(chat, initial), { accountId: 'b' });
+    fake.probe = a => evidence(a, { paidFallbackDisabled: a.id === 'a' });
+    assert.deepEqual(await gateway.prepare(chat, initial), { accountId: 'a' });
+    assert.deepEqual(probes, ['a', 'b', 'b']);
+  } finally { gate.resolve(); }
+  await running;
+  fake.probe = a => evidence(a, { paidFallbackDisabled: false });
+  await assert.rejects(gateway.prepare(chat, initial), { statusCode: 503 });
+  assert.deepEqual(probes.slice(3).sort(), ['a', 'b']);
+});
+
+test('admission takes the answer of an eligibility check already ahead in the queue', async t => {
+  const { gateway, configure, fake, execute, probes } = setup(t);
+  configure(account());
+  const { gate, started } = holdGeneration(fake);
+  const checking = Promise.withResolvers();
+  let usable = true;
+  fake.probe = async a => { await checking.promise; return evidence(a, { paidFallbackDisabled: usable }); };
+  const running = execute();
+  const accepted = gateway.prepare(chat, initial);
+  checking.resolve();
+  assert.deepEqual(await accepted, { accountId: 'a' });
+  await started;
+  assert.deepEqual(probes, ['a']);
+  gate.resolve();
+  await running;
+
+  usable = false;
+  await assert.rejects(execute(), { statusCode: 503 });
+  await assert.rejects(gateway.prepare(chat, initial), { statusCode: 503 });
+});
+
+test('without any answer an occupied account is accepted after a bounded wait and checked before sending', async t => {
+  const { gateway, configure, fake, execute, submissions } = setup(t,
+    (home, provider) => createAccess(home, provider, fixtures, { busyWaitMs: 50 }));
+  configure(account());
+  const checking = Promise.withResolvers();
+  fake.probe = async a => { await checking.promise; return evidence(a, { paidFallbackDisabled: false }); };
+  const running = assert.rejects(execute(), { statusCode: 503 });
+  assert.deepEqual(await gateway.prepare(chat, initial), { accountId: 'a' });
+  const queued = assert.rejects(execute(), { statusCode: 503 });
+  checking.resolve();
+  await running;
+  await queued;
+  assert.equal(submissions.length, 0);
 });
 
 test('preparation pins identity even before a first conversation is saved', async t => {
