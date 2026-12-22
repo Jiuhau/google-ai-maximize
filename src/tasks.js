@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { cleanupReport } from './gemini/cleanup.js';
 import { describeIssues, missingTarget, operationsOf, refusal } from './refusals.js';
 
 function requestError(message, statusCode) {
@@ -313,6 +314,24 @@ export function createTasks(store, home, gemini) {
     return stopped;
   }
 
+  // Deletes recorded Gemini conversations and notes it on the tasks that used them.
+  // Served over HTTP for the local CLI only.
+  async function removeConversations(selector) {
+    if (closed) throw requestError('Task scheduler is closed', 503);
+    const plan = await gemini.removeConversations(selector);
+    const at = new Date().toISOString();
+    for (const item of plan.conversations) {
+      if (item.status !== 'deleted') continue;
+      for (const id of item.taskIds) {
+        const task = store.get(id);
+        if (task && !task.conversationDeleted && !active.has(id)) {
+          store.save({ ...task, conversationDeleted: { externalConversationId: item.id, at } });
+        }
+      }
+    }
+    return cleanupReport(plan, { dryRun: false });
+  }
+
   function close() {
     if (closed) return;
     closed = true;
@@ -324,5 +343,5 @@ export function createTasks(store, home, gemini) {
     store.interrupt();
   }
 
-  return { describe, setEnabled, listTools, submit, getTask, cancel, close };
+  return { describe, setEnabled, listTools, submit, getTask, cancel, removeConversations, close };
 }

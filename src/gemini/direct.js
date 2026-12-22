@@ -19,6 +19,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const worker = join(root, 'direct', 'worker.py');
 const chat = 'gemini.chat';
 const operations = ['new', 'continue'];
+const removalStates = ['deleted', 'changed', 'unreadable', 'stillPresent', 'unconfirmed'];
 const limit = 8 * 1024 * 1024;
 // A cached quota snapshot (15 s at most) must outlive the gap to its pre-send recheck: staging
 // input files, local records and starting the worker. That is usually under a second; 5 s leaves
@@ -540,10 +541,36 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
     return record;
   }
 
+  // Deletes conversations the caller has already vetted against the service's records. The worker
+  // still leaves alone any that hold turns the service did not produce, and reads each back.
+  async function removeConversations(account, items, { signal } = {}) {
+    const id = accountId(account);
+    if (!directIdentity.safeParse(account.identity).success || account.enabled !== true
+        || !Array.isArray(items) || !items.length || !items.every(item => chatId(item.id))) {
+      throw new DirectError('INVALID_REQUEST');
+    }
+    if (runningAccounts.has(id)) throw new DirectError('ACCOUNT_BUSY');
+    runningAccounts.add(id);
+    try {
+      const value = await run({ action: 'delete', accountId: id, expectedIdentity: account.identity,
+        input: { operation: 'delete', conversations: items.map(item => ({ id: item.id,
+          turnIds: [...item.turnIds ?? []], attempted: item.attempted === true })) } }, signal);
+      const replies = value.conversations;
+      if (!Array.isArray(replies) || replies.length !== items.length
+          || replies.some((reply, index) => reply?.id !== items[index].id || !removalStates.includes(reply.status))) {
+        throw new DirectError('INVALID_RESPONSE', 'unknown');
+      }
+      return replies.map(({ id, status }) => ({ id, status }));
+    } finally {
+      observations.delete(id);
+      runningAccounts.delete(id);
+    }
+  }
+
   async function close() {
     lifetime.abort();
     observations.clear();
     await Promise.allSettled([...active]);
   }
-  return { probe, execute, verifyTwoTurns, close };
+  return { probe, execute, removeConversations, verifyTwoTurns, close };
 }

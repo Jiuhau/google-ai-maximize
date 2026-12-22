@@ -130,6 +130,18 @@ export function createHandler({ store, tasks, mcp, token }) {
           }
           throw error;
         }
+      } else if (method === 'POST' && path === '/conversations/delete') {
+        // For the local cleanup command. Deliberately not a tool, so MCP cannot reach it.
+        const body = await readJson(req);
+        requireObject(body);
+        try {
+          result = await tasks.removeConversations(body);
+        } catch (error) {
+          if (Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 600) {
+            throw new HttpError(error.statusCode, error.message);
+          }
+          throw error;
+        }
       } else if (method === 'GET' && path === '/tasks') {
         result = { tasks: await store.list() };
       } else if (method === 'GET' && task && !task[2]) {

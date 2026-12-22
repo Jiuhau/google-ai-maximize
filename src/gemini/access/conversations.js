@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { localTime } from '../cleanup.js';
 import { objects } from './objects.js';
 import { analysis, validateEnvelope } from './native.js';
 
@@ -35,8 +36,22 @@ export function conversations(home) {
     CREATE TABLE IF NOT EXISTS limits (
       accountId TEXT NOT NULL, tool TEXT NOT NULL, until INTEGER NOT NULL, PRIMARY KEY (accountId, tool)
     );
+    CREATE TABLE IF NOT EXISTS removals (
+      accountId TEXT NOT NULL, externalId TEXT NOT NULL, requestedAt TEXT NOT NULL, deletedAt TEXT,
+      PRIMARY KEY (accountId, externalId)
+    );
   `);
   const business = objects(db);
+
+  // Refuse anything that would need a conversation the cleanup command has deleted.
+  function checkKept(accountId, externalId) {
+    const row = db.prepare('SELECT deletedAt FROM removals WHERE accountId = ? AND externalId = ?')
+      .get(accountId, externalId);
+    if (row?.deletedAt) {
+      throw failure(410, '这个对话已在 ' + localTime(row.deletedAt) + ' 用清理命令删除，Gemini 上的内容读不到了，'
+        + '也不能接着用。已下载的文件和原任务结果还在本机（get <任务号>）。');
+    }
+  }
 
   function blocked(account) {
     const owner = db.prepare('SELECT * FROM owners WHERE accountId = ? OR fingerprint = ?')
@@ -50,12 +65,21 @@ export function conversations(home) {
   }
 
   function lookup(name, input, accountId = input.accountId) {
-    if (!input.conversationId) return business.lookup(name, input, accountId);
+    if (!input.conversationId) {
+      const prior = business.lookup(name, input, accountId);
+      // A scheduled task lives on its own, apart from the conversation that created it.
+      if (prior && name !== 'gemini.schedule') {
+        const cid = prior.externalConversationId ?? prior.externalId;
+        if (cid) checkKept(prior.accountId, cid);
+      }
+      return prior;
+    }
     const row = db.prepare('SELECT * FROM conversations LEFT JOIN analyses USING(id) WHERE id = ?').get(input.conversationId);
     if (!row || (accountId !== undefined && accountId !== row.accountId)
         || (name === 'gemini.analyze') !== (row.refs !== null)) {
       throw failure(404, 'Conversation unavailable');
     }
+    checkKept(row.accountId, row.externalId);
     if (row.turnId !== input.expectedTurnId) throw failure(409, 'Conversation turn changed');
     row.refs = JSON.parse(row.refs ?? '[]');
     return row;
