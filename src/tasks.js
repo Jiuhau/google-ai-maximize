@@ -474,9 +474,20 @@ export function createTasks(store, home, gemini) {
     return { taskId: id, accountId: task.accountId, outcome, ...(finding && { finding }) };
   }
 
+  // Once, as the service starts: tasks whose wait was cut off go back to being read.
+  function resumeWaiting() {
+    for (const task of store.list()) {
+      if (task.status !== 'interrupted' || task.remoteState !== 'unknown' || !task.accountId || active.has(task.id)
+          || task.recovery || task.manuallyReleasedAt || task.conversationDeleted) continue;
+      // One unreadable task must not keep the service from starting.
+      try { gemini?.resumeFollow?.(task); } catch { /* It stays readable with get. */ }
+    }
+  }
+
   // Runs for as long as the service does. Each round only looks at what is due.
   function watchPending({ everyMs = 10_000, delayFor = checkDelay } = {}) {
     if (watch || closed) return;
+    resumeWaiting();
     watch = setInterval(() => {
       let rows = [];
       try { rows = [...pendingSubmissions(), ...lostReplies()]; } catch { /* Tried again next round. */ }

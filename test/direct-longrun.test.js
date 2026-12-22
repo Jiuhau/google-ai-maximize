@@ -451,10 +451,24 @@ test('an agent task Google gives up on fails, while reading it back still succee
 test('agent step that needs confirmation is reported and never confirmed', async t => {
   const f = fixture(t, { agent: 'confirm' });
   const task = await f.approve('gemini.agent', { operation: 'start', requestId: 'a', goal: '发邮件', accountId: 'alpha' });
-  assert.equal(task.status, 'succeeded', task.error);
-  assert.equal(task.result.agentState, 'waitingForConfirmation');
-  assert.equal(task.result.pendingAction.cancelled, true);
-  assert.match(task.result.notice, /默认取消/);
+  assert.deepEqual([task.status, task.remoteState, task.retryable, task.result], ['failed', 'completed', false, undefined]);
+  const { agentId, agentState } = task.progress;
+  assert.equal(agentState, 'cancelled');
+  assert.match(task.error, /^任务停在需要确认的步骤，已取消（任务对话已删除），未执行任何对外动作。（Gemini 回复：要发邮件）/);
+  assert.match(task.error, new RegExp('agentId=' + agentId));
+  assert.deepEqual(f.tasks.lostReplies(), []);
+  assert.equal(f.sends().length, 1);
+});
+
+test('a confirmation step found by the background read fails the task the same way', async t => {
+  const f = fixture(t, { agent: 'running' }, { longWaitMs: 100 });
+  const { id } = await f.approve('gemini.agent', { operation: 'start', requestId: 'a', goal: '发邮件', accountId: 'alpha' });
+  f.update({ agent: 'confirm' });
+  assert.equal((await f.tasks.checkPending(id)).outcome, 'failed');
+  const task = f.tasks.getTask(id);
+  assert.deepEqual([task.status, task.remoteState, task.recovery, task.progress.agentState],
+    ['failed', 'completed', undefined, 'cancelled']);
+  assert.match(task.error, /停在需要确认的步骤，已取消.*未执行任何对外动作/);
   assert.equal(f.sends().length, 1);
 });
 

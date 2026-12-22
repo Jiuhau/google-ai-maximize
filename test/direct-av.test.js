@@ -229,6 +229,44 @@ test('a restarted service reads the video back instead of resending it', async t
   assert.equal(f.sends().length, 1);
 });
 
+test('a restarted service goes on reading the unfinished video by itself, until the original deadline', async t => {
+  const f = fixture(t, { state: 'generating' });
+  const first = f.boot();
+  const input = { operation: 'generate', prompt: 'x', aspectRatio: '9:16', requestId: 'v-3' };
+  const { id } = await first.tasks.submit(video, input);
+  const { progress } = await until(() => first.tasks.getTask(id).progress?.videoId && first.tasks.getTask(id), 'No progress');
+  await first.close();
+
+  // Past the wait and the window after it, nothing is taken up again.
+  const late = f.boot();
+  const realNow = Date.now;
+  t.mock.method(Date, 'now', () => realNow() + 3 * 60 * 60_000);
+  late.tasks.watchPending({ everyMs: 1e9 });
+  assert.deepEqual(late.tasks.lostReplies(), []);
+  assert.equal(late.tasks.getTask(id).recovery, undefined);
+  t.mock.restoreAll();
+  await late.close();
+
+  const second = f.boot();
+  second.tasks.watchPending({ everyMs: 1e9 });
+  const waiting = second.tasks.getTask(id);
+  assert.deepEqual([waiting.status, waiting.remoteState, waiting.recovery.state], ['interrupted', 'unknown', 'fetching']);
+  // The deadline is the end of the wait it was cut off from, not counted anew from the restart.
+  const [row] = second.tasks.lostReplies();
+  const end = Date.parse(progress.checkedAt) - progress.elapsedSeconds * 1000 + 10 * 60_000;
+  assert.equal(Date.parse(row.openedAt), end);
+  assert.equal((await second.tasks.checkPending(id)).outcome, 'pending');
+
+  f.update({ state: 'completed' });
+  assert.equal((await second.tasks.checkPending(id)).outcome, 'done');
+  const done = second.tasks.getTask(id);
+  assert.deepEqual([done.status, done.result.mediaState, done.result.videoId, done.recovery],
+    ['succeeded', 'completed', progress.videoId, undefined]);
+  assert.equal(done.result.artifacts.length, 1);
+  assert.deepEqual(second.tasks.lostReplies(), []);
+  assert.equal(f.sends().length, 1);
+});
+
 test('other tasks holding the account do not end the wait', async t => {
   const f = fixture(t, { busy: 14 });
   const { tasks } = f.boot();

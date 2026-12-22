@@ -13,7 +13,7 @@ import { renderKeys } from '../direct/registry.js';
 import { keys } from './objects.js';
 import { longrunFollows } from '../longrun/registry.js';
 import { compare, rank } from './selection.js';
-import { toolLimitMs, toolLimitReached } from '../direct/limits.js';
+import { quoted, toolLimitMs, toolLimitReached } from '../direct/limits.js';
 import { tasksHint, tasksMark, tasksMarkMs } from '../longrun/tasks-link.js';
 
 const displayBudget = 150;
@@ -554,7 +554,9 @@ export function createAccess(home, provider, definitions, {
       ...(planText && { planId, planText }), elapsedSeconds: Math.round((Date.now() - begun) / 1000),
       checkedAt: new Date().toISOString() });
     // Every way of giving up leaves the research open: conclude() ends the task as undecided.
-    const pause = notice => ({ ...latest, notice: notice + ' 稍后用 researchId 执行 get 或 status 回读，不要重发。' });
+    const pause = notice => ({ ...latest, notice: notice
+      + (latest.notice ? '（Gemini 回复：' + latest.notice.slice(0, 300) + '）' : '')
+      + ' 稍后用 researchId 执行 get 或 status 回读，不要重发。' });
     progress();
     releaseAccount?.();
     while (Date.now() - begun < researchWaitMs) {
@@ -661,6 +663,35 @@ export function createAccess(home, provider, definitions, {
       const said = result.notice ? '（Gemini 回复：' + result.notice.slice(0, 300) + '）' : '';
       throw failure(503, 'Gemini 没能生成这' + (name === 'gemini.video' ? '段视频' : '首音乐') + said
         + '。没有文件，额度可能已用掉；服务不会自动重发。', 'completed');
+    }
+    // A plan is all there is: the confirmation never went out or Google declined it. Only the
+    // live run may send it, on fresh evidence, and that run is over.
+    if (name === research && raw.operation === 'run' && result.researchState === 'awaitingConfirmation') {
+      const { researchId, researchState, externalConversationId, planId, planText, notice } = result;
+      context.onProgress?.({ researchId, externalConversationId, researchState,
+        ...(planText && { planId, planText }), checkedAt: new Date().toISOString() });
+      const reason = notice?.replace('计划已生成，调研未开始。', '');
+      const plan = quoted(planText);
+      throw failure(503, '调研没有开始：只生成了调研计划，服务也不会替你继续。' + (reason ? '原因：' + reason : '')
+        + (plan ? '（Gemini 给出的计划：' + plan + '）' : '')
+        + ' 可以到 Gemini 网页的这个对话里点开始，或等额度、限制恢复后用新的 requestId 重新发起（计划阶段可能已计入用量）。'
+        + 'researchId=' + researchId, 'completed');
+    }
+    // The subscription transport cannot confirm a step: the service cancels the task by deleting
+    // its conversation. Web accounts have confirmAction, so their waiting state stays a result.
+    if (name === 'gemini.agent' && raw.operation === 'start' && fetchable(context.accountId)
+        && ['waitingForConfirmation', 'cancelled'].includes(result.agentState)) {
+      const { agentId, externalConversationId, notice, pendingAction } = result;
+      const cancelled = result.agentState === 'cancelled' || pendingAction?.cancelled === true;
+      context.onProgress?.({ agentId, externalConversationId,
+        agentState: cancelled ? 'cancelled' : result.agentState, checkedAt: new Date().toISOString() });
+      // The first line of the notice is the adapter's, the rest is Gemini's.
+      const said = notice?.split('\n').slice(1).join(' ').trim();
+      throw failure(503, '任务停在需要确认的步骤，' + (cancelled ? '已取消（任务对话已删除），未执行任何对外动作。'
+        : '服务不会确认，未执行任何对外动作；取消未成功，请到 Gemini 网页删除这个任务。')
+        + (said ? '（Gemini 回复：' + said.slice(0, 300) + '）' : '')
+        + ' 需要结果就把目标改成只查询和整理信息，用新的 requestId 重新发起（本次额度可能已用掉）。agentId=' + agentId,
+      'completed');
     }
     // Research and agent tasks, both what Google ended without a result and what is still running.
     const run = runs[name];
@@ -980,6 +1011,36 @@ export function createAccess(home, provider, definitions, {
     }));
   }
 
+  // The result a send may still be waiting for once its reply is in.
+  function awaitedResult(name, operation) {
+    if (queries.has(operation)) return;
+    if (Object.hasOwn(renderKeys, name)) return { key: renderKeys[name], field: 'mediaState', waitMs: mediaWaitMs };
+    if (name === research && operation === 'run') return { key: 'researchId', field: 'researchState', waitMs: researchWaitMs };
+    const plan = longrunFollows[name];
+    if (plan?.operation === operation) return { key: plan.key, field: plan.field, waitMs: longWaitMs ?? plan.waitMs };
+  }
+
+  // A task left waiting for such a result when the service stopped has nothing left driving the
+  // reads: the reply's own record went when it arrived. Put it back among the lost replies, to be
+  // read by its object ID, with the deadline it would have had anyway: the end of its wait plus
+  // the window for fetching. Reads only. Submissions and replies still on record are followed as is.
+  function resumeFollow(task) {
+    const { id: taskId, accountId, tool: name, input, progress, createdAt } = task;
+    const wait = progress && awaitedResult(name, input.operation);
+    const id = wait && progress[wait.key];
+    if (!id || !progress.externalConversationId || ['failed', 'cancelled'].includes(progress[wait.field])
+        || !fetchable(accountId) || history.awaited(taskId) || history.pending(accountId)?.taskId === taskId) return;
+    // A wait in progress says how long it has run; one that gave up was recorded as it ended.
+    const seen = Date.parse(progress.checkedAt);
+    let end = Number.isFinite(progress.elapsedSeconds) ? seen - progress.elapsedSeconds * 1000 + wait.waitMs : seen;
+    if (!Number.isFinite(end)) end = Date.parse(createdAt) + wait.waitMs;
+    if (!(Date.now() < end + lostWindowMs)) return;
+    // Gone, deleted by cleanup, or another account's: leave the task as it is.
+    try { history.lookup(name, { operation: 'get', [wait.key]: id }, accountId); } catch { return; }
+    history.awaitReply(accountId, taskId, progress.externalConversationId, end);
+    history.follow(taskId, { key: wait.key, id });
+  }
+
   // Whether the service still fetches this task's unknown result by itself. Read, never stored.
   function recovery(task) {
     if (shutdown.signal.aborted) return;
@@ -1041,12 +1102,6 @@ export function createAccess(home, provider, definitions, {
     let resume;
     try {
       noteLimit(name, input.operation, result, account.id);
-      // Only the live run may send the second message, on fresh evidence. It is over.
-      if (name === research && input.operation === 'run' && result.researchState === 'awaitingConfirmation') {
-        onProgress?.({ researchId: result.researchId, externalConversationId: result.externalConversationId,
-          researchState: result.researchState, planText: result.planText, checkedAt: new Date().toISOString() });
-        throw failure(503, '只生成了调研计划，调研没有开始，服务也不会替你继续。可以到 Gemini 网页的这个对话里点开始，或用新的 requestId 重新发起。', 'completed');
-      }
       let open = unfinished.find(([field, value]) => result[field] === value);
       // A reply can be over moments before its file is attached, so a media failure needs a second look.
       if (lost && !open && Object.hasOwn(renderKeys, name) && (['generating', 'unknown', 'downloadFailed'].includes(result.mediaState)
@@ -1067,7 +1122,7 @@ export function createAccess(home, provider, definitions, {
           ? 'Google 已收到这次请求，还在进行，稍后用 get 或 status 回读，不要重发。' + key + '=' + result[key]
           : 'Google 已收到这次请求，还没做完。稍后用 ' + key + '=' + result[key] + ' 执行 get 回读，不要重发。', 'unknown'), { unsettled: true });
       }
-      const final = conclude(name, input, result, { onProgress });
+      const final = conclude(name, input, result, { onProgress, accountId: account.id });
       history.dropAwaited(taskId);
       return { outcome: 'done', result: final };
     } catch (error) {
@@ -1290,5 +1345,5 @@ export function createAccess(home, provider, definitions, {
   }
 
   return { tools, describe, availableTools, prepare, admissionDiagnostic, pendingDiagnostic, pendingSubmissions, settlePending,
-    lostReplies, recovery, releasePending, invalidate, removeConversations, close };
+    lostReplies, recovery, resumeFollow, releasePending, invalidate, removeConversations, close };
 }
