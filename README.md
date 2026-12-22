@@ -2,7 +2,7 @@
 
 在 Windows 本机管理 Gemini Apps 账号、额度和任务。命令行、HTTP、MCP 共用同一份记录和开关。**新安装默认只有本地回显 `test.echo` 可调用。** 要查当前账号能做什么，运行 `node src/main.js tools --available`，再看对应操作。
 
-13 项 Gemini 工具已接入统一的任务与账号管理框架，各项已有受限的网页操作实现。所有 Gemini 操作仍待真实账号逐项验收，公开代码不附带已放行账号。网页执行依赖用户授权的 BrowserSkill 访问 Gemini Apps；独立 Gemini SDK 直连已接入文本新建、同一会话续聊和[深度调研](docs/direct-research.md)，需完成专用登录、账号和费用资格验收。反重力额度、付费 API 和匿名网关均不作为替代执行入口。
+13 项 Gemini 工具已接入统一的任务与账号管理框架，各项已有受限的网页操作实现。所有 Gemini 操作仍待真实账号逐项验收，公开代码不附带已放行账号。网页执行依赖用户授权的 BrowserSkill 访问 Gemini Apps；独立 Gemini SDK 直连已接入文本新建、同一会话续聊、[深度调研](docs/direct-research.md)和[图片、画布、幻灯片](docs/direct-media.md)，需完成专用登录、账号和费用资格验收。反重力额度、付费 API 和匿名网关均不作为替代执行入口。
 
 ## 本机 Gemini SDK 直连
 

@@ -3,6 +3,8 @@
 The canvas sits in candidate[30], one entry per canvas:
 [id, _, title, _, content, ..., fileName(9), kind(10), ..., details(14), ...].
 Source: ntthanh2603/gemini-web-to-api@766a3e5 gemini_canvas.go.
+A presentation (kind 15, seen 2026-12-22) leaves content empty and carries
+[plain HTML, HTML with viewer scripts] in slot 19.
 """
 
 import re
@@ -52,19 +54,27 @@ def prompt(data):
     return PROMPTS[data["kind"]] + data["prompt"] + (f"\n标题：{title}" if title else "")
 
 
+def source(item):
+    """The canvas text: slot 4 for documents and code, the plain HTML in slot 19 for slides."""
+    for path in ([4], [19, 0]):
+        value = get_nested_value(item, path)
+        if isinstance(value, str) and value.strip():
+            return value
+    return ""
+
+
 def entry(frames):
     """The newest canvas entry. Canvas content is streamed in some frames only."""
     for frame in reversed(frames):
         found = [item for item in (get_nested_value(frame, [30]) or [])
-                 if isinstance(item, list) and len(item) > 4
-                 and isinstance(item[4], str) and item[4].strip()]
+                 if isinstance(item, list) and source(item)]
         if found:
             return found[0]
     return None
 
 
 def describe(item):
-    content = item[4].strip()
+    content = source(item).strip()
     fenced = FENCE.match(content)
     name = get_nested_value(item, [9]) or ""
     language = next((value for index in (1, 4)
@@ -73,7 +83,7 @@ def describe(item):
         language = name.rsplit(".", 1)[1]
     return dict(
         content=(fenced.group(1) if fenced else content),
-        kind="code" if get_nested_value(item, [10]) == 2 else "document",
+        kind="code" if get_nested_value(item, [10]) in (2, 15) else "document",
         language=language.lower(),
         title=str(get_nested_value(item, [2]) or ""),
     )

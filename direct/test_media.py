@@ -48,6 +48,16 @@ def canvas_candidate(n, content, kind=2, language="html", name="counter.html"):
     return native
 
 
+def deck_candidate(n, content):
+    """The shape a real presentation arrived in: kind 15, empty content, HTML in slot 19."""
+    native = canvas_candidate(n, "", kind=15, name="coffee.html")
+    item = native[30][0] + [None] * 20
+    item[4], item[14] = None, None
+    item[19] = [content, content + "<script></script>"]
+    native[30] = [item[:35]]
+    return native
+
+
 class Reply(Response):
     def __init__(self, text="", content=b"", kind="text/plain"):
         super().__init__(text)
@@ -262,6 +272,13 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(report["capabilities"]["gemini.image"], ["generate", "edit", "blend"])
         self.assertEqual(report["capabilities"]["gemini.canvas"], ["create", "get"])
         self.assertEqual(report["capabilities"]["gemini.slides"], ["create", "get"])
+
+    def test_native_presentation_entry(self):
+        deck = DECK.replace('class="slide"', 'class="slide-container"')
+        self.wire.candidate = deck_candidate(1, deck)
+        result = self.call("slides", "create", prompt="咖啡入门", requestId="one")["result"]
+        self.assertEqual((result["state"], len(result["slides"])), ("done", 3))
+        self.assertEqual(self.file(result["files"][0]).decode(), deck.strip())
 
     def test_slides_create_and_page_formats(self):
         self.wire.candidate = canvas_candidate(1, DECK)

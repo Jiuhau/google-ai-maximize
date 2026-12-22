@@ -19,6 +19,7 @@ TIMEOUT = 300
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
         "source", "track", "wbr"}
 HEADINGS = ("h1", "h2", "h3", "h4")
+PAGE_CLASSES = {"slide", "slide-container"}  # Gemini's own decks use the latter
 
 default_model = canvas.default_model
 
@@ -43,7 +44,7 @@ def prompt(data):
 
 
 class Pages(HTMLParser):
-    """Outermost <section> or class="slide" elements, each with its first heading."""
+    """Outermost <section>, class="slide" or class="slide-container" elements and their headings."""
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -56,7 +57,7 @@ class Pages(HTMLParser):
         if tag in ("script", "style"):
             self.skip += 1
         classes = (dict(attrs).get("class") or "").split()
-        if self.page is None and (tag == "section" or "slide" in classes):
+        if self.page is None and (tag == "section" or PAGE_CLASSES.intersection(classes)):
             self.page = dict(depth=len(self.stack), heading=[], text=[], level=None, done=False)
         elif self.page is not None and tag in HEADINGS and not self.page["done"]:
             self.page["level"] = len(self.stack)

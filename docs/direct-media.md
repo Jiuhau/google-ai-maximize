@@ -1,0 +1,90 @@
+# 直连媒体层与图片、画布、幻灯片
+
+`gemini.image`、`gemini.canvas`、`gemini.slides` 在 `transport=gemini-webapi` 账号上走 SDK。三项共用一层公共代码，其他产出文件的工具（音乐、视频、学习等）按本页接入。
+
+## 操作
+
+| 工具 | 直连操作 | 交付物 |
+| --- | --- | --- |
+| `gemini.image` | `generate`、`edit`、`blend` | 图片文件（原图，取不到时用 2048 像素预览），附实际宽高 |
+| `gemini.canvas` | `create`、`get` | 画布源码或文档（`.html`、`.md`、`.js` 等），结果 `content` 同时给出正文 |
+| `gemini.slides` | `create`、`get` | 画布里的演示文稿源码（`.html`、`.md` 或 `.json`）和页标题列表 |
+
+不支持、发送前直接拒绝的参数：图片的 `size`、`aspectRatio`、`maskRef`、大于 1 的 `count`；画布和幻灯片的 `inputRefs`、`sourceRefs`、`language`。
+
+未注册的操作：`canvas.update`、`canvas.versions`、`slides.update`、`slides.versions`、`slides.export`。Google 没有公开的 PPTX 或 PDF 导出请求，幻灯片交付画布源码。`slideCount` 写进提示词，实际页数不同时按实际页数交付。
+
+`edit`、`blend` 使用已导入的素材引用（见[素材导入](media.md)），只做过离线测试。
+
+账号要分别 `accept` 每个操作才会开放，例如：
+
+```powershell
+node src/accounts-cli.js accept personal gemini.image generate --record <记录编号>
+```
+
+`get` 只读回读本绑定自己创建的会话，额度用完时仍可用。
+
+## 一次调用的流程
+
+1. Node 探测额度和扣费状态，不合格不发送。
+2. Node 建临时目录 `GAM_HOME\direct\staging\<随机名>`，要上传的素材写进去。
+3. worker 持账号锁，再查一次额度，只发一次生成请求。发出前落盘未决标记。
+4. 回复到手后先结清未决标记，再取文件写进临时目录。一行 JSON 只回传文件名、大小和摘要。
+5. Node 核对后交给任务产物目录，删除临时目录。
+
+回复中途断开时，worker 返回 `pending` 和会话编号，Node 间隔一段时间用只读回读确认，最多 6 次，不重发。仍不明确时任务失败、`remoteState=unknown`，账号保持未决。回复完整但没有文件（例如拒绝生成）时，免费再读一次，仍没有则任务失败、`remoteState=completed`，账号不阻塞。
+
+## 接入新工具
+
+每个工具两个文件加两行登记。
+
+| 位置 | 内容 |
+| --- | --- |
+| `direct/features/<名>.py` | `NAME`、`OPERATIONS`（发送类）、`READS`（免费只读）、`TIMEOUT`、`default_model`、`meta`、`rewrite`、`prompt`、`collect` |
+| `direct/features/__init__.py` | `ACTIONS` 加一行，键是 worker 的 `action` |
+| `src/gemini/direct/<名>.js` | `name`、`action`、`operations`、`reads`、`refs`（可选）、`fields`、`result` |
+| `src/gemini/direct/registry.js` | 列表里加一项 |
+
+账号放行、能力探测、网关和只读豁免都从这两份登记表推出，不需要再改 `worker.py`、`direct.js`、`accounts.js`。`src/gemini/direct/` 下的功能模块不能引用访问层（会形成循环依赖）。结果字段仍要通过 `src/gemini/access/native.js` 现有的校验。
+
+### 公共接口（`direct/media.py`）
+
+| 接口 | 用途 |
+| --- | --- |
+| `web_tool(mode, edit)` | 返回请求改写钩子：扩到 99 位的网页版布局，设 `inner[49]=mode`（画布 2、视频 11、音乐 21），模型头加工具能力位。`edit(inner, headers)` 写功能专有字段 |
+| `rewrite_generate(edit)` | 只改请求、不套网页版布局 |
+| `transport(client, uploads=N, downloads=True)` | 在会话守卫上临时放行 N 次上传和受信任域名的下载，离开即撤销 |
+| `download(client, url)` | 逐跳跟随跳转取文件字节，只接受 `google.com`、`googleusercontent.com` 的 HTTPS 地址 |
+| `write_file(stage, name, data)` | 写成品，返回 `{name, sizeBytes, sha256}`，单个最多 20 MiB |
+
+`collect(ctx, turn, meta)` 从原生回复里取成品：`turn.frames` 是同一候选的全部数据帧（部分内容只出现在某几帧），回读时只有历史里的一份。返回 `{"files": [...], ...}`，没有成品返回 `None`。`meta(data)` 的返回值存进加密状态，回读时原样传回。`rewrite(data)` 返回钩子或 `None`。
+
+`sdk_bridge.py` 提供的底层：`BoundSession.rewrite` / `permit` 两个钩子、`DirectClient.frames` 原始帧捕获、`send_once(files=…, timeout=…, definite_refusal=True)`、`read_rows(client, cid)`。
+
+Node 侧 `result({input, reply, files, write, invalid})`：`files` 是已核对过的 `{name, bytes}`，`write(name, bytes, mimeType)` 返回产物条目。`fields(input)` 返回传给 worker 的附加字段，无法保证的参数返回 `null`。
+
+## 请求格式来源
+
+画布工具模式和画布内容位置取自 [ntthanh2603/gemini-web-to-api](https://github.com/ntthanh2603/gemini-web-to-api) `@766a3e5` 的 `gemini_canvas.go`。`Auto` 模型下画布和幻灯片固定带一个 Flash 模型头，工具模式需要它。Google 改版后这部分可能失效，表现为任务失败且没有文件。
+
+演示文稿在公开项目里没有记录，以下是 2026-12-22 实测所得：画布条目类型为 15，第 4 位正文为空，第 19 位是两份 HTML（第一份不带脚本，第二份带查看器脚本），每页是 `class="slide-container"` 的块。取第一份交付。
+
+## 真实验证
+
+2026-12-22 用 Pro 订阅各生成一次，额外扣费保持关闭。额度是账号整体读数，同时段还有其他任务在用。
+
+| 工具 | 结果 | 5 小时 | 每周 |
+| --- | --- | --- | --- |
+| `image.generate` | 108 秒，1728×2304 JPEG（原图），能正常打开 | 94% → 93% | 97.05% → 97.01% |
+| `canvas.create` | 50 秒，单文件 HTML 计数器 9.9 KB | 93% → 93% | 97.01% → 96.99% |
+| `canvas.get` | 回读内容与生成时一致 | 不变 | 不变 |
+| `slides.create` | 71 秒生成成功，当时的解析没认出类型 15，任务以无成品结束 | 91% → 90% | 96.89% → 96.84% |
+| `slides.get` | 修正解析后只读回读同一会话，得到 3 页 `slides.html` | 不计生成 | 不计生成 |
+
+修正解析后没有重新生成，所以 `slides.create` 到任务成功的整条链路只有离线测试。`image.edit`、`image.blend` 及素材上传也只有离线测试。
+
+## 限制
+
+三项与聊天共用账号的未决标记。生成结果长时间无法确认时账号保持未决，直连没有自动对账（调研除外），需要本人核对后处理。
+
+离线测试为 `direct/test_media.py`（实装 SDK 加模拟的 Google）和 `test/direct-media.test.js`（网关、任务、回读和中断）。
