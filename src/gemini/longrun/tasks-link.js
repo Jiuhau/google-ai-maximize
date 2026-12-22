@@ -16,15 +16,21 @@ export function tasksNotConnected(text) {
 export const tasksMark = 'google-tasks';
 export const tasksMarkMs = 24 * 60 * 60_000;
 
-// TODO(主窗): 在真实网页上核对设置项的准确名称和路径，再替换这里和文档里的通用描述。
+// Page and labels as seen on the web on 2026-12-22. Connecting there grants all of Google
+// Workspace, so the hint says so and leaves the choice to the account owner.
+const tasksPage = 'https://gemini.google.com/customize/connectors/connector_google_tasks';
+
 export function tasksHint(ids, others = []) {
   const names = ids.join(', ');
   return `TASKS_NOT_CONNECTED: 账号 ${names} 的 Gemini 没有连接 Google Tasks，这次没有建出任务，已用掉的额度不退。`
-    + '请用该账号登录 Gemini 网页（gemini.google.com），在 设置 → 应用（已连接的应用）里打开 Google Tasks。'
-    + '打开后运行 node src/accounts-cli.js tasks-reset <账号> 再建（换新的 requestId）；不重置则 24 小时后自动再试。'
+    + `请账号本人登录 Gemini 网页，在 自定义 → 关联应用 → Google Workspace → Google Tasks 点“关联”（${tasksPage} ）。`
+    + '这会授权整套 Google Workspace（邮件、云端硬盘、日历等，经人工审核、可能用于改进模型），是否关联由本人决定。'
+    + '关联后运行 node src/accounts-cli.js tasks-reset <账号> 再建（换新的 requestId）；不重置则 24 小时后自动再试。'
     + (others.length ? `现在可改用账号：${others.join(', ')}（需按该账号重新授权）。` : '') + '\n'
     + `Google Tasks is not connected to Gemini for account ${names}. No task was created, and any quota used is not refunded. `
-    + 'Sign in to gemini.google.com with that account and turn on Google Tasks under Settings → Apps (Connected Apps). '
+    + `The account owner can open ${tasksPage} and choose Connect (关联). `
+    + 'That consent covers all of Google Workspace (Gmail, Drive, Calendar and more), with human review and possible '
+    + 'use to improve models, so it is the owner\'s decision. '
     + 'Then run: node src/accounts-cli.js tasks-reset <alias>, and create again with a new requestId; '
     + 'without a reset the account is tried again after 24 hours.'
     + (others.length ? ` Accounts you can use now: ${others.join(', ')} (approve the request for that account).` : '');

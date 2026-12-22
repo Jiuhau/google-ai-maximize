@@ -44,8 +44,9 @@
 
 ## 首次使用前的准备
 
-`gemini.schedule` 新建计划任务要求该账号的 Gemini 已连接 Google Tasks：本人登录 [gemini.google.com](https://gemini.google.com)，在 设置 → 应用（已连接的应用）里打开 Google Tasks。
-<!-- TODO(主窗): 核对网页上设置项的准确名称和路径。 -->
+`gemini.schedule` 新建计划任务要求该账号的 Gemini 已连接 Google Tasks：本人登录 [gemini.google.com](https://gemini.google.com)，点左侧「自定义」→「关联应用」→「Google Workspace」，在应用列表里选「Google Tasks」，点「关联」（直达页：<https://gemini.google.com/customize/connectors/connector_google_tasks>）。名称按 2026-12-22 的中文界面记录。
+
+**关联前请看清授权范围。** 点「关联」弹出的是「要将 Google Workspace 关联到 Gemini 吗？」：授权的是整套 Google Workspace（邮件、云端硬盘、日历、文档、Keep、Tasks 等），框里不能只勾 Tasks；正文写明会共享邮件、文件、活动、位置等信息，会经人工审核，可能用于改进和训练模型。是否关联由你自己决定。不关联也能用其他工具，只是这个账号建不了提醒。
 
 没连接时调用报 `TASKS_NOT_CONNECTED`（提示里写明账号和做法）：没有建出任务，已用掉的额度不退，当次请求不重发。服务记下该账号，之后指定它新建会直接返回同样的提示，并列出可用的其他账号，不向 Gemini 发请求。`gemini.schedule` 新建必须带 `accountId`，授权也按账号签发，所以服务不会替调用方换号。查询和改动已有任务不受影响。记录在下列任一情况清除：
 

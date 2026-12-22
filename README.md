@@ -51,8 +51,9 @@ npm start
 | --- | --- |
 | `gemini.schedule` 新建（计划任务 / 提醒） | Google Tasks |
 
-打开方法：用该账号登录 [gemini.google.com](https://gemini.google.com)，在 设置 → 应用（已连接的应用）里打开 Google Tasks。每个账号分别打开。
-<!-- TODO(主窗): 核对网页上设置项的准确名称和路径。 -->
+打开方法：用该账号登录 [gemini.google.com](https://gemini.google.com)，点左侧「自定义」→「关联应用」→「Google Workspace」，在应用列表里选「Google Tasks」，点「关联」（直达页：<https://gemini.google.com/customize/connectors/connector_google_tasks>）。每个账号分别关联。名称按 2026-12-22 的中文界面记录。
+
+**关联前请看清授权范围。** 点「关联」弹出的是「要将 Google Workspace 关联到 Gemini 吗？」：授权的是整套 Google Workspace（邮件、云端硬盘、日历、文档、Keep、Tasks 等），框里不能只勾 Tasks；正文写明会共享邮件、文件、活动、位置等信息，会经人工审核，可能用于改进和训练模型。是否关联由你自己决定。不关联也能用其他工具，只是这个账号建不了提醒。
 
 没打开时，建任务会失败并报 `TASKS_NOT_CONNECTED`：任务没有建出来，已用掉的额度不退。服务记住这个账号，再指定它新建会直接返回同样的提示（列出可用的其他账号），不向 Gemini 发请求。打开后运行 `node src/accounts-cli.js tasks-reset <账号>`（不用停服务）；不重置则 24 小时后自动再试。
 
