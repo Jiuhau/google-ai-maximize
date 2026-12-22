@@ -82,9 +82,26 @@ def require_closed(exe, profile):
         raise Failure("ACCOUNT_BUSY", "请先关闭该账号的专用浏览器所有窗口。")
 
 
+def proxy_args():
+    """Chrome ignores proxy environment variables, and the Windows system proxy may be off.
+
+    Same precedence as the SDK requests; proxy credentials never reach the command line.
+    """
+    for key in ("GAM_PROXY", "HTTPS_PROXY", "https_proxy"):
+        value = os.getenv(key, "").strip()
+        if value:
+            parts = urlsplit(value)
+            scheme = "socks5" if parts.scheme == "socks5h" else parts.scheme
+            host = parts.netloc.rpartition("@")[2]
+            if scheme not in ("http", "https", "socks5") or not host:
+                raise Failure("INVALID_PROXY", "代理地址无效，请检查 GAM_PROXY。")
+            return [f"--proxy-server={scheme}://{host}"]
+    return []
+
+
 def launch(exe, profile, *args):
     return subprocess.Popen([str(exe), f"--user-data-dir={profile}", "--no-first-run",
-                             "--no-default-browser-check", "--disable-sync", *args],
+                             "--no-default-browser-check", "--disable-sync", *proxy_args(), *args],
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL)
 
