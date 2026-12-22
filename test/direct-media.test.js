@@ -256,7 +256,7 @@ test('an interrupted generation is settled by reading, not resending', async t =
 test('a generation that never settles stays unknown and blocks the account', async t => {
   const f = fixture(t, { mode: 'pending', after: 100 });
   const task = await f.run('gemini.image', { operation: 'generate', prompt: '橘猫', requestId: 'one' });
-  assert.deepEqual([task.status, task.remoteState], ['failed', 'unknown']);
+  assert.deepEqual([task.status, task.remoteState], ['interrupted', 'unknown']);
   await assert.rejects(f.run('gemini.image', { operation: 'generate', prompt: '橘猫', requestId: 'two' }));
   assert.equal(f.sends().length, 1);
 });

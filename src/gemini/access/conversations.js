@@ -33,6 +33,10 @@ export function conversations(home) {
     CREATE TABLE IF NOT EXISTS pendingChecks (
       taskId TEXT PRIMARY KEY, checks INTEGER NOT NULL, checkedAt INTEGER NOT NULL, finding TEXT, absentAt INTEGER
     );
+    CREATE TABLE IF NOT EXISTS awaited (
+      taskId TEXT PRIMARY KEY, accountId TEXT NOT NULL REFERENCES owners(accountId),
+      externalId TEXT NOT NULL, openedAt INTEGER NOT NULL, ref TEXT
+    );
     CREATE TABLE IF NOT EXISTS analyses (
       id TEXT PRIMARY KEY REFERENCES conversations(id), refs TEXT NOT NULL
     );
@@ -121,6 +125,34 @@ export function conversations(home) {
     db.prepare(`DELETE FROM pending WHERE ${mine}`).run(...values);
   }
 
+  // Replies still to come in a conversation Google has named, so the account is already free.
+  // A row outlives its request only when the reply got lost; `ref` then names a result that is
+  // still being made and is read back by its own ID. Checks are counted in `pendingChecks`.
+  function awaitReply(accountId, taskId, externalId) {
+    db.prepare('INSERT INTO awaited VALUES (?,?,?,?,NULL) ON CONFLICT(taskId) DO UPDATE SET externalId=excluded.externalId')
+      .run(taskId, accountId, externalId, Date.now());
+  }
+
+  function awaitedRows() {
+    return db.prepare(`SELECT awaited.*, checks, checkedAt, finding
+      FROM awaited LEFT JOIN pendingChecks USING(taskId) ORDER BY openedAt`).all()
+      .map(row => ({ ...row, ref: row.ref ? JSON.parse(row.ref) : undefined }));
+  }
+
+  function awaited(taskId) {
+    return awaitedRows().find(row => row.taskId === taskId);
+  }
+
+  function follow(taskId, ref) {
+    db.prepare('UPDATE awaited SET ref=? WHERE taskId=?').run(JSON.stringify(ref), taskId);
+  }
+
+  function dropAwaited(taskId) {
+    if (taskId === undefined) return;
+    if (!db.prepare('DELETE FROM awaited WHERE taskId=?').run(taskId).changes) return;
+    db.prepare('DELETE FROM pendingChecks WHERE taskId=? AND taskId NOT IN (SELECT taskId FROM pending)').run(taskId);
+  }
+
   function saveConversation({ account, previous, expectedModel, result, name, input, refs }) {
     const { externalConversationId, turnId, text, model } = result ?? {};
     if (![externalConversationId, turnId, model, text].every(valid)
@@ -155,7 +187,10 @@ export function conversations(home) {
     try {
       const output = ['gemini.chat', 'gemini.analyze'].includes(name)
         ? saveConversation(context) : business.finish(context);
-      if (!readOnly && !keepPending) clear(account, taskId);
+      if (!readOnly && !keepPending) {
+        clear(account, taskId);
+        dropAwaited(taskId);
+      }
       db.exec('COMMIT');
       return output;
     } catch (error) {
@@ -179,10 +214,7 @@ export function conversations(home) {
     db.prepare('DELETE FROM limits WHERE accountId = ? AND tool = ?').run(accountId, tool);
   }
 
-  function unresolved(account, name) {
-    const row = db.prepare('SELECT taskId FROM pending WHERE accountId = ?').get(account.id);
-    return row && business.submitted(account.id, name, row.taskId);
-  }
-
-  return { blocked, pending, pendingRows, noteCheck, unresolved, lookup, bind, begin, clear, finish, limit, limitedUntil, unlimit, source: business.source, reserve: business.reserve, close: () => db.close() };
+  return { blocked, pending, pendingRows, noteCheck, awaitReply, awaitedRows, awaited, follow, dropAwaited,
+    lookup, bind, begin, clear, finish, limit, limitedUntil, unlimit, source: business.source, reserve: business.reserve,
+    submitted: business.submitted, close: () => db.close() };
 }

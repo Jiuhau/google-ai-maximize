@@ -80,7 +80,7 @@ node src/main.js help gemini.research run
 | `succeeded` | 服务拿到了回应，内容在 `result`。带 `notice` 时见下 |
 | `failed` | 没成，原因在 `error` |
 | `cancelled` | 开始前取消了 |
-| `interrupted` | 结果未定（等超时、服务重启、执行中被取消）。不要直接重发，先看 `error` 和 `progress`，有对象 ID 就用工具的 `get` 回读 |
+| `interrupted` | 结果未定（等超时、服务重启、执行中被取消）。不要直接重发，先看 `error` 和 `progress`，有对象 ID 就用工具的 `get` 回读。带 `recovery.state: fetching` 时服务正在自动取回，`get <任务号> --wait` 可以等到最终结果 |
 
 `succeeded` 带 `notice` 表示还有话要交代，成品不一定到手。看 `notice` 和状态字段（`researchState`、`agentState`、`podcastState`、`mediaState`）：还不是 `completed` 就按提示用工具的 `get` 回读，是 `failed` 就是没做成。
 

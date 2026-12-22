@@ -199,7 +199,7 @@ test('a turn in an existing conversation keeps the account to its end', async t 
 test('a reply lost after Google took the message fails alone and is not sent again', async t => {
   const f = fixture(t);
   const lost = await f.done(await f.canvas('lost', 'LOST'));
-  assert.deepEqual([lost.status, lost.remoteState], ['failed', 'unknown']);
+  assert.deepEqual([lost.status, lost.remoteState], ['interrupted', 'unknown']);
   assert.match(lost.error, /已收到这次请求/);
   assert.equal(lost.progress.externalConversationId, 'c_lost');
   assert.deepEqual(f.pending(), []);

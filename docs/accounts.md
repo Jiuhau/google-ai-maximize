@@ -66,7 +66,11 @@ node src/accounts-cli.js tasks-connect <账号>
 
 请求发出去以后没拿到结果（断线、超时、进程中断），就不知道 Google 有没有收到。服务在发送前先记下账号和任务号，这种提交叫「未决」。
 
-Google 给出新会话号后，这个记录就清掉：会话号已知、只是结果没收到的，只有该任务以 `failed`、`remoteState: unknown` 结束，会话号留在 `progress`，账号照常可用，不重发，也不进自动核对。
+Google 给出新会话号后，这个记录就清掉、账号放开，同时另记一条「待取回复」，回复完整到达才删掉。回复丢了（断流、超时、服务重启）时由下面的自动核对按会话号取回，账号照常可用。
+
+结果未知、服务还在取的任务是 `interrupted`、`remoteState: unknown`，读任务时带 `recovery.state: fetching`；取到后改为 `succeeded` 或 `failed`。CLI 的 `get <任务号> --wait` 会一直等到那时。`pending` 命令把这类任务列在 `fetching` 里。
+
+新会话的回复超过 2 小时（且至少核对过 3 次）仍取不到：停止取回，任务保持结果未知，`recovery.state: gaveUp`，`error` 写明去哪里看（图片、Canvas、幻灯片、学习资料、音视频、调研、agent 另给对象 ID，可用 `get` 回读；其余到 Gemini 网页看）。续问（`continue`、`followUp`、调研确认）丢回复时账号仍被占住，超过 2 小时改为 `recovery.state: stalled`（`--wait` 不再等），服务照常低频核对。
 
 未决期间：
 
@@ -80,7 +84,7 @@ Google 给出新会话号后，这个记录就清掉：会话号已知、只是�
 
 | 核对到 | 处理 |
 | --- | --- |
-| 回复已完成 | 取回结果，任务改为 `succeeded`，放开账号。音乐、视频、调研等还没做完的，任务改为 `interrupted`，`progress` 里有回读用的 ID |
+| 回复已完成 | 取回结果，任务改为 `succeeded`，放开账号。音乐、视频、调研等还没做完的：账号被占住的那种任务改为 `interrupted`，`progress` 里有回读用的 ID；账号早已放开的那种继续按 ID 回读到做完 |
 | 回复已完成但没有成品 | 任务 `failed`、`remoteState=completed`，放开账号 |
 | 成品已生成但取不下来 | 同上，`error` 和 `progress` 里有 ID，用 `get` 重新取件；音乐、视频为 `interrupted` |
 | 调研只出了计划 | 任务 `failed`、`remoteState=completed`，放开账号。不会自动确认计划 |

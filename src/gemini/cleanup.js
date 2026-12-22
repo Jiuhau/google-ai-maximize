@@ -128,7 +128,7 @@ function inventory(home) {
   const tasks = readDatabase(home, 'tasks.sqlite', rows => rows('tasks').map(row => json(row.data)))
     .filter(task => task?.tool?.startsWith('gemini.'));
   const tables = readDatabase(home, 'gemini.sqlite', rows => Object.fromEntries(
-    ['owners', 'conversations', 'analyses', 'objects', 'pending', 'removals'].map(name => [name, rows(name)])));
+    ['owners', 'conversations', 'analyses', 'objects', 'pending', 'awaited', 'removals'].map(name => [name, rows(name)])));
 
   const entries = new Map();
   const entry = (accountId, externalId) => {
@@ -202,6 +202,8 @@ export function planCleanup(home, selector = {}, options) {
     else open.set(key, cid);
   };
   const pending = new Set(tables.pending.map(row => row.taskId));
+  // A reply still being fetched from its conversation.
+  for (const row of tables.awaited) unresolved.add(row.externalId);
   for (const task of tasks) {
     const cids = touched(task, records);
     for (const cid of cids) {

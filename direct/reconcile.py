@@ -217,7 +217,8 @@ async def run(ctx, data, now):
 
     if action == "research" and record:
         result = await research.read(client, vault, state, dict(externalConversationId=record[0]), record[1], now)
-        return dict(outcome="running") if state["pending"] else dict(outcome="done", reply=result)
+        # Only this request's own marker: another one may hold the account by now.
+        return dict(outcome="running") if state["pending"] in (key, confirm) else dict(outcome="done", reply=result)
 
     cid, turn, complete = await locate(ctx, data, message(action, request), settled)
     if turn is None:
@@ -231,7 +232,7 @@ async def run(ctx, data, now):
         records[cid] = dict(key=key, stage="planning", planTurn=None, model=request.get("model", "Auto"),
                             metadata=[cid, "", "", *([None] * 6), ""])
         result = await research.read(client, vault, state, base, records[cid], now)
-        return dict(outcome="running") if state["pending"] else dict(outcome="done", reply=result)
+        return dict(outcome="running") if state["pending"] in (key, confirm) else dict(outcome="done", reply=result)
     if action == "agent":
         # The goal arrived; whatever it still does is read later by its own ID.
         result = await agent.observe(ctx, cid, {})
