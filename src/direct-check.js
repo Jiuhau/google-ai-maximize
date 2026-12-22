@@ -1,13 +1,9 @@
-import os from 'node:os';
-import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createDirectProvider } from './gemini/direct.js';
+import { dataHome } from './data-home.js';
 
-const home = path.resolve(process.env.GAM_HOME || path.join(
-  process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
-  'Google AI Maximize',
-));
+const home = dataHome();
 
 // The local check uses the project's own interpreter and the application's default alias.
 delete process.env.GAM_DIRECT_PYTHON;

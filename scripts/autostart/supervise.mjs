@@ -2,13 +2,12 @@
 // See docs/release-direct.md. Stop it with rollback.ps1.
 import { spawn } from 'node:child_process';
 import { appendFileSync, closeSync, mkdirSync, openSync, renameSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { dataHome } from '../../src/data-home.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const home = resolve(process.env.GAM_HOME || join(
-  process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'Google AI Maximize Direct'));
+const home = dataHome();
 // Only Google requests use a proxy, the project's own. Inherited proxies may be short-lived.
 const env = Object.fromEntries(Object.entries(process.env)
   .filter(([key]) => !/^(https?_proxy|all_proxy|gam_direct_python)$/i.test(key)));

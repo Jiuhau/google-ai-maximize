@@ -50,7 +50,7 @@
 node src/accounts-cli.js tasks-connect <账号>
 ```
 
-命令用该账号的专用浏览器打开两页：一页说明要点哪里、授权范围是什么，一页是 Gemini 的 Google Tasks 连接页。你做完（或决定不关联）后关掉整个浏览器窗口，命令无界面再读一次这个页面核验，不向 Gemini 发消息。确认已关联时自动清除「未连接 Tasks」记录。服务运行中也能用；服务正在用这个账号时会提示稍后再试。目录与服务一致：未设置 `GAM_HOME` 时用专用登录的默认目录 `%LOCALAPPDATA%\Google AI Maximize Direct`；代理同专用登录，未设置 `GAM_PROXY` 时用 `http://127.0.0.1:7897`。
+命令用该账号的专用浏览器打开两页：一页说明要点哪里、授权范围是什么，一页是 Gemini 的 Google Tasks 连接页。你做完（或决定不关联）后关掉整个浏览器窗口，命令无界面再读一次这个页面核验，不向 Gemini 发消息。确认已关联时自动清除「未连接 Tasks」记录。服务运行中也能用；服务正在用这个账号时会提示稍后再试。数据目录按[默认规则](../README.md#数据目录)确定；代理同专用登录，未设置 `GAM_PROXY` 时用 `http://127.0.0.1:7897`。
 
 手动做法：登录 [gemini.google.com](https://gemini.google.com)，点左侧「自定义」→「关联应用」→「Google Workspace」，在应用列表里选「Google Tasks」，点「关联」（直达页：<https://gemini.google.com/customize/connectors/connector_google_tasks>）。名称按 2026-12-22 的中文界面记录。
 
@@ -66,7 +66,7 @@ node src/accounts-cli.js tasks-connect <账号>
 
 发往适配器前，服务先记录账号和任务 ID。进程中断、外部提交结果未知或回复无法核实时，该账号会暂停新提交，重启后仍生效。适配器明确报告未开始的请求不会保留这个阻塞。不要自动重试、不经核对就解锁或删除数据库。
 
-以下命令仅限本地终端，在仓库根目录运行。使用与服务相同的 `GAM_HOME`（未设置时使用服务默认目录）。**先正常停止服务**。两条命令均需取得服务的 `instance-lock.sqlite` 排他锁。它们不通过 MCP 提供，不连接远端，也不会触发任务。
+以下命令仅限本地终端，在仓库根目录运行。使用与服务相同的 `GAM_HOME`（未设置时两边按[同一默认规则](../README.md#数据目录)确定）。**先正常停止服务**。两条命令均需取得服务的 `instance-lock.sqlite` 排他锁。它们不通过 MCP 提供，不连接远端，也不会触发任务。
 
 1. 只读列出未决的 `accountId` 和 `taskId`。
 

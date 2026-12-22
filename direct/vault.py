@@ -40,10 +40,22 @@ def valid(value):
     return isinstance(value, str) and bool(value.strip()) and "\0" not in value
 
 
-def data_root():
+def default_home():
+    """Same rule as src/data-home.js: one directory, never a mix of the two."""
     root = os.getenv("GAM_HOME")
-    if not root:
-        root = Path(os.environ["LOCALAPPDATA"]) / "Google AI Maximize"
+    if root:
+        return root
+    base = Path(os.environ["LOCALAPPDATA"])
+    service, legacy = base / "Google AI Maximize Direct", base / "Google AI Maximize"
+
+    def has_accounts(home):
+        return (home / "accounts.json").exists() or (home / "direct").exists()
+
+    return str(legacy if not has_accounts(service) and has_accounts(legacy) else service)
+
+
+def data_root():
+    root = default_home()
     if not Path(root).is_absolute():
         raise Failure("INVALID_HOME", "Use an absolute application data root.")
     return Path(root).resolve() / "direct"

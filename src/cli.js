@@ -1,10 +1,10 @@
 import { readFile } from 'node:fs/promises';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { readInput } from './cli-input.js';
+import { dataHome } from './data-home.js';
 
 const usage = [
   'tools [--available]',
@@ -31,13 +31,6 @@ function invalidCommand() {
 function encodeId(id) {
   if (!id || id === '.' || id === '..') throw invalidCommand();
   return encodeURIComponent(id);
-}
-
-function dataHome() {
-  return path.resolve(process.env.GAM_HOME || path.join(
-    process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
-    'Google AI Maximize',
-  ));
 }
 
 async function readConnection() {

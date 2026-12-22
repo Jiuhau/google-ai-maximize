@@ -1,10 +1,9 @@
-import os from 'node:os';
-import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { manageAccounts, OnboardError } from './gemini/onboard.js';
+import { dataHome } from './data-home.js';
 
 const usage = 'Usage: accounts-cli.js list | add <alias> --browser <unique-label> [--profile 0] | direct-check <alias> | direct-add <alias> | check <alias> | enable <alias> | disable <alias> | tasks-connect <alias> | tasks-reset <alias> | prioritize <alias> | accept <alias> <tool> <operation> --record <reference> | revoke <alias> <tool> <operation>';
 
@@ -48,10 +47,7 @@ export async function runAccountsCli(args, {
     } catch {
       throw new OnboardError(usage);
     }
-    // tasks-connect works on the dedicated login, whose data directory the login command defaults to.
-    const fallback = command.action === 'tasks-connect' ? 'Google AI Maximize Direct' : 'Google AI Maximize';
-    home ??= path.resolve(process.env.GAM_HOME || path.join(
-      process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), fallback));
+    home ??= dataHome();
     stdout(JSON.stringify(await manageAccounts(home, command,
       { open, inspect, probeModes, directProvider, confirm, connectTasks }), null, 2));
     return 0;

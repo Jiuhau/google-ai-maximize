@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
@@ -9,6 +8,7 @@ import { accountReader } from './gemini/access/accounts.js';
 import { createReceipt } from './gemini/browser/receipt.js';
 import { recoverChatReply, validateChat } from './gemini/browser/chat.js';
 import { chatId, openSession, permissionDiagnostic } from './gemini/browser/session.js';
+import { dataHome } from './data-home.js';
 
 class ReconcileError extends Error {}
 
@@ -96,8 +96,7 @@ function resolveBinding(home, taskId) {
 }
 
 export async function runReconcileCli(args, {
-  home = path.resolve(process.env.GAM_HOME || path.join(
-    process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Google AI Maximize')),
+  home = dataHome(),
   open = openSession, recover = recoverChatReply, stdout = console.log, stderr = console.error,
 } = {}) {
   try {

@@ -1,6 +1,5 @@
-import os from 'node:os';
-import path from 'node:path';
 import { requestConsent } from './gemini/consent.js';
+import { dataHome } from './data-home.js';
 
 async function main() {
   if (process.argv.length !== 2 || process.stdin.isTTY) {
@@ -14,10 +13,7 @@ async function main() {
     chunks.push(chunk);
   }
   const envelope = JSON.parse(Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, ''));
-  const home = path.resolve(process.env.GAM_HOME || path.join(
-    process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
-    'Google AI Maximize',
-  ));
+  const home = dataHome();
   const result = await requestConsent(home, envelope);
   console.log(JSON.stringify(result));
 }

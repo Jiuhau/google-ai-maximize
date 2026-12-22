@@ -12,7 +12,7 @@ $py = Join-Path (Get-Location) 'direct\.venv\Scripts\python.exe'
 & $py -I direct/test_worker.py
 ```
 
-如果服务已有数据目录，先让当前终端的 `GAM_HOME` 指向同一绝对路径。未设置时沿用 `%LOCALAPPDATA%\Google AI Maximize`。数据目录放在仓库外，仅本人可访问。
+如果服务已有数据目录，先让当前终端的 `GAM_HOME` 指向同一绝对路径。未设置时按[默认规则](../README.md#数据目录)确定。数据目录放在仓库外，仅本人可访问。
 
 ## 账号本人操作
 
@@ -20,7 +20,7 @@ $py = Join-Path (Get-Location) 'direct\.venv\Scripts\python.exe'
 2. 服务无界面重启专用目录并开启仅供本机使用的随机调试端口，读取 Gemini 所需会话，随即关闭浏览器。入口只初始化 SDK 和查询账号状态、模型，验证成功才保存。执行 `.\direct-check.cmd --check` 可复核认证、额度及收费状态。身份改变时使用新别名并重新绑定，保留旧会话记录。
 3. 通过服务的 `probe` 核对状态。其 `identity` 是本地随机绑定校验值，不能证明邮箱、Google 账号主体或订阅等级。服务单独管理 `transport=gemini-webapi`、启用状态和已验证操作。不要记录原始请求、返回值或进程环境。
 
-凭据、完整原生会话元数据和请求状态通过当前用户 DPAPI 加密保存在 `GAM_HOME\direct`。专用浏览器目录为 `GAM_HOME\direct\browser-profiles\<别名>\data`，由登录入口创建、独占。快捷入口未设置 GAM_HOME 时使用 `%LOCALAPPDATA%\Google AI Maximize Direct`。文件名由别名摘要生成，保护范围包含完整文件路径。更换 Windows 用户或移动数据目录会影响解密。进程使用账号级文件锁和原子替换，不持久化问答正文。SDK 的其他浏览器查找、共享明文缓存、匿名回退和后台刷新均关闭。认证前发现会话失效，会先调用一次 SDK 时间凭据刷新，随后至多启动一次专用浏览器重新获取。仍无法认证时返回 LOGIN_REQUIRED，等待本人重新运行登录命令。
+凭据、完整原生会话元数据和请求状态通过当前用户 DPAPI 加密保存在 `GAM_HOME\direct`。专用浏览器目录为 `GAM_HOME\direct\browser-profiles\<别名>\data`，由登录入口创建、独占。未设置 `GAM_HOME` 时的目录见[默认规则](../README.md#数据目录)。文件名由别名摘要生成，保护范围包含完整文件路径。更换 Windows 用户或移动数据目录会影响解密。进程使用账号级文件锁和原子替换，不持久化问答正文。SDK 的其他浏览器查找、共享明文缓存、匿名回退和后台刷新均关闭。认证前发现会话失效，会先调用一次 SDK 时间凭据刷新，随后至多启动一次专用浏览器重新获取。仍无法认证时返回 LOGIN_REQUIRED，等待本人重新运行登录命令。
 
 ## 调用约定
 

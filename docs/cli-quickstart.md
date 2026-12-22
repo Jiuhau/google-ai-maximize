@@ -7,14 +7,13 @@
 在项目目录里执行：
 
 ```powershell
-$env:GAM_HOME = Join-Path $env:LOCALAPPDATA 'Google AI Maximize Direct'
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 ```
 
-- 第一行指定数据目录，要和服务用的一致。登录自启的正式服务用上面这个目录；不设的话命令行读的是另一个默认目录，会报 `Cannot read connection.json` 或 `Cannot connect`。自己用 `npm start` 起的服务，按那个终端里的 `GAM_HOME` 设。
-- 第二行让管道里的中文不变成 `?`。
-- 第三行只在用变量接住输出（`$r = node ...`）或接 `ConvertFrom-Json` 时需要。
+- 不用设 `GAM_HOME`：命令行默认就读正式服务的数据目录（[规则](../README.md#数据目录)）。自己用 `npm start` 起服务时如果设过 `GAM_HOME`，这里要设成同一个。
+- 第一行让管道里的中文不变成 `?`。
+- 第二行只在用变量接住输出（`$r = node ...`）或接 `ConvertFrom-Json` 时需要。
 
 ## 2. 先试通
 

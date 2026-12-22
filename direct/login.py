@@ -12,7 +12,7 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from vault import Failure, Vault
+from vault import Failure, Vault, default_home
 
 
 async def verify(state):
@@ -33,8 +33,7 @@ def login():
     if args.check and args.configure_existing:
         raise Failure("INVALID_REQUEST", "请只选择一种操作。")
     warnings.simplefilter("error", getpass.GetPassWarning)
-    if not os.getenv("GAM_HOME"):
-        os.environ["GAM_HOME"] = str(Path(os.environ["LOCALAPPDATA"]) / "Google AI Maximize Direct")
+    os.environ["GAM_HOME"] = default_home()
     vault = Vault(args.account)
     if not args.check:
         if input("即将为此账号配置专用登录，输入 YES 继续，直接回车退出：") != "YES":

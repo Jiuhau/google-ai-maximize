@@ -2,10 +2,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { open } from 'node:fs/promises';
 import { request } from 'node:http';
-import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { dataHome } from './data-home.js';
 
 const requestLimit = 1024 * 1024;
 const responseLimit = 4 * 1024 * 1024;
@@ -159,8 +159,7 @@ async function* readLines(input) {
 
 export async function runBridge({
   input = process.stdin, output = process.stdout,
-  home = process.env.GAM_HOME || join(process.env.LOCALAPPDATA ||
-    join(homedir(), 'AppData', 'Local'), 'Google AI Maximize'),
+  home = dataHome(),
   pollDelay = () => 90000 + Math.random() * 60000,
   pendingInterval = 1000,
   pendingWindow = 15000,

@@ -35,7 +35,7 @@
    uv sync --frozen --project direct --python 3.13
    ```
 
-3. 登记播客操作（服务停着时做）。播客自 2026-12-22 起暂时关闭（Google 端持续失败，当天 7 次都在约 30 分钟时失败），登记保留不影响关闭状态；重新打开用 `node src\main.js tool gemini.podcast on`（先按下面设 `GAM_HOME`，见[播客说明](direct-tasks.md#播客)）。每个账号两条，需要交互终端，每条由本人输入屏幕上的 `ACCEPT ……` 确认串。播客没有成功出过音频，登记依据是用户决定开通：
+3. 登记播客操作（服务停着时做）。播客自 2026-12-22 起暂时关闭（Google 端持续失败，当天 7 次都在约 30 分钟时失败），登记保留不影响关闭状态；重新打开用 `node src\main.js tool gemini.podcast on`（见[播客说明](direct-tasks.md#播客)）。每个账号两条，需要交互终端，每条由本人输入屏幕上的 `ACCEPT ……` 确认串。播客没有成功出过音频，登记依据是用户决定开通：
 
    ```powershell
    $env:GAM_HOME = Join-Path $env:LOCALAPPDATA 'Google AI Maximize Direct'
@@ -107,11 +107,11 @@ python -B maintenance\ai-lint.py         # 应返回 0
 
 ### 取结果
 
-工具调用只返回任务记录（含 `id`），结果用 MCP 资源 `tasks:///<id>` 读。2026-12-22 开通冒烟实测：Claude、Codex、Antigravity 能读资源；Kimi 不能，要用命令行 `node <仓库>\src\main.js get <id>`（先设同样的 `GAM_HOME`）。
+工具调用只返回任务记录（含 `id`），结果用 MCP 资源 `tasks:///<id>` 读。2026-12-22 开通冒烟实测：Claude、Codex、Antigravity 能读资源；Kimi 不能，要用命令行 `node <仓库>\src\main.js get <id>`（服务设过 `GAM_HOME` 才需要设成同一个）。
 
 ## 旧服务
 
-旧服务是从仓库根目录手动起的 `src\main.js serve`，用默认数据目录 `%LOCALAPPDATA%\Google AI Maximize`，只有回显工具，没有自启入口。开通第 1 步停掉即可，数据目录保留。
+旧服务是从仓库根目录手动起的 `src\main.js serve`，用当时的默认数据目录 `%LOCALAPPDATA%\Google AI Maximize`（现在的默认规则见 [README](../README.md#数据目录)），只有回显工具，没有自启入口。开通第 1 步停掉即可，数据目录保留。
 
 ## 冒烟清单
 
