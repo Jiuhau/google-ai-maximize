@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const requestLimit = 1024 * 1024;
 const responseLimit = 4 * 1024 * 1024;
+const unavailable = 'Google AI Maximize unavailable. Check local service status.';
 const methods = new Set([
   'initialize', 'notifications/initialized', 'ping', 'tools/list', 'tools/call',
   'resources/list', 'resources/templates/list', 'resources/read',
@@ -178,6 +179,7 @@ export async function runBridge({
   let timer;
   let polling;
   let stopped = false;
+  const calls = new Set();
 
   async function send(message) {
     if (!output.write(JSON.stringify(message) + '\n')) await once(output, 'drain');
@@ -315,8 +317,15 @@ export async function runBridge({
                 _meta: { ...message.params._meta, 'gam/replayOnly': true } };
             }
           }
-          const reply = await forward(connection, message, version,
-            AbortSignal.timeout(message.method === 'tools/call' ? callTimeout : 10000));
+          if (message.method === 'tools/call') {
+            // Clients send calls in parallel. The name is settled, so a slow submission must not
+            // hold up the lines after it; replies carry their own id and may arrive in any order.
+            const call = forward(connection, message, version, AbortSignal.timeout(callTimeout))
+              .then(send, () => fail(-32000, unavailable)).catch(() => {}).then(() => calls.delete(call));
+            calls.add(call);
+            continue;
+          }
+          const reply = await forward(connection, message, version, AbortSignal.timeout(10000));
           if (message.method === 'initialize' && reply?.result) {
             version = reply.result.protocolVersion;
             if (typeof version !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(version)) throw Error();
@@ -328,7 +337,7 @@ export async function runBridge({
           if (message.method === 'notifications/initialized') initialized = true;
           if (expectsReply) await send(reply);
         } catch {
-          await fail(-32000, 'Google AI Maximize unavailable. Check local service status.');
+          await fail(-32000, unavailable);
         }
       } finally {
         schedule();
@@ -338,6 +347,7 @@ export async function runBridge({
     stopped = true;
     clearTimeout(timer);
     await polling;
+    await Promise.all(calls);
   }
 }
 
