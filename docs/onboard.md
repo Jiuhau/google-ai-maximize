@@ -65,6 +65,7 @@ enable 和 disable 仅修改账号入口开关，prioritize 将指定账号移�
 node src/main.js pool gemini on
 node src/main.js tool gemini.chat on
 node src/main.js tools --available
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 @{accountId='work'; operation='new'; requestId=[guid]::NewGuid().ToString(); prompt='<本人确认的输入>'} | ConvertTo-Json -Compress | node src/main.js run gemini.chat -
 node src/main.js get "<返回的任务 ID>"
 node src/main.js cancel "<返回的任务 ID>"

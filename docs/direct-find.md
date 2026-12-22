@@ -2,7 +2,7 @@
 
 `gemini.search` 和 `gemini.analyze` 在 `transport=gemini-webapi` 账号上走 SDK。每次调用发送一条普通对话消息，消耗订阅的对话额度。发送前的额度、扣费关闭、账号绑定检查和 `requestId` 防重与聊天相同，回复丢失时账号保持未决，不重发。
 
-三个操作各自登记验收后才能使用：
+字段表见[这里](cli-tools.md#geminisearch)。三个操作各自登记验收后才能使用：
 
 ```powershell
 node src/accounts-cli.js accept personal gemini.search search --record <记录编号>
@@ -15,6 +15,7 @@ node src/main.js tool gemini.analyze on
 ## 搜索
 
 ```powershell
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 '{"operation":"search","requestId":"search-001","query":"Windows 11 最新正式版版本号"}' | node src/main.js run gemini.search -
 ```
 
@@ -45,6 +46,7 @@ node src/main.js tool gemini.analyze on
 ## 文件分析
 
 ```powershell
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 '{"operation":"analyze","requestId":"analyze-001","prompt":"图里写的数字是多少","inputRefs":["C:\\work\\shot.png"]}' | node src/main.js run gemini.analyze -
 ```
 

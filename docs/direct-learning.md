@@ -8,6 +8,8 @@
 | `flashcards` | `requestId`、`prompt`，可选 `cardCount`（默认 10，上限 100）、`language`、`model` | `cards`：`cardId`、`front`、`back` |
 | `storybook` | `requestId`、`prompt`，可选 `pageCount`（上限 10）、`ageRange`、`language`、`model` | `pages`：`index`、`text`、`imageRef`，插图作为任务产物 |
 
+命令示例见[字段表](cli-tools.md#geminilearning)。
+
 结果另含 `learningId`，并附一个同名 JSON 产物。不支持 `inputRefs`、`sourceRefs`。
 
 - 测验和卡片用提示词要求 JSON，本地解析。故事书使用 Google 的 Storybook Gem（`storybook`）。

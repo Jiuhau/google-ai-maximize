@@ -6,12 +6,13 @@
 
 | `operation` | 字段 | 说明 |
 | --- | --- | --- |
-| `run` | `requestId`、`topic`，可选 `requirements`、`model` | 提交后立即返回任务编号，通常 5–20 分钟完成。 |
+| `run` | `requestId`、`topic`，可选 `requirements`、`model` | 提交后返回任务编号，通常 4–9 分钟完成；CLI 加 `--wait` 可一直等到出结果。 |
 | `get` | `researchId` | 只读回读，返回当前状态。完成后含报告正文。 |
 | `status` | `researchId` | 同上，只返回状态。 |
 | `followUp` | `requestId`、`researchId`、`expectedTurnId`、`prompt` | 报告完成后在原会话追问。`expectedTurnId` 取上次结果的 `turnId`。结果含 `text` 和新的 `turnId`。 |
 
 ```powershell
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 '{"operation":"run","requestId":"research-001","topic":"2026 年 Windows 11 最新功能更新摘要"}' | node src/main.js run gemini.research -
 node src/main.js get <任务编号>
 ```

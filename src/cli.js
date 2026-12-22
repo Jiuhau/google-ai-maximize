@@ -2,21 +2,28 @@ import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import { readInput } from './cli-input.js';
 
 const usage = [
   'tools [--available]',
   'pool <id> on|off',
   'tool <id> on|off',
-  'run <tool> <JSON|->',
-  'get <id>',
-  'list',
+  'run <tool> <JSON|-> [--wait [--timeout <seconds>]] [--keep-question-marks]',
+  'run <tool> --input <file> [--wait [--timeout <seconds>]]',
+  'get <id> [--wait [--timeout <seconds>]]',
+  'list [--status <status>] [--tool <name>] [--all]',
   'cancel <id>',
   'cleanup [--ids <id,id>] [--account <alias>] [--from <time>] [--to <time>] [--apply]',
   'pending [check <id> | release <id> --confirm]',
   'status',
-  'help',
+  'help [<tool> [<operation>]]',
 ].join('\n');
+
+const statuses = ['queued', 'running', 'succeeded', 'failed', 'cancelled', 'interrupted'];
+const pending = task => task?.status === 'queued' || task?.status === 'running';
+const recent = 20;
 
 function invalidCommand() {
   return new Error(`Invalid command or arguments. Usage:\n${usage}`);
@@ -25,23 +32,6 @@ function invalidCommand() {
 function encodeId(id) {
   if (!id || id === '.' || id === '..') throw invalidCommand();
   return encodeURIComponent(id);
-}
-
-async function parseInput(input) {
-  let source = input;
-  if (input === '-') {
-    const chunks = [];
-    for await (const chunk of process.stdin) {
-      chunks.push(Buffer.from(chunk));
-    }
-    source = Buffer.concat(chunks).toString('utf8');
-  }
-
-  try {
-    return JSON.parse(source);
-  } catch {
-    throw new Error('Invalid JSON input.');
-  }
 }
 
 function dataHome() {
@@ -166,16 +156,201 @@ async function request(connection, method, endpoint, body) {
   return result;
 }
 
+function options(args, spec) {
+  try {
+    return parseArgs({ args, options: spec, allowPositionals: true });
+  } catch {
+    throw invalidCommand();
+  }
+}
+
+const waitOptions = { wait: { type: 'boolean' }, timeout: { type: 'string' } };
+
+function waitLimit({ wait, timeout }) {
+  if (timeout === undefined) return undefined;
+  const seconds = Number(timeout);
+  if (!wait || !(seconds > 0)) throw new Error('--timeout 是秒数（大于 0），和 --wait 一起用。');
+  return seconds;
+}
+
+async function printHelp(tool, operation) {
+  const { helpText, suggestTool, toolNames, unknownTool } = await import('./cli-help.js');
+  // A short or MCP-style name (chat, gemini_chat) means the same tool here.
+  const name = toolNames.includes(tool) ? tool : suggestTool(tool);
+  if (!name) throw new Error(unknownTool(tool));
+  const alias = [name, name.slice(name.indexOf('.') + 1), name.replaceAll('.', '_')].includes(tool);
+  const text = (alias ? '' : `没有工具 ${tool}，下面是 ${name}。\n\n`) + helpText(name, operation);
+  console.log(text);
+  return { help: text };
+}
+
+async function checkToolName(name) {
+  const { toolNames, unknownTool } = await import('./cli-help.js');
+  if (!toolNames.includes(name)) throw new Error(unknownTool(name));
+}
+
+function taskError(error, id) {
+  if (error.message !== 'Task not found') return error;
+  return new Error(`Task not found：没有任务号 ${id}。任务号是 run 返回的 id（不是 requestId，也不是 videoId 等对象 ID）；`
+    + '用 node src/main.js list 查最近的任务（--all 查全部），并确认 GAM_HOME 和服务用的是同一个目录。');
+}
+
+// A local task such as test.echo is done almost at once: show its result without a separate get.
+async function settle(connection, task) {
+  let current = task;
+  for (const pause of [20, 40, 80, 160, 200]) {
+    if (!pending(current) || current.queueReason) break;
+    await delay(pause);
+    try {
+      current = await request(connection, 'GET', `/tasks/${encodeId(current.id)}`);
+    } catch {
+      break;
+    }
+  }
+  return current;
+}
+
+// Polls until the task leaves queued/running. Progress goes to stderr; stdout stays one JSON.
+async function waitFor(connection, task, seconds) {
+  const deadline = seconds === undefined ? Infinity : Date.now() + seconds * 1000;
+  const { id } = task;
+  let current = task;
+  let target = connection;
+  let said;
+  let pause = 200;
+  let failures = 0;
+  if (pending(current)) console.error(`任务 ${id} 已提交，等待结果（Ctrl+C 只停止等待，任务继续）。`);
+  while (pending(current) && Date.now() < deadline) {
+    const note = current.status === 'queued' ? '排队中：' + (current.queueReason ?? '等待开始') : '执行中…';
+    if (note !== said) console.error(said = note);
+    await delay(Math.max(1, Math.min(pause, deadline - Date.now())));
+    pause = Math.min(pause * 1.5, 2000);
+    try {
+      current = await request(target, 'GET', `/tasks/${encodeId(id)}`);
+      failures = 0;
+    } catch (error) {
+      if (++failures >= 5) {
+        throw new Error(`${error.message} 任务 ${id} 可能还在进行，稍后用 get ${id} 查，不要重发。`);
+      }
+      // A restarted service has a new port and token.
+      try { target = await readConnection(); } catch { /* Keep the last one and retry. */ }
+    }
+  }
+  if (pending(current)) {
+    console.error(`等了 ${seconds} 秒还没出结果，任务没有取消。继续等：node src/main.js get ${id} --wait`);
+    process.exitCode = 2;
+  } else if (current.status !== 'succeeded') {
+    console.error(current.status === 'interrupted'
+      ? '任务 interrupted：结果未定，看 error 和 progress，不要直接重发。'
+      : `任务 ${current.status}。`);
+    process.exitCode = 1;
+  }
+  return current;
+}
+
+function print(value, connection) {
+  const result = redact(value, connection.token);
+  console.log(JSON.stringify(result));
+  return result;
+}
+
+async function run(args) {
+  const [tool, ...rest] = args;
+  if (!tool) throw invalidCommand();
+  if (rest.includes('--help') || rest.includes('-h') || tool === '--help') {
+    return tool === '--help' ? runCli(['help']) : printHelp(tool);
+  }
+  const { values, positionals } = options(rest, {
+    ...waitOptions, input: { type: 'string' }, 'keep-question-marks': { type: 'boolean' },
+  });
+  const seconds = waitLimit(values);
+  await checkToolName(tool);
+  if (positionals.length !== (values.input === undefined ? 1 : 0)) {
+    if (positionals.length > 1 && positionals[0].startsWith('{')) {
+      throw new Error('参数被拆成了好几段：Windows PowerShell 5.1 给程序传参数时会去掉双引号。'
+        + '改用管道（参数写 -）或 --input <文件>。');
+    }
+    throw invalidCommand();
+  }
+  const input = await readInput({ source: positionals[0], file: values.input,
+    keepQuestionMarks: values['keep-question-marks'] });
+  const connection = await readConnection();
+  let task = await request(connection, 'POST', '/tasks', { tool, input });
+  if (values.wait) task = await waitFor(connection, task, seconds);
+  else if (pending(task)) task = await settle(connection, task);
+  return print(task, connection);
+}
+
+async function get(args) {
+  const { values, positionals } = options(args, waitOptions);
+  if (positionals.length !== 1) throw invalidCommand();
+  const [id] = positionals;
+  const seconds = waitLimit(values);
+  const endpoint = `/tasks/${encodeId(id)}`;
+  const connection = await readConnection();
+  let task;
+  try {
+    task = await request(connection, 'GET', endpoint);
+  } catch (error) {
+    throw taskError(error, id);
+  }
+  if (values.wait) task = await waitFor(connection, task, seconds);
+  return print(task, connection);
+}
+
+function summary({ id, tool, input, accountId, status, createdAt, queueReason }) {
+  return {
+    id, tool,
+    ...(input?.operation !== undefined && { operation: input.operation }),
+    ...(accountId !== undefined && { account: accountId }),
+    status,
+    // Local time, to the second.
+    ...(createdAt !== undefined && { time: new Date(createdAt).toLocaleString('sv-SE') }),
+    ...(queueReason !== undefined && { queueReason }),
+  };
+}
+
+async function list(args) {
+  const { values, positionals } = options(args, {
+    status: { type: 'string' }, tool: { type: 'string' }, all: { type: 'boolean' },
+  });
+  if (positionals.length) throw invalidCommand();
+  if (values.status !== undefined && !statuses.includes(values.status)) {
+    throw new Error('--status 只能是 ' + statuses.join(' / '));
+  }
+  if (values.tool !== undefined) await checkToolName(values.tool);
+  const connection = await readConnection();
+  const { tasks } = await request(connection, 'GET', '/tasks');
+  const matched = tasks.filter(task => (values.status === undefined || task.status === values.status)
+    && (values.tool === undefined || task.tool === values.tool));
+  const shown = values.all ? matched : matched.slice(0, recent);
+  const result = redact({
+    tasks: shown.map(summary),
+    shown: shown.length,
+    matched: matched.length,
+    ...(shown.length < matched.length && { hint: `只列最近 ${recent} 条，--all 看全部；get <id> 看详情。` }),
+  }, connection.token);
+  // One task per line, still a single JSON document.
+  const { tasks: rows, ...totals } = result;
+  const body = rows.length ? '\n' + rows.map(row => JSON.stringify(row)).join(',\n') + '\n' : '';
+  console.log(`{"tasks":[${body}],${JSON.stringify(totals).slice(1)}`);
+  return result;
+}
+
 export async function runCli(argv) {
   const [command, id, option] = argv;
   if (!command || ['help', '--help', '-h'].includes(command)) {
-    if (argv.length > 1) throw invalidCommand();
+    if (argv.length > 3) throw invalidCommand();
+    if (argv.length > 1) return printHelp(id, option);
     const result = { usage };
     console.log(JSON.stringify(result));
     return result;
   }
 
   if (command === 'cleanup') return cleanup(argv.slice(1));
+  if (command === 'run') return run(argv.slice(1));
+  if (command === 'get') return get(argv.slice(1));
+  if (command === 'list') return list(argv.slice(1));
 
   let method = 'GET';
   let endpoint;
@@ -194,35 +369,33 @@ export async function runCli(argv) {
       } else throw invalidCommand();
       break;
     case 'status':
-    case 'list':
       if (argv.length !== 1) throw invalidCommand();
-      endpoint = command === 'list' ? '/tasks' : '/' + command;
+      endpoint = '/status';
       break;
     case 'pool':
     case 'tool':
       if (argv.length !== 3 || !['on', 'off'].includes(option)) throw invalidCommand();
+      if (command === 'tool') await checkToolName(id);
       method = 'PUT';
       endpoint = `/${command}s/${encodeId(id)}`;
       body = { enabled: option === 'on' };
       break;
-    case 'run':
-      if (argv.length !== 3 || !id) throw invalidCommand();
-      method = 'POST';
-      endpoint = '/tasks';
-      body = { tool: id, input: await parseInput(option) };
-      break;
-    case 'get':
     case 'cancel':
       if (argv.length !== 2) throw invalidCommand();
-      method = command === 'cancel' ? 'POST' : 'GET';
-      endpoint = `/tasks/${encodeId(id)}${command === 'cancel' ? '/cancel' : ''}`;
+      method = 'POST';
+      endpoint = `/tasks/${encodeId(id)}/cancel`;
       break;
     default:
       throw invalidCommand();
   }
 
   const connection = await readConnection();
-  let result = await request(connection, method, endpoint, body);
+  let result;
+  try {
+    result = await request(connection, method, endpoint, body);
+  } catch (error) {
+    throw command === 'cancel' ? taskError(error, id) : error;
+  }
   if (command === 'tools' && id === '--available') {
     const held = (result.accounts ?? []).filter(account => account.pending);
     result = { tools: result.tools.filter(tool => tool.effective),
@@ -237,7 +410,5 @@ export async function runCli(argv) {
     };
   }
 
-  result = redact(result, connection.token);
-  console.log(JSON.stringify(result));
-  return result;
+  return print(result, connection);
 }
