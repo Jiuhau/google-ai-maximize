@@ -140,6 +140,11 @@ export function createTasks(store, home, gemini) {
           entry.controller.signal.throwIfAborted();
           checkEnabled(entry.tool);
         },
+        // Saved with the task, so an interrupted wait still tells how to read back.
+        onProgress(progress) {
+          if (!closed && active.get(id) === entry) entry.task = transition(entry.task, 'running', { progress });
+        },
+        releaseAccount: () => entry.released.resolve(),
         writeArtifact(name, data) {
           entry.controller.signal.throwIfAborted();
           if (closed || active.get(id) !== entry) throw new Error('Task is no longer active');
@@ -147,7 +152,7 @@ export function createTasks(store, home, gemini) {
         },
       });
       status = 'succeeded';
-      fields = { result };
+      fields = { result, progress: undefined };
     } catch (error) {
       status = 'failed';
       fields = accountId ? {
@@ -163,11 +168,12 @@ export function createTasks(store, home, gemini) {
   }
 
   // Serialize execution per bound account, including an abort still settling upstream.
+  // A task that only waits for a remote result may let the next one start.
   function schedule(entry) {
     const { accountId } = entry.task;
     if (!accountId) return run(entry);
     const tail = accountQueues.get(accountId) ?? Promise.resolve();
-    const next = tail.then(() => run(entry)).finally(() => {
+    const next = tail.then(() => Promise.race([run(entry), entry.released.promise])).finally(() => {
       if (accountQueues.get(accountId) === next) accountQueues.delete(accountId);
     });
     accountQueues.set(accountId, next);
@@ -214,7 +220,7 @@ export function createTasks(store, home, gemini) {
       updatedAt: now,
     };
     store.save(task);
-    const entry = { task, tool, controller: new AbortController() };
+    const entry = { task, tool, controller: new AbortController(), released: Promise.withResolvers() };
     active.set(task.id, entry);
     entry.immediate = setImmediate(() => schedule(entry));
     return structuredClone(task);

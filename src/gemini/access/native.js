@@ -149,9 +149,16 @@ export function nativeResult(name, input, result, artifacts, refs) {
       }
       if (operation === 'confirmPlan') check(['researching', 'completed'].includes(researchState));
       if (operation === 'cancel') check(researchState === 'cancelled');
+      if (operation === 'followUp') {
+        check(text(result.text) && text(result.turnId));
+        return pick(result, 'researchState text turnId');
+      }
+      if (result.groundingUnavailable === true) check(text(reportText));
       return {
-        ...pick(result, 'researchState planText progress externalRunId confirmationRequestId'),
-        ...(researchState === 'completed' && operation !== 'status' && { reportText, ...grounding({}, result, reportText) }),
+        ...pick(result, 'researchState planText progress externalRunId confirmationRequestId turnId notice'),
+        ...(researchState === 'completed' && operation !== 'status' && (result.groundingUnavailable === true
+          ? { reportText, sources: [], citations: [], groundingUnavailable: true }
+          : { reportText, ...grounding({}, result, reportText) })),
       };
     }
     case 'gemini.canvas':

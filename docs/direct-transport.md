@@ -10,7 +10,7 @@ request. The working directory is the project root. `GAM_HOME` is the resolved d
 The worker must isolate account data under the requested account ID. The interpreter and worker
 must be installed locally before using this transport.
 
-Each fresh probe or chat starts one child process. The request and response are single UTF-8 JSON
+Each fresh probe or chat starts one child process, as does each [deep research](direct-research.md) step. The request and response are single UTF-8 JSON
 lines via stdin and stdout. Stderr is discarded. Only account ID, task ID, the opaque
 expectedIdentity binding for chat and the required
 chat fields are forwarded. Prompts and local identity bindings never appear in process

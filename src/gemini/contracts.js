@@ -113,6 +113,8 @@ const query = fields => op(fields, undefined, true);
 // JSON Schema cannot express superRefine callbacks. Describe the selected
 // operations' requirements so clients can construct a valid request.
 const operationNotes = {
+  'research.run': '自动确认计划并等到报告完成，通常 5–20 分钟；进行中的任务 progress 含 researchId，中断后用 get 回读，不要重发',
+  'research.followUp': 'expectedTurnId 取上次结果的 turnId',
   'research.plan': 'review 默认；auto 须 authorizationId，禁止素材及来源；review 禁 authorizationId',
   'analyze.analyze': 'inputRefs/sourceRefs 至少一项非空',
   'podcast.generate': 'inputRefs/sourceRefs 至少一项非空',
@@ -180,6 +182,8 @@ export const definitions = [
     }) }, (value, ctx) => ordered(value, ctx, 'dateFrom', 'dateTo')),
   }),
   define('research', '对话调研', '制定、确认和执行深度调研计划，查询或导出报告。', {
+    run: op({ topic: text, ...opt({ requirements: text, model: text }) }),
+    followUp: op({ researchId: text, expectedTurnId: text, prompt: text, ...opt({ model: text }) }),
     plan: op({ topic: text, ...materials, ...modelLanguage, ...opt({
       requirements: text, startMode: choice('review', 'auto'), authorizationId: text,
     }) }, (value, ctx) => {

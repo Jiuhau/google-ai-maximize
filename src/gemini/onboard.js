@@ -3,7 +3,7 @@ import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { assess, acceptanceSchema, acceptanceBinding, effectiveVerified, directAlias, directProbeReason } from './access/accounts.js';
+import { assess, acceptanceSchema, acceptanceBinding, effectiveVerified, directAlias, directOperations, directProbeReason } from './access/accounts.js';
 import { definitions } from './contracts.js';
 import { loadFeatures, probeNativeModes, supportsTransfer } from './features/index.js';
 import { inspectAccount, eligibility } from './provider.js';
@@ -203,9 +203,10 @@ async function observeDirect(home, account, injected) {
   if (!Number.isSafeInteger(sample.checkedAt) || !Number.isSafeInteger(sample.expiresAt)
       || sample.checkedAt > Date.now() || sample.expiresAt <= Date.now()
       || sample.checkedAt + 15000 <= Date.now()) fail('SDK login evidence expired or invalid.');
-  const implemented = { 'gemini.chat': ['new', 'continue'] };
-  const visible = { 'gemini.chat': implemented['gemini.chat'].filter(op =>
-    Array.isArray(sample.capabilities?.['gemini.chat']) && sample.capabilities['gemini.chat'].includes(op)) };
+  const implemented = directOperations;
+  const visible = Object.fromEntries(Object.entries(implemented).map(([name, ops]) => [
+    name, ops.filter(op => Array.isArray(sample.capabilities?.[name]) && sample.capabilities[name].includes(op)),
+  ]));
   return { ...sample, diagnostic: { implemented, visible, capabilities: visible } };
 }
 

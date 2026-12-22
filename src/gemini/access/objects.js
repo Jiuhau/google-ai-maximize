@@ -80,7 +80,7 @@ export function objects(db) {
     return rows[0];
   }
 
-  function record(account, name, input, previous, result, data) {
+  function record(account, name, input, previous, result, data, taskId) {
     const key = keys[name];
     const { operation } = input;
     const { externalId, externalConversationId } = result;
@@ -121,6 +121,7 @@ export function objects(db) {
       slideIds: data.slides?.map(slide => slide.slideId),
       actionId: data.pendingAction?.actionId, inputRequestId: data.inputRequest?.inputRequestId,
       refs: [...new Set([...previous?.refs ?? [], ...input.inputRefs ?? []])],
+      taskId: taskId ?? previous?.taskId,
     };
     if (name === 'gemini.research') {
       meta.externalPlanId = result.externalPlanId ?? result.planId ?? previous?.externalPlanId;
@@ -142,7 +143,7 @@ export function objects(db) {
     return linked;
   }
 
-  function finish({ account, name, input, previous, result, outputs, refs, origin }) {
+  function finish({ account, name, input, previous, result, outputs, refs, origin, taskId }) {
     if (result.artifacts?.some(item => item.accountId !== undefined && item.accountId !== account.id)) throw conflict();
     const artifacts = outputs.collect(result.artifacts, origin?.version ?? null, (file, digest) => {
       if (['gemini.image', 'gemini.video'].includes(name) && result.artifacts.length === 1) {
@@ -156,7 +157,7 @@ export function objects(db) {
     function one(row, prior) {
       validateEnvelope(account, input, undefined, row);
       const data = nativeResult(name, input, row, artifacts, refs);
-      if (keys[name]) Object.assign(data, record(account, name, input, prior, row, data));
+      if (keys[name]) Object.assign(data, record(account, name, input, prior, row, data, taskId));
       return data;
     }
     let output;
@@ -184,5 +185,12 @@ export function objects(db) {
     return output;
   }
 
-  return { lookup, source, finish };
+  // The research an unresolved submission belongs to, if its conversation is known.
+  function submitted(accountId, name, taskId) {
+    const row = db.prepare("SELECT id FROM objects WHERE accountId=? AND tool=? AND json_extract(metadata,'$.taskId')=?")
+      .get(accountId, name, taskId);
+    return row && lookup(name, { [keys[name]]: row.id }, accountId);
+  }
+
+  return { lookup, source, finish, submitted };
 }

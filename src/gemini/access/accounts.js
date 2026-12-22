@@ -29,6 +29,11 @@ export const implemented = routes(definitions);
 
 export const directAlias = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/)
   .refine(id => !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(id));
+// Operations implemented by the direct SDK worker. Everything else stays unavailable there.
+export const directOperations = Object.freeze({
+  'gemini.chat': ['new', 'continue'],
+  'gemini.research': ['run', 'followUp', 'status', 'get'],
+});
 export const directIdentity = z.string().regex(/^[a-f0-9]{64}$/);
 
 export function directProbeReason(error) {
@@ -71,7 +76,7 @@ export function effectiveVerified(account) {
   if (account.acceptance === undefined) return account.verified ?? {};
   if (account.transport && account.transport !== 'browser' && account.transport !== 'gemini-webapi') return {};
   return Object.fromEntries(Object.entries(account.verified ?? {}).map(([name, ops]) => [
-    name, ops.filter(op => (account.transport !== 'gemini-webapi' || name === 'gemini.chat') && account.acceptance[name + '.' + op]?.binding === acceptanceBinding(account, name, op)),
+    name, ops.filter(op => (account.transport !== 'gemini-webapi' || directOperations[name]?.includes(op)) && account.acceptance[name + '.' + op]?.binding === acceptanceBinding(account, name, op)),
   ]).filter(([, ops]) => ops.length));
 }
 
@@ -190,10 +195,12 @@ export function assess(account, response, registry = implemented) {
   const { capabilities, model } = features.data ?? {};
   const supportedOperations = {};
   const billingSafe = response.paidFallbackDisabled === true;
-  if (billingSafe && !exhausted && features.success && (!direct || model)) {
+  // Reading back a submitted research costs nothing, so an empty quota must not hide it.
+  const readable = (name, op) => direct && name === 'gemini.research' && ['status', 'get'].includes(op);
+  if (features.success && (!direct || model)) {
     for (const [name, ops] of registry) {
-      if (direct && name !== 'gemini.chat') continue;
-      const supported = ops.filter(op => account.verified[name]?.includes(op) && capabilities[name]?.includes(op)
+      if (direct && !Object.hasOwn(directOperations, name)) continue;
+      const supported = ops.filter(op => ((billingSafe && !exhausted) || readable(name, op)) && account.verified[name]?.includes(op) && capabilities[name]?.includes(op)
         && (!activatesSchedule(name, op) || response.schedulePaidFallbackDisabled === true));
       if (supported.length) supportedOperations[name] = supported;
     }

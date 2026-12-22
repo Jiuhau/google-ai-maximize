@@ -1,6 +1,7 @@
 """One process, one SDK session. All 2.1.1-specific isolation lives here."""
 
 import asyncio
+import json
 import os
 import time
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
@@ -16,8 +17,13 @@ if version("gemini-webapi") != "2.1.1":
 
 from curl_cffi.requests import AsyncSession
 from gemini_webapi import GeminiClient
-from gemini_webapi.constants import AccountStatus, Endpoint
-from gemini_webapi.exceptions import AuthError
+from gemini_webapi.constants import GRPC, AccountStatus, Endpoint
+from gemini_webapi.exceptions import AuthError, UsageLimitExceededError
+from gemini_webapi.types import RPCData
+from gemini_webapi.utils import (
+    extract_deep_research_document, extract_deep_research_plan,
+    extract_json_from_response, get_nested_value,
+)
 from loguru import logger
 
 logger.remove()
@@ -67,6 +73,8 @@ class DirectClient(GeminiClient):
 
     initialized_once = False
     generating = False
+    research_cid = None  # own conversation whose confirmation is being sent
+    observed_cid = None  # conversation the interrupted stream already named
 
     async def init(self, **kwargs):
         if self.initialized_once:  # SDK decorators can reinitialize a closed session
@@ -81,8 +89,11 @@ class DirectClient(GeminiClient):
             await self._fetch_user_status()
 
     async def read_chat(self, cid, limit=10):
-        # SDK recovery may adopt an unrelated latest answer from history.
-        if self.generating:
+        # SDK recovery may adopt an unrelated latest answer from history. A research
+        # confirmation is the exception: it normally ends without a final marker, and
+        # the SDK only accepts a turn newer than the plan in this same conversation.
+        if self.generating and cid != self.research_cid:
+            self.observed_cid = cid
             raise Failure("UNCERTAIN", "Unconfirmed stream.", "unknown")
         return await super().read_chat(cid, limit=limit)
 
@@ -191,15 +202,22 @@ async def authenticated_account(vault, state):
         yield client
 
 
-async def send_once(client, chat, prompt, before_post):
+async def send_once(client, chat, prompt, before_post, *, deep_research=False):
     session = client.client
     session.before_post = before_post
     client.generating = True
+    if deep_research:
+        client.research_cid = chat.cid or None
     # 2.1.1 forwards this kwarg through send_message into @running(retry=5).
     # BoundSession independently caps the number of generation requests.
     try:
         async with asyncio.timeout(100):
-            return await chat.send_message(prompt, current_retry=0)
+            return await chat.send_message(prompt, deep_research=deep_research, current_retry=0)
+    except UsageLimitExceededError:
+        # An explicit refusal from Google. Only research treats it as definitive.
+        if deep_research:
+            raise Failure("QUOTA_EXHAUSTED", "Gemini declined: usage limit reached.") from None
+        raise
     except Exception:
         # The SDK wraps exceptions from the transport in APIError.
         if session.rejected:
@@ -207,3 +225,36 @@ async def send_once(client, chat, prompt, before_post):
         raise
     finally:
         session.before_post = None
+
+
+async def read_turns(client, cid, limit=10):
+    """Read one known conversation, newest turn first. A single call, no SDK retry.
+
+    ChatMixin.read_chat drops research plans and hides unfinished turns, so parse the
+    same RPC with the SDK's own extractors instead.
+    """
+    rpc = GRPC.LIST_CONVERSATION_TURNS
+    async with asyncio.timeout(60):
+        reply = await GeminiClient._batch_execute.__wrapped__(
+            client, [RPCData(rpcid=rpc, payload=json.dumps([cid, limit, None, 1, [1], [4], None, 1]))],
+            close_on_error=False, allow_redirects=False,
+        )
+    rows = [row for row in extract_json_from_response(reply.text)
+            if isinstance(row, list) and len(row) > 2 and row[1] == rpc and row[2]]
+    if len(rows) != 1:
+        raise ValueError("Missing conversation response")
+    turns = []
+    for native in json.loads(rows[0][2])[0] or []:
+        if get_nested_value(native, [0, 0]) != cid:
+            raise ValueError("Unexpected conversation")
+        rid = get_nested_value(native, [0, 1])
+        for candidate in (get_nested_value(native, [3, 0]) or [])[:1]:
+            rcid = get_nested_value(candidate, [0])
+            if not rid or not rcid:
+                continue
+            text = client._parse_candidate(candidate, cid, rid, rcid)[0]
+            turns.append(dict(rid=rid, rcid=rcid, text=text,
+                              finished=get_nested_value(candidate, [8, 0]) == 2,
+                              plan=extract_deep_research_plan(candidate, fallback_text=text),
+                              document=extract_deep_research_document(candidate)))
+    return turns

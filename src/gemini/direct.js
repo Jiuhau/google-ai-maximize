@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { BrowserError, chatId } from './browser/session.js';
 import { createReceipt } from './browser/receipt.js';
 import { directAlias, directIdentity } from './access/accounts.js';
+import { createResearch, research, researchOperations } from './direct-research.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const worker = join(root, 'direct', 'worker.py');
@@ -96,7 +97,12 @@ function snapshot(value, account) {
   return {
     identity: value.identity, authenticated: true, model,
     ...(models && { models: [...new Set(models)] }),
-    capabilities: { [chat]: operations.filter(op => value.capabilities[chat].includes(op)) },
+    capabilities: {
+      [chat]: operations.filter(op => value.capabilities[chat].includes(op)),
+      ...(Array.isArray(value.capabilities[research]) && {
+        [research]: researchOperations.filter(op => value.capabilities[research].includes(op)),
+      }),
+    },
     windows: windows.map(({ kind, remainingPercent, resetAt }) => ({
       kind, remainingPercent, ...(resetAt !== undefined && { resetAt }),
     })),
@@ -104,13 +110,13 @@ function snapshot(value, account) {
   };
 }
 
-function authorize(report, model, op) {
+function authorize(report, model, op, name = chat) {
   if (report.paidFallbackDisabled !== true) {
     throw new DirectError(report.paidFallbackDisabled === false ? 'PAID_FALLBACK_ENABLED' : 'PAID_FALLBACK_UNKNOWN');
   }
   if (report.windows.length !== 2 || report.expiresAt <= Date.now()) throw new DirectError('QUOTA_UNKNOWN');
   if (report.windows.some(w => w.remainingPercent <= 0)) throw new DirectError('QUOTA_EXHAUSTED');
-  if (!report.capabilities[chat].includes(op)) throw new DirectError('NOT_AUTHORIZED');
+  if (!report.capabilities[name]?.includes(op)) throw new DirectError('NOT_AUTHORIZED');
   if (model !== report.model && !report.models?.includes(model)) throw new DirectError('MODEL_UNAVAILABLE');
 }
 
@@ -129,20 +135,24 @@ function answer(value, input) {
 }
 
 // spawnProcess is a trusted in-process test seam, never an account option.
-export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, startupTimeoutMs = 10000 } = {}) {
+export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, startupTimeoutMs = 10000, settleDelayMs } = {}) {
   const lifetime = new AbortController();
   const active = new Set();
   const runningAccounts = new Set();
   const uncertainAccounts = new Set();
   const observations = new Map();
+  const deepResearch = createResearch(home, { run, probe, DirectError, diagnostic: directDiagnostic, settleDelayMs,
+    authorize: (report, model, op) => authorize(report, model, op, research) });
 
   function run(request, callerSignal, beforeWrite) {
-    const budget = timeoutMs ?? (request.action === 'probe' ? 180000 : 360000);
+    // Reading a research conversation submits nothing, like a probe.
+    const submits = request.action !== 'probe' && request.input.operation !== 'read';
+    const budget = timeoutMs ?? (submits ? 360000 : 180000);
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(budget),
       ...(callerSignal ? [callerSignal] : [])]);
     let sent = false;
     const task = new Promise((resolveResult, reject) => {
-      const state = () => request.action === 'chat' && sent ? 'unknown' : 'notStarted';
+      const state = () => submits && sent ? 'unknown' : 'notStarted';
       const fail = code => reject(new DirectError(code, state()));
       const python = process.env.GAM_DIRECT_PYTHON || join(root, 'direct', '.venv', 'Scripts', 'python.exe');
       if (!isAbsolute(python) || (spawnProcess === spawn && (!existsSync(python) || !existsSync(worker)))) {
@@ -201,7 +211,7 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
           } else if (response.ok === false && response.error?.retryable === false
               && ['unknown', 'notStarted'].includes(response.error.remoteState)) {
             reject(new DirectError(response.error.code,
-              request.action === 'chat' ? response.error.remoteState : 'notStarted'));
+              submits ? response.error.remoteState : 'notStarted'));
           } else throw new Error();
         } catch { fail('INVALID_RESPONSE'); }
       });
@@ -274,8 +284,58 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
     }
   }
 
+  async function executeResearch(account, name, input, options = {}) {
+    const id = accountId(account);
+    const op = input?.operation;
+    const text = value => typeof value === 'string' && value.trim();
+    if (!directIdentity.safeParse(account.identity).success || account.enabled !== true
+        || !researchOperations.includes(op) || !account.verified?.[research]?.includes(op)
+        || (input.accountId !== undefined && input.accountId !== id) || Object.hasOwn(input, 'confirmed')) {
+      throw new DirectError('INVALID_REQUEST');
+    }
+    if (op !== 'run' && !chatId(input.externalConversationId)) throw new DirectError('INVALID_REQUEST');
+    if (op === 'followUp') {
+      // An ordinary turn in the research conversation, with chat's own guards.
+      const { requestId, prompt, model, externalConversationId, expectedTurnId } = input;
+      const { text: answerText, turnId } = await executeChat(
+        { ...account, verified: { [chat]: ['continue'] } }, chat,
+        { operation: 'continue', requestId, prompt, ...(model && { model }), externalConversationId, expectedTurnId }, options);
+      return { externalId: externalConversationId, externalConversationId, researchState: 'completed', text: answerText, turnId };
+    }
+    if (op !== 'run') {
+      if (runningAccounts.has(id)) throw new DirectError('ACCOUNT_BUSY');
+      const result = await deepResearch.read(account, input.externalConversationId, options.signal);
+      // The worker settled its pending marker, so this process may submit again.
+      if (!['planning', 'unknown'].includes(result.researchState)) uncertainAccounts.delete(id);
+      return op === 'get' ? result
+        : { externalId: result.externalId, externalConversationId: result.externalConversationId,
+          researchState: result.researchState, ...(result.notice && { notice: result.notice }) };
+    }
+    const model = input.model ?? 'Auto';
+    if (![input.topic, input.requestId, options.taskId].every(text) || (input.requirements !== undefined && !text(input.requirements))
+        || Buffer.byteLength(input.topic + (input.requirements ?? '')) > 32000 || !modelName(model)
+        || input.language !== undefined || input.inputRefs?.length || input.sourceRefs?.length
+        || input.externalConversationId !== undefined
+        || typeof options.beforeSend !== 'function' || typeof options.beforeConfirm !== 'function') {
+      throw new DirectError('INVALID_REQUEST');
+    }
+    if (runningAccounts.has(id) || uncertainAccounts.has(id)) throw new DirectError('DUPLICATE_SUBMISSION', 'unknown');
+    runningAccounts.add(id);
+    try {
+      const report = await probe(account, { signal: options.signal });
+      authorize(report, model, op, research);
+      return await deepResearch.start(account, input, report, model, options);
+    } catch (error) {
+      if (error?.remoteState === 'unknown') uncertainAccounts.add(id);
+      throw error;
+    } finally {
+      observations.delete(id);
+      runningAccounts.delete(id);
+    }
+  }
+
   function execute(account, name, input, options) {
-    return executeChat(account, name, input, options);
+    return (name === research ? executeResearch : executeChat)(account, name, input, options);
   }
 
   // Local acceptance only: two fixed synthetic prompts, no verified flag or

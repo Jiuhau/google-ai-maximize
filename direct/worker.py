@@ -11,6 +11,7 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import research
 from vault import Failure, Vault, digest, valid
 
 
@@ -96,24 +97,22 @@ def check_binding(state, expected):
         raise Failure("BINDING_CHANGED", "Account binding changed.")
 
 
-async def submit(client, vault, state, data, previous, models, expected):
-    from sdk_bridge import send_once
-
-    model = data.get("model", "Auto")
-    if not valid(model) or (model != "Auto" and model not in models):
+def select_model(name, models):
+    if not valid(name) or (name != "Auto" and name not in models):
         raise Failure("MODEL_UNAVAILABLE", "Model unavailable for this account.")
-    chat = await restore(client, previous, None if model == "Auto" else models[model])
+    return None if name == "Auto" else models[name]
+
+
+async def dispatch_gate(client, vault, state, expected, key, mark=lambda: None):
+    """Check quota now and return the callback that rechecks it right before the POST."""
     sample = await usage(client, state["sid"])
     quota_error = Failure("QUOTA_UNAVAILABLE", "Subscription usage or billing state not ready.")
     if not ready(sample):
         raise quota_error
-    key = digest(data["requestId"])
-    started = False
 
     def before_post():
         # send_message can still perform a read before its POST. Recheck the
         # actual binding and snapshot at the transport boundary, under lock.
-        nonlocal started
         current = vault.load()
         check_binding(current, expected)
         if current != state:
@@ -121,13 +120,26 @@ async def submit(client, vault, state, data, previous, models, expected):
         client.confirm(current["sid"])
         if not ready(sample):
             raise quota_error
+        mark()
         state["pending"] = key
         vault.save(state)
-        started = True
+        before_post.started = True
+
+    before_post.started = False
+    return before_post
+
+
+async def submit(client, vault, state, data, previous, models, expected):
+    from sdk_bridge import send_once
+
+    model = data.get("model", "Auto")
+    chat = await restore(client, previous, select_model(model, models))
+    key = digest(data["requestId"])
+    before_post = await dispatch_gate(client, vault, state, expected, key)
 
     try:
         output = await send_once(client, chat, data["prompt"], before_post)
-        if not started:
+        if not before_post.started:
             raise ValueError
         cid, rid, turn = chat.metadata[:3]
         if (not all(valid(v) for v in (cid, rid, turn, output.text))
@@ -141,22 +153,23 @@ async def submit(client, vault, state, data, previous, models, expected):
         vault.save(state)
         return dict(text=output.text, externalConversationId=cid, turnId=turn, model=model)
     except (Exception, asyncio.CancelledError):
-        if not started:
+        if not before_post.started:
             raise
         raise Failure("UNCERTAIN", "Generation outcome unknown. Do not resend.", "unknown") from None
 
 
 async def run(request):
-    if not isinstance(request, dict) or request.get("action") not in ("probe", "chat"):
-        raise Failure("INVALID_REQUEST", "Expected probe or chat.")
+    if not isinstance(request, dict) or request.get("action") not in ("probe", "chat", "research"):
+        raise Failure("INVALID_REQUEST", "Expected probe, chat or research.")
     vault = Vault(request.get("accountId"))
     with vault.locked():
         state = vault.load()
         data = request.get("input")
         expected = request.get("expectedIdentity")
-        if request["action"] == "chat":
+        if request["action"] != "probe":
             check_binding(state, expected)
-            previous = validate_chat(data, state)
+            validate = validate_chat if request["action"] == "chat" else research.validate
+            previous = validate(data, state)
             if data.get("accountId", request["accountId"]) != request["accountId"]:
                 raise Failure("BINDING_CHANGED", "Account alias mismatch.")
         from sdk_bridge import authenticated_account
@@ -165,8 +178,20 @@ async def run(request):
             if request["action"] == "probe":
                 sample = await usage(client, state["sid"])
                 return dict(identity=state["identity"], authenticated=True, model="Auto",
-                            models=list(models), capabilities={"gemini.chat": ["new", "continue"]},
-                            **sample)
+                            models=list(models), capabilities={
+                                "gemini.chat": ["new", "continue"],
+                                "gemini.research": ["run", "followUp", "status", "get"],
+                            }, **sample)
+            if request["action"] == "research":
+                if data["operation"] == "read":
+                    # Authentication may have replaced the state; address the live record.
+                    return await research.read(client, vault, state, data, state["research"][
+                        data["externalConversationId"]], now)
+                record = previous and state["research"][data["externalConversationId"]]
+                model = select_model(record["model"] if record else data.get("model", "Auto"), models)
+                return await research.submit(
+                    client, vault, state, data, record, model,
+                    lambda key, mark: dispatch_gate(client, vault, state, expected, key, mark), now)
             return await submit(client, vault, state, data, previous, models, expected)
 
 

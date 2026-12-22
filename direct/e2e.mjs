@@ -47,7 +47,7 @@ try {
     cpSync(path.join(root, name), path.join(project, name), { recursive: true });
   }
   mkdirSync(path.join(project, 'direct'));
-  for (const name of ['quota.py', 'login.py', 'vault.py', 'sdk_bridge.py', 'test_worker.py']) {
+  for (const name of ['quota.py', 'login.py', 'vault.py', 'sdk_bridge.py', 'research.py', 'test_worker.py']) {
     cpSync(path.join(root, 'direct', name), path.join(project, 'direct', name));
   }
   cpSync(path.join(root, 'direct', 'worker.py'), path.join(project, 'direct', 'worker_impl.py'));

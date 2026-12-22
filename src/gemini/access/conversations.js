@@ -101,13 +101,13 @@ export function conversations(home) {
   }
 
   function finish(context) {
-    const { name, account, input, expectedModel, result, readOnly } = context;
+    const { name, account, input, expectedModel, result, readOnly, keepPending } = context;
     validateEnvelope(account, input, expectedModel, result);
     db.exec('BEGIN IMMEDIATE');
     try {
       const output = ['gemini.chat', 'gemini.analyze'].includes(name)
         ? saveConversation(context) : business.finish(context);
-      if (!readOnly) clear(account);
+      if (!readOnly && !keepPending) clear(account);
       db.exec('COMMIT');
       return output;
     } catch (error) {
@@ -116,5 +116,10 @@ export function conversations(home) {
     }
   }
 
-  return { blocked, lookup, bind, begin, clear, finish, source: business.source, close: () => db.close() };
+  function unresolved(account, name) {
+    const row = db.prepare('SELECT taskId FROM pending WHERE accountId = ?').get(account.id);
+    return row && business.submitted(account.id, name, row.taskId);
+  }
+
+  return { blocked, unresolved, lookup, bind, begin, clear, finish, source: business.source, close: () => db.close() };
 }
