@@ -13,7 +13,7 @@ import test_media
 import test_research
 import test_worker
 import worker
-from vault import Failure, Vault
+from vault import Failure, Vault, digest
 
 
 class Early:
@@ -75,7 +75,9 @@ class ChatTests(Early, test_worker.DirectTests):
         self.wire.streamed, self.wire.mode = test_worker.OpenResponse, "unfinished"
         reply, opened = self.early("chat", operation="new", prompt="测试", requestId="one")
         self.assertEqual((reply["error"]["remoteState"], opened), ("unknown", ["c_test"]))
-        self.assertNotIn("c_test", self.settled()["chats"])
+        state = self.settled()
+        self.assertNotIn("c_test", state["chats"])
+        self.assertEqual(state["opened"], {"c_test": digest("one")})  # whose it is stays known
         self.wire.mode = "ok"
         self.assertEqual(self.call(self.new)["error"]["code"], "DUPLICATE")
 

@@ -129,6 +129,15 @@ class ReconcileTests(Fixture):
         self.assertEqual(self.look()["error"]["code"], "LOOKALIKE")
         self.assertEqual(self.pending(), digest("lost"))
 
+    def test_a_conversation_another_request_opened_is_not_taken_for_this_one(self):
+        with self.vault.locked():
+            state = self.vault.load()
+            state["opened"] = {"c_open": digest("other")}  # same text, its reply still arriving or lost
+            self.vault.save(state)
+        self.wire.chats = {"c_open": (self.sent + 2, [(SENT, self.sent + 2, canvas_candidate(1, HTML))])}
+        self.assertEqual(self.look()["result"], dict(outcome="absent", complete=True))
+        self.assertEqual(self.wire.read, [])
+
     def test_unfinished_ambiguous_and_never_sent(self):
         running = canvas_candidate(1, HTML)
         running[8] = [1]

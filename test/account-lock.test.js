@@ -16,6 +16,7 @@ import { createTasks } from '../src/tasks.js';
 
 // A worker with real pipes. A request whose text contains HOLD names its conversation at once and
 // finishes only when the file `go-<action>-<operation>` appears. SILENT ones never name it early.
+// Files `hold-`, `silent-` and `lost-<operation>` do the same to requests without a text.
 const script = `
   const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
   const home = process.env.GAM_HOME;
@@ -37,16 +38,18 @@ const script = `
         windows: [{ kind: '5h', remainingPercent: quota }, { kind: 'week', remainingPercent: quota }],
         paidFallbackDisabled: true, checkedAt: now, expiresAt: now + 14000 } }) + '\\n');
     }
+    if (request.action === 'reconcile') return emit(op === 'release' ? { outcome: 'released' } : { outcome: 'absent', complete: true });
     log('start');
     const cid = input.externalConversationId || 'c_' + input.requestId, text = input.prompt || '';
-    const slow = text.includes('HOLD') || fs.existsSync(path.join(home, 'hold-' + op));
-    if (request.early && !text.includes('SILENT')) {
+    const asked = (word, file) => text.includes(word) || fs.existsSync(path.join(home, file + '-' + op));
+    const slow = asked('HOLD', 'hold');
+    if (request.early && !asked('SILENT', 'silent')) {
       free();
       process.stdout.write(JSON.stringify({ event: 'opened', externalConversationId: cid }) + '\\n');
       log('opened');
     }
     if (slow) while (!fs.existsSync(path.join(home, 'go-' + request.action + '-' + op))) await new Promise(r => setTimeout(r, 15));
-    if (text.includes('LOST')) { log('end'); process.exit(1); }
+    if (asked('LOST', 'lost')) { log('end'); process.exit(1); }
     if (request.action === 'canvas') {
       const bytes = Buffer.from('<button>0</button>');
       fs.writeFileSync(path.join(request.stagingDir, 'canvas.html'), bytes);
@@ -111,9 +114,9 @@ function fixture(t, quotas = { a: 50 }) {
       const task = tasks.getTask(id);
       return !['queued', 'running'].includes(task.status) && task;
     }, 'task ' + id),
-    pending() {
+    pending(table = 'pending') {
       const db = new DatabaseSync(join(home, 'gemini.sqlite'), { readOnly: true });
-      try { return db.prepare('SELECT * FROM pending').all(); } finally { db.close(); }
+      try { return db.prepare('SELECT * FROM ' + table).all(); } finally { db.close(); }
     },
   };
 }
@@ -206,6 +209,47 @@ test('a reply lost after Google took the message fails alone and is not sent aga
   const silent = await f.done(await f.canvas('silent', 'LOST SILENT'));
   assert.equal(silent.remoteState, 'unknown');
   assert.equal(f.pending().length, 1);
+});
+
+test('a confirmation being sent is not taken for an unresolved submission, a lost one is', async t => {
+  const f = fixture(t);
+  for (const name of ['hold-plan', 'hold-confirm', 'silent-confirm']) f.file(name);
+  const run = await f.tasks.submit('gemini.research', { operation: 'run', topic: '主题', requestId: 'r' });
+  const step = (op, event) => f.until(() => f.log().find(row => row.op === op && row.event === event), op + ' ' + event);
+  await step('plan', 'opened');
+  // Another submission in between takes over the account and its mark.
+  assert.equal((await f.done(await f.chat('one'))).status, 'succeeded');
+  f.file('go-research-plan');
+  await step('confirm', 'start');
+  assert.deepEqual(f.pending().map(row => row.taskId), [run.id]);
+  assert.deepEqual(f.tasks.pendingSubmissions(), []);
+  const { accounts } = await f.tasks.describe();
+  assert.equal(accounts[0].pending, undefined);
+  f.file('lost-confirm');
+  f.file('go-research-confirm');
+  // Nobody knows whether Google got it: now it does hold the account back, under its own task.
+  f.file('lost-read');
+  const lost = await f.done(run);
+  assert.equal(lost.remoteState, 'unknown', lost.error);
+  assert.match(lost.error, /先不接新的生成/);
+  assert.deepEqual(f.tasks.pendingSubmissions().map(row => row.taskId), [run.id]);
+  await assert.rejects(f.chat('two'), /暂不接新的生成/);
+});
+
+test('finishing an open reply leaves the unresolved submission of a later request alone', async t => {
+  const f = fixture(t);
+  const long = await f.canvas('long');
+  await f.event('long', 'opened');
+  const lost = await f.done(await f.chat('lost', { prompt: 'LOST SILENT' }));
+  assert.equal(lost.remoteState, 'unknown');
+  assert.equal((await f.tasks.checkPending(lost.id)).outcome, 'pending');
+  f.file('go-canvas-create');
+  assert.equal((await f.done(long)).status, 'succeeded');
+  assert.deepEqual(f.pending().map(row => row.taskId), [lost.id]);
+  assert.deepEqual(f.pending('pendingChecks').map(row => row.taskId), [lost.id]);
+  await f.tasks.releasePending(lost.id);
+  assert.deepEqual([f.pending(), f.pending('pendingChecks')], [[], []]);
+  assert.equal((await f.done(await f.chat('next'))).status, 'succeeded');
 });
 
 test('at most three replies stay open next to the one being sent', async t => {

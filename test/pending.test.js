@@ -50,6 +50,8 @@ const script = `
     if (request.action === 'reconcile') {
       if (input.operation === 'release') return emit({ outcome: 'released' });
       if (remote.found === 'done') return emit({ outcome: 'done', reply: done('c_lost') });
+      if (remote.found === 'undownloaded') return emit({ outcome: 'done',
+        reply: { externalConversationId: 'c_lost', turnId: 'rc_1', state: 'downloadFailed', notice: '下载连接失败' } });
       if (remote.found === 'empty') return emit({ outcome: 'done', reply: null });
       if (remote.found === 'broken') return fail('SDK_UNAVAILABLE', 'notStarted');
       return emit({ outcome: remote.found, complete: remote.complete !== false });
@@ -254,4 +256,17 @@ test('the local commands list, check and release while the service runs', async 
   assert.equal(f.tasks.getTask(lost.id).remoteState, 'unknown');
   f.update({ lose: '' });
   assert.equal((await f.run('gemini.canvas', canvas)).status, 'succeeded');
+});
+
+test('a result that was made but cannot be fetched keeps the ID to fetch it with', async t => {
+  const f = fixture(t, ['alpha'], { found: 'undownloaded' });
+  const lost = await f.run('gemini.canvas', canvas);
+  assert.equal((await f.tasks.checkPending(lost.id)).outcome, 'failed');
+  const task = f.tasks.getTask(lost.id);
+  assert.deepEqual([task.status, task.remoteState, task.progress.externalConversationId], ['failed', 'completed', 'c_lost']);
+  assert.ok(task.error.includes('canvasId=' + task.progress.canvasId), task.error);
+  assert.deepEqual(f.tasks.pendingSubmissions(), []);
+  const read = await f.run('gemini.canvas', { operation: 'get', canvasId: task.progress.canvasId, requestId: undefined });
+  assert.equal(read.status, 'succeeded', read.error);
+  assert.equal(f.sends().length, 1);
 });
