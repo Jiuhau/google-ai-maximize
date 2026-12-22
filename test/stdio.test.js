@@ -178,6 +178,18 @@ test('hidden lookups need a disclosed alias, a valid key and replay-only support
   }]);
 });
 
+test('a tool missing only while a probe runs is submitted for the service to decide', async t => {
+  const { state, rpc, initialize } = await fixture(t, { fastPending: true });
+  state.supportsReplay = true;
+  state.tools = [tool('test.echo'), tool('gemini.chat')];
+  await initialize();
+  await rpc('tools/list');
+  state.tools = [tool('test.echo')];
+  state.pending = true;
+  assert.ok((await rpc('tools/call', { name: 'gemini_chat', arguments: { requestId: 'one' } })).result);
+  assert.deepEqual(state.calls, [{ name: 'gemini.chat', arguments: { requestId: 'one' } }]);
+});
+
 test('idle connection sends change notification when live schema changes', async t => {
   const { state, rpc, initialize, take } = await fixture(t, { fastPoll: true });
   await initialize();

@@ -71,6 +71,9 @@ export function createAccess(home, provider, definitions, {
   loadDirect = async () => (await import('../direct.js')).createDirectProvider(home),
   researchPollMs = 60_000, researchWaitMs = 30 * 60_000,
   mediaPollMs = 15_000, mediaWaitMs = 10 * 60_000, longPollMs = 20_000, longWaitMs,
+  // How long a listing waits for an account it has no answer for yet. The tool list limit stays
+  // inside the bridge's 5 s first discovery; a probe normally takes 1-2 s.
+  listWaitMs = 4_000, describeWaitMs = 15_000,
 } = {}) {
   let direct;
   function adapter(account) {
@@ -83,6 +86,8 @@ export function createAccess(home, provider, definitions, {
   const tails = new Map();
   const working = new Map();
   const reconciled = new Map();
+  // The latest answer per account, kept after its snapshot expires or is dropped for a submission.
+  const last = new WeakMap();
   let cache = new WeakMap();
   let closing;
 
@@ -149,6 +154,12 @@ export function createAccess(home, provider, definitions, {
   }
 
   async function inspect(account, signal) {
+    const status = await evaluate(account, signal);
+    last.set(account, status);
+    return status;
+  }
+
+  async function evaluate(account, signal) {
     checkCurrent(account, signal);
     if (!disabled(account)) await reconcile(account, signal);
     checkCurrent(account, signal);
@@ -181,34 +192,44 @@ export function createAccess(home, provider, definitions, {
     return next.pending;
   }
 
-  async function listing() {
+  async function within(work, ms) {
+    let timer;
+    await Promise.race([Promise.all(work), new Promise(resolve => { timer = setTimeout(resolve, ms); })]);
+    clearTimeout(timer);
+  }
+
+  // What a listing may show for an account right now. A snapshot lives seconds, so after any idle
+  // spell it has expired: the last answer stands until the new probe says otherwise. This only
+  // decides what is listed; admission and execution always wait for fresh evidence.
+  function view(account) {
+    const reason = disabled(account);
+    if (reason) return unavailable(account, reason);
+    const entry = cache.get(account);
+    if (entry?.until > Date.now()) return structuredClone(entry.status);
+    // A local block needs no probe. Our own submission in flight is not one.
+    const blocked = !working.has(account.id) && history.blocked(account);
+    if (blocked) return unavailable(account, blocked);
+    const known = last.get(account);
+    if (!known) return unavailable(account, 'Probe pending');
+    return { ...structuredClone(known), ...(entry?.pending && { refreshing: true }) };
+  }
+
+  async function listing(waitMs) {
     checkOpen();
     const config = read();
-    const accounts = config.accounts.map(account => unavailable(account, 'Probe pending'));
-    const ready = Promise.all(config.accounts.map(async (account, index) => {
-      try {
-        const reason = disabled(account);
-        if (reason) {
-          accounts[index] = unavailable(account, reason);
-          return;
-        }
-        const status = await probe(account, false);
-        if (cache.get(account)?.status === status) accounts[index] = status;
-      } catch {
-        accounts[index] = unavailable(account, 'Account unavailable');
-      }
+    const failed = new Set();
+    const probes = config.accounts.map(account => ({
+      account,
+      done: disabled(account) ? undefined : probe(account, false).then(() => {}, () => { failed.add(account); }),
     }));
-    // One budget for the entire listing. Slow probes remain shared by later requests.
-    let timer;
-    await Promise.race([ready, new Promise(resolve => { timer = setTimeout(resolve, displayBudget); })]);
-    clearTimeout(timer);
+    // A short budget for everyone, so quick probes answer with fresh numbers. Then wait longer
+    // only for accounts without a usable answer: never probed, or the last probe itself failed.
+    await within(probes.map(p => p.done), displayBudget);
+    const blank = probes.filter(p => last.get(p.account)?.balanceState !== 'reported');
+    await within(blank.map(p => p.done), Math.max(0, waitMs - displayBudget));
     checkOpen();
-    const visible = config.accounts.length && config !== read() ? [] : accounts.map((status, index) => {
-      const account = config.accounts[index];
-      if (status.expiresAt && (Date.parse(status.expiresAt) <= Date.now()
-          || cache.get(account)?.status !== status)) return unavailable(account, 'Refresh required');
-      return structuredClone(status);
-    });
+    const visible = config.accounts.length && config !== read() ? [] : config.accounts.map(
+      account => failed.has(account) ? unavailable(account, 'Account unavailable') : view(account));
     const tools = definitions.map(({ name: id, operations }) => {
       const available = operations.filter(op => visible.some(a => a.supportedOperations[id]?.includes(op)));
       if (available.length) return { id, available: true, operations: available };
@@ -221,7 +242,7 @@ export function createAccess(home, provider, definitions, {
   }
 
   async function describe() {
-    const { accounts, tools } = await listing();
+    const { accounts, tools } = await listing(describeWaitMs);
     return { accounts, tools };
   }
 
@@ -586,7 +607,7 @@ export function createAccess(home, provider, definitions, {
   const tools = definitions.map(def => moduleFor(def, def.operations));
 
   async function availableTools() {
-    const { tools: states, probePending } = await listing();
+    const { tools: states, probePending } = await listing(listWaitMs);
     const available = states.flatMap((tool, i) => tool.available ? [moduleFor(definitions[i], tool.operations)] : []);
     if (probePending) Object.defineProperty(available, 'probePending', { value: true });
     return available;

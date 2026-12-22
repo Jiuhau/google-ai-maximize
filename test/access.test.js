@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { setImmediate } from 'node:timers/promises';
+import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { createAccess } from '../src/gemini/access/gateway.js';
 import { BrowserPermissionError } from '../src/gemini/browser/session.js';
@@ -161,7 +161,8 @@ test('bad billing, mismatched accounts, malformed or missing quota and failed pr
 });
 
 test('listings return fast accounts within a single budget and keep slow probes in flight', async t => {
-  const { gateway, configure, probes, fake } = setup(t);
+  const { gateway, configure, probes, fake } = setup(t,
+    (home, provider) => createAccess(home, provider, fixtures, { listWaitMs: 400, describeWaitMs: 400 }));
   const gate = Promise.withResolvers();
   configure(account(), account('b'));
   fake.probe = async row => {
@@ -184,6 +185,94 @@ test('listings return fast accounts within a single budget and keep slow probes 
   assert.deepEqual((await gateway.describe()).tools[0].operations, both);
   assert.equal((await gateway.availableTools()).probePending, undefined);
   assert.deepEqual(probes, ['a', 'b']);
+});
+
+test('an expired snapshot keeps the last answer listed while admission waits for the new one', async t => {
+  const { gateway, configure, fake, submissions } = setup(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  configure(account(), account('b'));
+  await gateway.describe();
+  const gate = Promise.withResolvers();
+  fake.probe = async a => {
+    await gate.promise;
+    return evidence(a, { paidFallbackDisabled: false });
+  };
+  t.mock.timers.tick(60_000);
+  const start = performance.now();
+  const [tools, status] = await Promise.all([gateway.availableTools(), gateway.describe()]);
+  assert.ok(performance.now() - start < 1500, 'a known account is not waited for');
+  assert.deepEqual(tools.map(tool => tool.name), [chat]);
+  assert.equal(tools.probePending, true);
+  assert.deepEqual(status.accounts.map(a => [a.quotaState, a.refreshing]), [['available', true], ['available', true]]);
+  let settled = false;
+  const rejected = assert.rejects(gateway.prepare(chat, initial).finally(() => { settled = true; }), { statusCode: 503 });
+  await delay(250);
+  assert.equal(settled, false, 'admission waits for the probe in flight');
+  gate.resolve();
+  await rejected;
+  assert.deepEqual(await gateway.availableTools(), []);
+  // A known refusal stays a refusal while the next probe runs.
+  const again = Promise.withResolvers();
+  fake.probe = async a => {
+    await again.promise;
+    return evidence(a);
+  };
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(await gateway.availableTools(), []);
+  const [refused] = (await gateway.describe()).accounts;
+  assert.equal(refused.refreshing, true);
+  assert.match(refused.reason, /Paid fallback/);
+  again.resolve();
+  await setImmediate();
+  assert.equal((await gateway.availableTools()).length, 1);
+  assert.equal((await gateway.describe()).accounts[0].refreshing, undefined);
+  assert.equal(submissions.length, 0);
+});
+
+test('the first listing and one after a failed probe wait for the answer', async t => {
+  const { gateway, configure, fake } = setup(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  configure(account());
+  const slow = async a => {
+    await delay(400);
+    return evidence(a);
+  };
+  fake.probe = slow;
+  const first = await gateway.availableTools();
+  assert.equal(first.length, 1);
+  assert.equal(first.probePending, undefined);
+  fake.probe = () => { throw new Error('transient'); };
+  t.mock.timers.tick(60_000);
+  await gateway.describe();
+  await setImmediate();
+  t.mock.timers.tick(60_000);
+  fake.probe = slow;
+  assert.equal((await gateway.availableTools()).length, 1);
+});
+
+test('a submission in flight keeps its account listed and an unreconciled one hides it', async t => {
+  const { gateway, configure, execute, fake } = setup(t);
+  configure(account());
+  await gateway.describe();
+  const gate = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  fake.execute = async () => {
+    started.resolve();
+    await gate.promise;
+    throw new Error('reply lost');
+  };
+  const running = assert.rejects(execute(), { remoteState: 'unknown' });
+  try {
+    await started.promise;
+    const tools = await gateway.availableTools();
+    assert.equal(tools.length, 1);
+    assert.equal(tools.probePending, true);
+  } finally {
+    gate.resolve();
+  }
+  await running;
+  assert.deepEqual(await gateway.availableTools(), []);
+  assert.match((await gateway.describe()).accounts[0].reason, /needs reconciliation/);
 });
 
 test('cache starts at observation, expires at reset or TTL and refreshes after submission', async t => {

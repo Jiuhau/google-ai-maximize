@@ -301,6 +301,9 @@ export async function runBridge({
             const previous = exposed.get(alias);
             if (original && (!previous || previous === original)) {
               message.params = { ...message.params, name: original };
+            } else if (!original && previous && listing.probePending) {
+              // Missing only because a probe is still running: the service waits for it and decides.
+              message.params = { ...message.params, name: previous };
             } else {
               const key = message.params?.arguments?.requestId;
               if (original || !previous || !listing.supportsReplay ||

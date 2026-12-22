@@ -124,7 +124,7 @@ node src/main.js tools
 node src/main.js tools --available
 ```
 
-`tools` 展示全部工具及当前 `reason`、`effective`；`tools --available` 只展示实时可调用的工具及开放操作。遇到 Probe pending 稍后重查。将 on 改为 off 可关池或单项工具，历史和单项偏好会保留。开关仅管理本机接单，云端收费设置及已提交任务需由账号本人在 Gemini 核查。
+`tools` 展示全部工具及当前 `reason`、`effective`；`tools --available` 只展示实时可调用的工具及开放操作。账号带 `refreshing: true` 表示显示的是上一次结果、新探测还在进行；遇到 Probe pending（首次探测超时）稍后重查。将 on 改为 off 可关池或单项工具，历史和单项偏好会保留。开关仅管理本机接单，云端收费设置及已提交任务需由账号本人在 Gemini 核查。
 
 ## 3. 准备素材和一次性授权
 
