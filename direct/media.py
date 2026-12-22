@@ -265,11 +265,20 @@ async def submit(feature, ctx):
     deferred = getattr(feature, "DEFERRED", False)
     key = digest(data["requestId"])
 
+    taken = {cid for kind in ("chats", "media", "research") for cid in state.get(kind, {})}
+
     def fresh(cid):
-        return valid(cid) and not any(cid in state.get(kind, {}) for kind in ("chats", "media", "research"))
+        return valid(cid) and cid not in taken
 
     check = await ctx.gate(key)
     meta = feature.meta(data)
+
+    def remember(cid):
+        if not fresh(cid):
+            return False
+        state.setdefault("media", {})[cid] = dict(tool=feature.NAME, key=key, stage="pending", meta=meta)
+
+    check.record = remember
     client.frames = []
     session = client.client  # the SDK drops its own reference when it closes on an error
     # Long generations stay silent well past the SDK's default stall limits.
@@ -301,7 +310,7 @@ async def submit(feature, ctx):
             raise Failure("UNCERTAIN", "Generation outcome unknown. Do not resend.", "unknown") from None
         if not deferred:
             # Conversation known: keep the pending marker and let `read` decide. Never resend.
-            state.setdefault("media", {})[cid] = dict(tool=feature.NAME, key=key, stage="pending", meta=meta)
+            remember(cid)
             ctx.vault.save(state)
             return dict(state="pending", externalConversationId=cid)
 

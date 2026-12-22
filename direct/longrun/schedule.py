@@ -123,6 +123,7 @@ async def create(ctx):
         state["scheduleCreate"] = dict(key=key, before=before, when=data["when"])
 
     check = await ctx.gate(key, mark)
+    check.record = lambda cid: state["scheduleCreate"].update(cid=cid)
     output, cid = await send(ctx, chat, creation_prompt(data), check, None, CREATE_TIMEOUT)
     record = state["scheduleCreate"]
     record["cid"] = cid

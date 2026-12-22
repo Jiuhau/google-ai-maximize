@@ -143,7 +143,7 @@ export function createHandler({ store, tasks, mcp, token }) {
           throw error;
         }
       } else if (method === 'GET' && path === '/tasks') {
-        result = { tasks: await store.list() };
+        result = { tasks: await tasks.list() };
       } else if (method === 'GET' && task && !task[2]) {
         result = await tasks.getTask(decodeId(task[1]));
         if (result == null) throw new HttpError(404, 'Task not found');

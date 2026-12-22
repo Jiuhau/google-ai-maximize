@@ -66,6 +66,10 @@ export function createTasks(store, home, gemini) {
   const active = new Map();
   const pending = new Map();
   const accountQueues = new Map();
+  // The entry each account is working for right now, so a queued task can name it.
+  const holders = new Map();
+  // Accepted and unfinished work per account, from the moment the account is chosen.
+  const loads = new Map();
   let closed = false;
 
   function setEnabled(kind, id, enabled) {
@@ -146,7 +150,10 @@ export function createTasks(store, home, gemini) {
         onProgress(progress) {
           if (!closed && active.get(id) === entry) entry.task = transition(entry.task, 'running', { progress });
         },
-        releaseAccount: () => entry.released.resolve(),
+        releaseAccount() {
+          if (entry.place) entry.place.waiting = false;
+          entry.released.resolve();
+        },
         writeArtifact(name, data) {
           entry.controller.signal.throwIfAborted();
           if (closed || active.get(id) !== entry) throw new Error('Task is no longer active');
@@ -176,10 +183,35 @@ export function createTasks(store, home, gemini) {
     const { accountId } = entry.task;
     if (!accountId) return run(entry);
     const tail = accountQueues.get(accountId) ?? Promise.resolve();
-    const next = tail.then(() => Promise.race([run(entry), entry.released.promise])).finally(() => {
+    const next = tail.then(() => {
+      holders.set(accountId, entry);
+      const work = run(entry).finally(() => leave(accountId, entry.place));
+      return Promise.race([work, entry.released.promise]);
+    }).finally(() => {
+      if (holders.get(accountId) === entry) holders.delete(accountId);
       if (accountQueues.get(accountId) === next) accountQueues.delete(accountId);
     });
     accountQueues.set(accountId, next);
+  }
+
+  // Take a place on an account. `waiting` turns false once the task no longer keeps others waiting.
+  function join(accountId) {
+    const place = { waiting: true };
+    if (!loads.has(accountId)) loads.set(accountId, new Set());
+    loads.get(accountId).add(place);
+    return place;
+  }
+
+  function leave(accountId, place) {
+    const places = loads.get(accountId);
+    places?.delete(place);
+    if (places && !places.size) loads.delete(accountId);
+  }
+
+  function load(accountId) {
+    const places = [...loads.get(accountId) ?? []];
+    const waiting = places.filter(place => place.waiting).length;
+    return { waiting, background: places.length - waiting };
   }
 
   function checkEnabled(tool) {
@@ -190,6 +222,16 @@ export function createTasks(store, home, gemini) {
   }
 
   async function admit(tool, input) {
+    const claimed = {};
+    try {
+      return await enter(tool, input, claimed);
+    } catch (error) {
+      if (claimed.place) leave(claimed.accountId, claimed.place);
+      throw error;
+    }
+  }
+
+  async function enter(tool, input, claimed) {
     checkEnabled(tool);
     const { name } = tool;
     const { requestId } = input;
@@ -213,7 +255,9 @@ export function createTasks(store, home, gemini) {
       checkEnabled(tool);
       let binding;
       try {
-        binding = await gemini.prepare(name, structuredClone(input));
+        binding = await gemini.prepare(name, structuredClone(input), { load, claim(id) {
+          Object.assign(claimed, { accountId: id, place: join(id) });
+        } });
       } catch (error) {
         throw error?.statusCode === 404 ? missingTarget(name, input) : error;
       }
@@ -237,10 +281,11 @@ export function createTasks(store, home, gemini) {
       updatedAt: now,
     };
     store.save(task);
-    const entry = { task, tool, controller: new AbortController(), released: Promise.withResolvers() };
+    const entry = { task, tool, controller: new AbortController(), released: Promise.withResolvers(),
+      place: claimed.place };
     active.set(task.id, entry);
     entry.immediate = setImmediate(() => schedule(entry));
-    return structuredClone(task);
+    return annotate(structuredClone(task));
   }
 
   async function invalidInput(tool, input, issues) {
@@ -295,12 +340,38 @@ export function createTasks(store, home, gemini) {
     }
   }
 
+  // What a queued task is waiting for. Derived when read, never stored.
+  function annotate(task) {
+    // Only account work ever waits for another task; local tools start at once.
+    if (task?.status !== 'queued' || !task.accountId) return task;
+    const { accountId } = task;
+    const holder = holders.get(accountId);
+    let ahead = 0;
+    for (const entry of active.values()) {
+      if (entry.task.id === task.id) break;
+      if (entry !== holder && entry.place?.waiting && entry.task.accountId === accountId) ahead++;
+    }
+    let reason;
+    if (holder && holder.task.id !== task.id) {
+      const doing = active.get(holder.task.id) === holder ? '正在执行任务' : '正在结束已取消的任务';
+      reason = `账号 ${accountId} ${doing} ${holder.task.id}（${holder.task.tool}）`
+        + (ahead ? `，它后面还有 ${ahead} 个任务排在本任务前面` : '') + '。';
+    } else if (ahead) {
+      reason = `账号 ${accountId} 前面还有 ${ahead} 个任务在排队。`;
+    } else return task;
+    return { ...task, queueReason: reason };
+  }
+
   function getTask(id) {
-    return store.get(id);
+    return annotate(store.get(id));
+  }
+
+  function listTasks() {
+    return store.list().map(annotate);
   }
 
   function cancel(id) {
-    const task = getTask(id);
+    const task = store.get(id);
     if (!task || !['queued', 'running'].includes(task.status) || closed) return task;
     const stopped = task.accountId && task.status === 'running'
       ? transition(task, 'interrupted', { remoteState: 'unknown', retryable: false })
@@ -309,6 +380,8 @@ export function createTasks(store, home, gemini) {
     if (entry) {
       active.delete(id);
       clearImmediate(entry.immediate);
+      // Never started: nothing else would give its place back.
+      if (task.status === 'queued') leave(task.accountId, entry.place);
       entry.controller.abort();
     }
     return stopped;
@@ -343,5 +416,5 @@ export function createTasks(store, home, gemini) {
     store.interrupt();
   }
 
-  return { describe, setEnabled, listTools, submit, getTask, cancel, removeConversations, close };
+  return { describe, setEnabled, listTools, submit, getTask, list: listTasks, cancel, removeConversations, close };
 }

@@ -8,6 +8,10 @@ export const expiringSoon = Object.freeze({
 // Below this in either window an account only takes work nothing else can.
 export const reservePercent = 5;
 
+// Waiting for Google in the background occupies nobody, but spreading such work is still better:
+// each such task counts as this much less quota when accounts are compared.
+export const backgroundPercent = 5;
+
 // The tighter of the two windows decides how much an account can still take.
 export function rank(status, now = Date.now()) {
   const windows = status.windows ?? [];
@@ -24,11 +28,12 @@ export function rank(status, now = Date.now()) {
   return { headroom, expiresAt, low: headroom < reservePercent };
 }
 
-// Sort order, best first: not nearly empty, not mid-submission, quota that would be
+// Sort order, best first: not nearly empty, fewest requests in front, quota that would be
 // wasted soonest, then the most quota left. Ties keep the configured order.
 export function compare(a, b) {
+  const room = ({ headroom, background = 0 }) => headroom - background * backgroundPercent;
   return Number(a.low) - Number(b.low)
-    || Number(a.busy) - Number(b.busy)
+    || (a.waiting ?? 0) - (b.waiting ?? 0)
     || (a.expiresAt === b.expiresAt ? 0 : a.expiresAt < b.expiresAt ? -1 : 1)
-    || b.headroom - a.headroom;
+    || room(b) - room(a);
 }

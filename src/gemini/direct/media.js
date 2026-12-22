@@ -38,7 +38,7 @@ export function stagedBytes(stage, { name, sizeBytes, sha256 }, limit) {
   if (bytes.length === sizeBytes && createHash('sha256').update(bytes).digest('hex') === sha256) return bytes;
 }
 
-export function createMedia(home, { run, probe, authorize, DirectError, running, uncertain, observations,
+export function createMedia(home, { run, probe, authorize, begin, DirectError, running, uncertain,
   settleDelayMs = 10000, settleAttempts = 6 }) {
   const text = value => typeof value === 'string' && value.trim().length > 0;
 
@@ -80,7 +80,7 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
   }
 
   async function execute(account, feature, input,
-    { signal, taskId, beforeSend, writeArtifact, readAsset } = {}) {
+    { signal, taskId, beforeSend, writeArtifact, readAsset, opened, exclusive } = {}) {
     const id = account.id;
     const op = input?.operation;
     const reading = feature.reads.includes(op);
@@ -118,8 +118,7 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
         || (refs.length && typeof readAsset !== 'function') || typeof beforeSend !== 'function') {
       throw new DirectError('INVALID_REQUEST');
     }
-    if (running.has(id) || uncertain.has(id)) throw new DirectError('DUPLICATE_SUBMISSION', 'unknown');
-    running.add(id);
+    const turn = begin(id, { opened, exclusive });
     try {
       const report = await probe(account, { signal });
       authorize(report, model, op, feature.name);
@@ -143,7 +142,7 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
           if (allowed?.then) Promise.resolve(allowed).catch(() => {});
           if (allowed === false || allowed?.then) throw new DirectError('NOT_AUTHORIZED');
           try { receipt.begin(undefined, model); } catch { throw new DirectError('DUPLICATE_SUBMISSION', 'unknown'); }
-        });
+        }, turn.opens(conversation => receipt.bind(conversation)));
         const conversation = reply.externalConversationId;
         if (!chatId(conversation)) throw new DirectError('INVALID_RESPONSE', 'unknown');
         try { receipt.bind(conversation); } catch { throw new DirectError('DUPLICATE_SUBMISSION', 'unknown'); }
@@ -160,7 +159,7 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
         for (let attempt = 0; attempt < attempts; attempt++) {
           await delay(attempt ? settleDelayMs : Math.min(settleDelayMs, 3000), null, { signal });
           let latest;
-          try { latest = await read(stage, conversation); } catch (error) {
+          try { latest = await turn.step(() => read(stage, conversation)); } catch (error) {
             if (signal?.aborted) throw error;
             continue;
           }
@@ -175,11 +174,10 @@ export function createMedia(home, { run, probe, authorize, DirectError, running,
         return build(feature, input, reply, stage, writeArtifact, 'completed');
       });
     } catch (error) {
-      if (error?.remoteState === 'unknown') uncertain.add(id);
+      turn.failed(error);
       throw error;
     } finally {
-      observations.delete(id);
-      running.delete(id);
+      turn.end();
     }
   }
 

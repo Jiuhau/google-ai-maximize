@@ -14,7 +14,7 @@ import { tasksNotConnected } from './tasks-link.js';
 const maxAudio = 100 * 1024 * 1024;
 const text = value => typeof value === 'string' && value.trim().length > 0 && !value.includes('\0');
 
-export function createLongrun(home, { run, probe, authorize, DirectError, running, uncertain, observations,
+export function createLongrun(home, { run, probe, authorize, begin, DirectError, running, uncertain,
   settleDelayMs = 5000, settleAttempts = 8 }) {
 
   function podcast(reply, stage, writeArtifact, state) {
@@ -61,7 +61,7 @@ export function createLongrun(home, { run, probe, authorize, DirectError, runnin
     }
   }
 
-  async function execute(account, name, input, { signal, taskId, beforeSend, writeArtifact } = {}) {
+  async function execute(account, name, input, { signal, taskId, beforeSend, writeArtifact, opened, exclusive } = {}) {
     const id = account.id;
     const op = input?.operation;
     if (!directIdentity.safeParse(account.identity).success || account.enabled !== true
@@ -71,8 +71,8 @@ export function createLongrun(home, { run, probe, authorize, DirectError, runnin
     }
     const action = name.slice('gemini.'.length);
     const envelope = { action, accountId: id, expectedIdentity: account.identity };
-    const call = (fields, guard, stage) => run({ ...envelope, ...(stage && { stagingDir: stage }),
-      input: fields }, signal, guard);
+    const call = (fields, guard, stage, opens) => run({ ...envelope, ...(stage && { stagingDir: stage }),
+      input: fields }, signal, guard, opens);
 
     if (longrunReads[name].includes(op)) {
       if (running.has(id)) throw new DirectError('ACCOUNT_BUSY');
@@ -114,8 +114,9 @@ export function createLongrun(home, { run, probe, authorize, DirectError, runnin
         prompt: input.goal + (input.constraints ? '\n\n要求：' + input.constraints : '') };
     }
     if (!fields) throw new DirectError('INVALID_REQUEST');
-    if (running.has(id) || uncertain.has(id)) throw new DirectError('DUPLICATE_SUBMISSION', 'unknown');
-    running.add(id);
+    // A podcast is one more turn of its research conversation, and changing a scheduled task is
+    // over in seconds: both keep the account.
+    const turn = begin(id, name === 'gemini.agent' || op === 'create' ? { opened, exclusive } : {});
     try {
       const report = await probe(account, { signal });
       authorize(report, 'Auto', op, name);
@@ -139,7 +140,7 @@ export function createLongrun(home, { run, probe, authorize, DirectError, runnin
         return result;
       }
       if (name === 'gemini.agent') {
-        const result = agent(await call(fields, guard), 'unknown');
+        const result = agent(await call(fields, guard, undefined, turn.opens(bind)), 'unknown');
         bind(result.externalConversationId);
         return result;
       }
@@ -149,7 +150,7 @@ export function createLongrun(home, { run, probe, authorize, DirectError, runnin
         if (!current.timing) throw new DirectError('INVALID_REQUEST');
         fields = scheduleRequest(input, current.timing);
       }
-      let reply = await call(fields, guard);
+      let reply = await call(fields, guard, undefined, op === 'create' ? turn.opens(bind) : undefined);
       if (op !== 'create') return scheduleResult(reply, DirectError, 'completed', input);
       const conversation = reply.externalConversationId;
       bind(conversation);
@@ -160,7 +161,7 @@ export function createLongrun(home, { run, probe, authorize, DirectError, runnin
         // Gemini's reply usually means the task is already listed, so the first look is immediate.
         if (attempt > 1 || !said) await delay(settleDelayMs, null, { signal });
         try {
-          reply = await call({ operation: 'finish', requestId: input.requestId, final: attempt === settleAttempts });
+          reply = await turn.step(() => call({ operation: 'finish', requestId: input.requestId, final: attempt === settleAttempts }));
         } catch (error) {
           if (signal?.aborted) throw error;
         }
@@ -173,11 +174,10 @@ export function createLongrun(home, { run, probe, authorize, DirectError, runnin
       }
       return scheduleResult(reply, DirectError, 'completed', input);
     } catch (error) {
-      if (error?.remoteState === 'unknown') uncertain.add(id);
+      turn.failed(error);
       throw error;
     } finally {
-      observations.delete(id);
-      running.delete(id);
+      turn.end();
     }
   }
 

@@ -117,9 +117,17 @@ async def run(ctx):
 
     chat = ctx.client.start_chat(model=web_model(ctx.models, MODEL_NUMBER))
     key = digest(data["requestId"])
+    taken = {*state["chats"], *state.get("agents", {})}
     check = await ctx.gate(key)
+
+    def remember(cid):
+        if cid in taken:
+            return False
+        state.setdefault("agents", {})[cid] = dict(stage="sent")
+
+    check.record = remember
     output, cid = await send(ctx, chat, data["prompt"] + GUARD, check, rewrite(), TIMEOUT)
-    if not cid or cid in state["chats"] or cid in state.get("agents", {}):
+    if not cid or cid in taken:
         raise uncertain()
     # The conversation exists, so the goal arrived. Progress is read, never resent.
     settle(state, key)
