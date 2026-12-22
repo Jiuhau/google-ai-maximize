@@ -68,7 +68,7 @@ function accountId(account) {
 }
 
 function modelName(value) {
-  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,127}$/.test(value)
+  return typeof value === 'string' && /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,127}$/u.test(value)
     && value.trim() === value;
 }
 

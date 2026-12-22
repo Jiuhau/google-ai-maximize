@@ -50,7 +50,7 @@ async function fixture(t, mode = 'ok', timeoutMs = 5000) {
             const resetAt = mode === 'verification-reset' && launch >= 4
               ? '2099-02-01T00:00:00Z' : '2099-01-01T00:00:00Z';
             return emit({ok:true,result:{identity:(mode === 'mismatch' || mode === 'verification-post-binding' && launch === 4) ? 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' : 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-              authenticated:true, model:'Auto', capabilities:{'gemini.chat':['new','continue']},
+              authenticated:true, model:'Auto', models:['gemini-自动','gemini-氦','gemini-neon'], capabilities:{'gemini.chat':['new','continue']},
               windows: mode === 'no-quota' ? [] : [{kind:'5h',remainingPercent:remaining,resetAt},{kind:'week',remainingPercent:80}],
               paidFallbackDisabled:(mode === 'billing' || mode === 'verification-post-billing' && launch === 4) ? null : true, checkedAt:mode === 'verification-stale' && launch === 2 ? now-1000 : now, expiresAt:now+(mode === 'short-lived' ? 500 : 10000)}});
           }
