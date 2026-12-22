@@ -88,7 +88,8 @@ export function createLongrun(home, { run, probe, authorize, begin, DirectError,
     } };
   }
 
-  async function execute(account, name, input, { signal, taskId, beforeSend, writeArtifact, opened, exclusive } = {}) {
+  async function execute(account, name, input,
+    { signal, taskId, beforeSend, writeArtifact, opened, exclusive, shared } = {}) {
     const id = account.id;
     const op = input?.operation;
     if (!directIdentity.safeParse(account.identity).success || account.enabled !== true
@@ -102,7 +103,8 @@ export function createLongrun(home, { run, probe, authorize, begin, DirectError,
       input: fields }, signal, guard, opens);
 
     if (longrunReads[name].includes(op)) {
-      if (running.has(id)) throw new DirectError('ACCOUNT_BUSY');
+      if (running.has(id) && !shared) throw new DirectError('ACCOUNT_BUSY');
+      if (shared) envelope.shared = true;
       if (name === 'gemini.schedule') {
         const reply = await call({ operation: 'read', ...(op === 'get' && { externalId: input.externalId }) });
         if (op === 'get') return scheduleResult(reply, DirectError, 'notStarted');
@@ -116,7 +118,7 @@ export function createLongrun(home, { run, probe, authorize, begin, DirectError,
         ...(name === 'gemini.podcast' && { externalId: input.externalId }) };
       const result = name === 'gemini.agent' ? agent(await call(fields), 'notStarted')
         : await withStage(home, async stage => podcast(await call(fields, undefined, stage), stage, writeArtifact, 'notStarted'));
-      uncertain.delete(id);
+      if (!shared) uncertain.delete(id);
       return result;
     }
 

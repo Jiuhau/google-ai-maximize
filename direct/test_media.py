@@ -327,6 +327,53 @@ class MediaTests(unittest.TestCase):
         self.assertIsNone(self.saved()["pending"])
         self.assertEqual(len(self.wire.posts), 1)
 
+    def shared(self, action, stage=None, **data):
+        """A read beside the worker that holds the account: no lock, no writes."""
+        with Vault("alpha").locked():
+            return worker.process(dict(action=action, accountId="alpha", expectedIdentity=self.state["identity"],
+                                       shared=True, stagingDir=str(stage or self.stage),
+                                       input=dict(data, operation="read")))
+
+    def test_shared_read_runs_while_the_account_is_held_and_writes_nothing(self):
+        self.wire.candidate = canvas_candidate(1, HTML)
+        self.call("canvas", "create", prompt="计数器", requestId="one", kind="code")
+        before = Vault("alpha").path.read_bytes()
+        reply = self.shared("canvas", stage=self.second(), externalConversationId=CID)
+        self.assertEqual(reply["result"]["state"], "done", reply)
+        self.assertEqual(Vault("alpha").path.read_bytes(), before)
+        with Vault("alpha").locked():  # without the flag the same read is refused, as before
+            refused = self.call("canvas", "read", externalConversationId=CID)
+        self.assertEqual(refused["error"]["code"], "ACCOUNT_BUSY")
+
+    def test_shared_read_leaves_a_submission_for_its_turn_to_settle(self):
+        self.wire.candidate, self.wire.lose = canvas_candidate(1, HTML), True
+        self.call("canvas", "create", prompt="计数器", requestId="one", kind="code")
+        before = Vault("alpha").path.read_bytes()
+        reply = self.shared("canvas", stage=self.second(), externalConversationId=CID)
+        self.assertEqual((reply["error"]["code"], reply["error"]["remoteState"]), ("ACCOUNT_BUSY", "notStarted"))
+        self.assertEqual(Vault("alpha").path.read_bytes(), before)
+
+    def test_only_reads_may_run_beside_the_account(self):
+        reply = worker.process(dict(action="image", accountId="alpha", expectedIdentity=self.state["identity"],
+                                    shared=True, stagingDir=str(self.stage),
+                                    input=dict(operation="generate", prompt="x", requestId="one")))
+        self.assertEqual(reply["error"]["code"], "INVALID_REQUEST")
+        self.assertEqual(self.wire.posts, [])
+
+    def test_shared_load_sees_late_notes_and_leaves_them(self):
+        holder = Vault("alpha")
+        with holder.locked():
+            state = holder.load()
+            holder.give_back(state)
+            state["media"] = {"c_late": dict(tool="gemini.image")}
+            holder.save(state)
+        notes = sorted(holder.path.parent.glob(holder.path.stem + ".*.late"))
+        self.assertEqual(len(notes), 1)
+        reader = Vault("alpha")
+        with reader.reading():
+            self.assertIn("c_late", reader.load()["media"])
+        self.assertEqual(sorted(holder.path.parent.glob(holder.path.stem + ".*.late")), notes)
+
     def test_reply_without_artifact_is_failed_and_not_pending(self):
         self.wire.candidate = ["rc_1", ["我无法生成这张图片。"], *([None] * 6), [2]]
         result = self.call("image", "generate", prompt="橘猫", requestId="one")["result"]

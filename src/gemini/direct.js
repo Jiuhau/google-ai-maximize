@@ -301,18 +301,20 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
     });
   }
 
-  async function probe(account, { signal, fresh = false } = {}) {
+  // `shared` reads beside whatever the account is doing: the worker takes no lock and writes
+  // nothing, and this process neither blocks on nor settles anything for it.
+  async function probe(account, { signal, fresh = false, shared = false } = {}) {
     const id = accountId(account);
     if (lifetime.signal.aborted || signal?.aborted) throw new DirectError('WORKER_TIMEOUT');
     const cached = observations.get(id);
     if (!fresh && account.identity && cached?.identity === account.identity && cached.expiresAt - Date.now() >= reuseMarginMs) {
       return structuredClone(cached);
     }
-    observations.delete(id);
+    if (!shared) observations.delete(id);
     const startedAt = Date.now();
-    const report = snapshot(await run({ action: 'probe', accountId: id }, signal), account);
+    const report = snapshot(await run({ action: 'probe', accountId: id, ...(shared && { shared }) }, signal), account);
     if (fresh && report.checkedAt < startedAt) throw new DirectError('QUOTA_UNKNOWN');
-    if (account.identity && !runningAccounts.has(id)) observations.set(id, report);
+    if (account.identity && !shared && !runningAccounts.has(id)) observations.set(id, report);
     return structuredClone(report);
   }
 
@@ -453,10 +455,11 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
       return { externalId: externalConversationId, externalConversationId, researchState: 'completed', text: answerText, turnId };
     }
     if (op !== 'run') {
-      if (runningAccounts.has(id)) throw new DirectError('ACCOUNT_BUSY');
-      const result = await deepResearch.read(account, input.externalConversationId, options.signal);
+      const { shared } = options;
+      if (runningAccounts.has(id) && !shared) throw new DirectError('ACCOUNT_BUSY');
+      const result = await deepResearch.read(account, input.externalConversationId, options.signal, shared);
       // The worker settled its pending marker, so this process may submit again.
-      if (!['planning', 'unknown'].includes(result.researchState)) uncertainAccounts.delete(id);
+      if (!shared && !['planning', 'unknown'].includes(result.researchState)) uncertainAccounts.delete(id);
       return op === 'get' ? result
         : { externalId: result.externalId, externalConversationId: result.externalConversationId,
           researchState: result.researchState, ...(result.notice && { notice: result.notice }) };

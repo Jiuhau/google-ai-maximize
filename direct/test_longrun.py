@@ -15,7 +15,7 @@ from gemini_webapi.constants import Endpoint, GRPC
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_worker
 import worker
-from longrun import podcast
+from longrun import agent, podcast
 from test_media import Reply
 from test_worker import Response, Wire
 from vault import Vault, digest
@@ -362,6 +362,18 @@ class ScheduleTests(Base):
         self.assertEqual((error["code"], error["remoteState"]), ("WRITE_REJECTED", "completed"))
         self.assertIsNone(self.saved()["pending"])
 
+    def test_listing_runs_beside_the_worker_holding_the_account(self):
+        self.wire.tasks = [self.wire.task("t-1")]
+        before = Vault("alpha").path.read_bytes()
+        with Vault("alpha").locked():
+            for request in (dict(action="probe", accountId="alpha"),
+                            dict(action="schedule", accountId="alpha", expectedIdentity=self.state["identity"],
+                                 input=dict(operation="read"))):
+                reply = worker.process(dict(request, shared=True))
+                self.assertTrue(reply["ok"], reply)
+        self.assertEqual(reply["result"]["schedules"][0]["externalId"], "t-1")
+        self.assertEqual(Vault("alpha").path.read_bytes(), before)
+
     def test_quota_gate_covers_writes(self):
         self.wire.tasks = [self.wire.task("t-1")]
         first, = self.view()
@@ -391,6 +403,37 @@ class AgentTests(Base):
         self.assertEqual(done["steps"], [dict(stepId="s1", summary="查找天气：读取公开预报",
                                               evidenceRefs=["Google Search"])])
         self.assertEqual(self.start()["error"]["code"], "DUPLICATE")
+
+    def test_a_step_opened_and_closed_is_listed_once_with_its_tool_and_outcome(self):
+        def block(state=None, title=None, **parts):
+            step = [None] * 15
+            if title:
+                step[2] = [["", state, title]]
+            for index, value in parts.items():
+                step[int(index[1:])] = value
+            return [None] * 12 + [step]
+
+        call = [["", "", "", 1, "Google Search"]]
+        turn = [None, None, None, [None, None, None, None, [
+            block(1, "查天气", i9="计划查天气"),
+            block(i3="正在查"),
+            block(i0=call),
+            block(i6=[["Google Search"]]),
+            block(2, "查天气", i9="汇总了气温。"),
+            block(i14=["rc", "汇总了气温。"]),
+            block(1, "查空气质量"),
+        ]]]
+        self.assertEqual(agent.steps(turn), [
+            dict(stepId="s1", summary="查天气：汇总了气温。", evidenceRefs=["Google Search"]),
+            dict(stepId="s2", summary="查空气质量", evidenceRefs=["gemini"])])
+
+    def test_a_read_beside_the_account_never_cancels(self):
+        self.start()
+        self.wire.status = 4
+        reply = worker.process(dict(action="agent", accountId="alpha", expectedIdentity=self.state["identity"],
+                                    shared=True, input=dict(operation="read", externalConversationId=CID)))
+        self.assertEqual(reply["error"]["code"], "ACCOUNT_BUSY", reply)
+        self.assertEqual(self.wire.writes, [])
 
     def test_waiting_task_is_never_confirmed_and_cancelled_by_default(self):
         self.start()

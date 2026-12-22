@@ -124,6 +124,12 @@ test('image generation delivers a measured file and cleans the staging directory
   assert.deepEqual([task.result.width, task.result.height, task.result.count], [1, 1, 1]);
   assert.deepEqual(f.staged(), []);
   assert.equal(f.sends().length, 1);
+  // The result carries the ID that fetches it again, without another generation.
+  const again = await f.run('gemini.image', { operation: 'get', imageId: task.result.imageId });
+  assert.equal(again.status, 'succeeded', again.error);
+  assert.equal(again.result.imageId, task.result.imageId);
+  assert.equal(readFileSync(again.result.artifacts[0].path).toString('base64'), png);
+  assert.equal(f.sends().length, 1);
 });
 
 for (const [name, input, key] of [

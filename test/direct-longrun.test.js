@@ -45,7 +45,17 @@ const script = `
         paidFallbackDisabled: world.paid !== true, checkedAt: now, expiresAt: now + 10000 });
     }
     const input = request.input, op = input.operation;
-    fs.appendFileSync(logFile, JSON.stringify({ action: request.action, input }) + '\\n');
+    fs.appendFileSync(logFile, JSON.stringify({ action: request.action, input,
+      ...(request.shared && { shared: true }) }) + '\\n');
+    // A read beside the account that finds it needs the account to itself.
+    if (request.shared && world.needsTurn) return fail('ACCOUNT_BUSY', 'notStarted');
+    // A generation that runs until the test lets it go.
+    if (world.hold && op === 'start') {
+      return setTimeout(function wait() {
+        if (!fs.existsSync(path.join(home, 'go'))) return setTimeout(wait, 20);
+        emit({ externalConversationId: 'c_agent', state: 'running' });
+      }, 20);
+    }
     if (request.action === 'podcast') {
       const base = { externalId: input.externalId || 'r_' + input.requestId,
         externalConversationId: input.externalConversationId, turnId: 'rc_9' };
@@ -161,7 +171,7 @@ function fixture(t, world = {}) {
     return result.researchId;
   }
   const sends = () => log().filter(row => !['read', 'finish'].includes(row.input.operation));
-  return { home, run, approve, research, log, sends, update };
+  return { home, run, approve, research, log, sends, update, tasks };
 }
 
 const tomorrow = () => zoned(Math.floor(Date.now() / 86_400_000) * 86_400 + 90_000, 'Asia/Shanghai');
@@ -175,6 +185,46 @@ test('two scheduled tasks are created one after the other', async t => {
   assert.equal(tasks[0].status, 'succeeded', tasks[0].error);
   const order = f.log().filter(row => ['create', 'finish'].includes(row.input.operation)).map(row => row.input.requestId);
   assert.deepEqual([order.indexOf('two') > order.lastIndexOf('one'), new Set(order).size], [true, 2]);
+});
+
+// An agent start that keeps its account until the file `go` appears.
+async function held(f) {
+  const generation = f.approve('gemini.agent', { operation: 'start', requestId: 'long', goal: '查天气' });
+  while (!f.log().some(row => row.input.operation === 'start')) await delay(10);
+  return { generation, finish: () => writeFileSync(join(f.home, 'go'), '') };
+}
+
+test('lookups return within seconds while a long generation holds the account', async t => {
+  const f = fixture(t, { hold: true, task: { prompt: '喝水', timeZone: 'Asia/Shanghai', epoch: 4102444800, state: 'active' } });
+  const idle = await f.run('gemini.schedule', { operation: 'list', accountId: 'alpha' });
+  assert.equal(idle.status, 'succeeded', idle.error);
+  assert.equal(f.log().at(-1).shared, undefined); // a free account is read as before
+  const long = await held(f);
+  const started = Date.now();
+  const list = await f.run('gemini.schedule', { operation: 'list', accountId: 'alpha' });
+  assert.equal(list.status, 'succeeded', list.error);
+  // Two looks at one object at the same time must both be recorded.
+  const get = () => f.run('gemini.schedule', { operation: 'get', scheduleId: list.result.schedules[0].scheduleId });
+  for (const task of await Promise.all([get(), get()])) assert.equal(task.status, 'succeeded', task.error);
+  assert.ok(Date.now() - started < 20_000);
+  assert.deepEqual(f.log().filter(row => row.input.operation === 'read').slice(1).map(row => row.shared), [true, true, true]);
+  assert.equal(f.tasks.list().find(task => task.requestId === 'long').status, 'running');
+  long.finish();
+  await long.generation;
+});
+
+test('a lookup that needs the account to itself takes its turn', async t => {
+  const f = fixture(t, { hold: true, needsTurn: true });
+  const long = await held(f);
+  const { id } = await f.tasks.submit('gemini.schedule', { operation: 'list', accountId: 'alpha' });
+  while (!f.log().some(row => row.shared)) await delay(10);
+  await delay(100);
+  assert.equal(f.tasks.getTask(id).status, 'running');
+  long.finish();
+  await long.generation;
+  while (f.tasks.getTask(id).status === 'running') await delay(10);
+  assert.equal(f.tasks.getTask(id).status, 'succeeded', f.tasks.getTask(id).error);
+  assert.equal(f.log().at(-1).shared, undefined);
 });
 
 test('schedule requests keep the wall clock of an explicit zone and refuse what cannot be kept', () => {
