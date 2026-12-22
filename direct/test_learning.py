@@ -111,7 +111,8 @@ class LearningTests(unittest.TestCase):
 
     def test_failed_download_keeps_the_settled_turn(self):
         self.wire.image_status = 403
-        self.assertEqual(self.call("storybook")["result"]["images"], [])
+        result = self.call("storybook")["result"]
+        self.assertEqual((result["state"], "files" in result), ("downloadFailed", False))
         self.assertIsNone(self.saved()["pending"])
 
     def test_lost_reply_stays_pending_without_resending(self):

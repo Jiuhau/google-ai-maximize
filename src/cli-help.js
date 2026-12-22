@@ -59,6 +59,8 @@ const meanings = {
   style: '风格',
   kind: '类型',
   title: '标题',
+  imageId: '取件失败时报错和 progress.imageId 里的编号，不是任务号',
+  learningId: '结果的 result.learningId（取件失败时看 progress.learningId），不是任务号',
   canvasId: '画布结果的 result.canvasId，不是任务号',
   presentationId: '幻灯片结果的 result.presentationId，不是任务号',
   slideIds: '要改的页 ID',
@@ -134,11 +136,12 @@ const guides = {
   },
   'gemini.image': {
     time: '约 45 秒。',
-    ids: '图片文件路径在 result.artifacts。改图或融合前，先用 node src/assets-cli.js import <账号> <文件> 导入素材拿到 ref。',
+    ids: '图片文件路径在 result.artifacts。改图或融合前，先用 node src/assets-cli.js import <账号> <文件> 导入素材拿到 ref。只有取件失败时才用 get，imageId 取报错或 progress 里的。',
     examples: {
       generate: { requestId: 'image-001', prompt: '一只在窗台上睡觉的橘猫，水彩风' },
       edit: { requestId: 'image-002', imageRef: '<素材 ref>', prompt: '把背景换成夜晚' },
       blend: { requestId: 'image-003', imageRefs: ['<素材 ref 1>', '<素材 ref 2>'], prompt: '把两张图融合成一张海报' },
+      get: { imageId: '<progress.imageId>' },
     },
   },
   'gemini.video': {
@@ -185,11 +188,12 @@ const guides = {
   },
   'gemini.learning': {
     time: '20–70 秒，故事书更久。',
-    ids: '题目、卡片和故事页直接在结果里，没有 get 操作。',
+    ids: '题目、卡片和故事页直接在结果里。取件失败时用 get 重新取，learningId 取报错或 progress 里的。',
     examples: {
       storybook: { requestId: 'story-001', prompt: '小刺猬学过马路', pageCount: 3 },
       quiz: { requestId: 'quiz-001', prompt: '光合作用基础', questionCount: 5 },
       flashcards: { requestId: 'cards-001', prompt: '常见 HTTP 状态码', cardCount: 5 },
+      get: { learningId: '<progress.learningId>' },
     },
   },
   'gemini.agent': {

@@ -35,7 +35,7 @@ const samples = {
   accountId: 'alpha', requestId: 'request', model: 'Auto', prompt: 'p', query: 'q', topic: 't', requirements: 'r',
   language: 'zh-CN', domains: ['a.example'], dateFrom: '2026-01-01', dateTo: '2026-02-01', maxSources: 3,
   conversationId: 'conversation', expectedTurnId: 'rc_1', expectedVersionId: 'v1', versionId: 'v1',
-  researchId: 'research', canvasId: 'canvas', presentationId: 'deck', musicId: 'music', videoId: 'video',
+  researchId: 'research', imageId: 'image', learningId: 'learning', canvasId: 'canvas', presentationId: 'deck', musicId: 'music', videoId: 'video',
   podcastId: 'podcast', agentId: 'agent', scheduleId: 'schedule', inputRefs: ['shot'], imageRef: 'shot',
   imageRefs: ['shot', 'other'], outputFormat: 'table', count: 1, aspectRatio: '9:16', title: 'T', slideCount: 3,
   theme: 'dark', genre: 'jazz', ageRange: '6-8', pageCount: 10, questionCount: 50, questionTypes: ['trueFalse'],

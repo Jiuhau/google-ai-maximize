@@ -27,6 +27,9 @@ from vault import Failure, Vault, digest, valid
 PREPARE = {"probe": 60}
 PREPARE_SUBMIT = 90
 
+# Set once a request of this process has left: from then on an unexpected error is never "not started".
+posted = False
+
 
 def now():
     return time.time_ns() // 1_000_000
@@ -139,13 +142,14 @@ async def dispatch_gate(client, vault, state, expected, key, mark=lambda: None):
         sample = await usage(client, state["sid"])
 
     def before_post():
+        global posted
         # send_message can still perform a read before its POST. Recheck the
         # actual binding and snapshot at the transport boundary, under lock.
         check()
         mark()
         state["pending"] = key
         vault.save(state)
-        before_post.started = True
+        before_post.started = posted = True
         client.preparing.reschedule(None)
 
     before_post.started = False
@@ -291,6 +295,8 @@ async def handle(request, limit):
 
 
 def process(request):
+    global posted
+    posted = False
     timing.reset()
     reply = attempt(request)
     timing.mark("done")
@@ -303,6 +309,8 @@ def attempt(request):
     except Failure as exc:
         return {"ok": False, "error": exc.error}
     except Exception:
+        if posted:
+            return {"ok": False, "error": Failure("UNCERTAIN", "Generation outcome unknown. Do not resend.", "unknown").error}
         return {"ok": False, "error": Failure("SDK_UNAVAILABLE", "SDK check failed.").error}
 
 

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { definitions } from '../contracts.js';
-import { featureOperations, featureReads } from '../direct/registry.js';
+import { featureOperations, featureReads, impliedReads } from '../direct/registry.js';
 import { longrunOperations, longrunReads } from '../longrun/registry.js';
 
 export function routes(registry) {
@@ -80,6 +80,7 @@ export function directProbeReason(error) {
     case 'SEARCH_UNANSWERED': return 'SEARCH_UNANSWERED: Gemini 这次没能联网搜索或没有给出来源，不算有效回答。额度可能已经用掉，账号不受影响；需要的话换个问法，用新的 requestId 再搜。';
     case 'TOOL_LIMIT': return 'TOOL_LIMIT: 这个账号的这个工具已达 Gemini 当日上限，24 小时内的新请求改用其他账号。本次不重发。';
     case 'INVALID_REQUEST': return 'INVALID_REQUEST: 直连账号不支持请求里的某个参数或参数组合。请只保留必填参数，其余要求写进提示词。';
+    case 'DOWNLOAD_FAILED': return 'DOWNLOAD_FAILED: 成品已在 Gemini 生成（额度已用掉），这次取件失败。稍后再执行 get，不要重发。';
     case 'UNUSABLE_REPLY': return 'UNUSABLE_REPLY: Gemini 回了内容，但整理不成要求的结构，额度已经用掉，账号不受影响。下一步：用新的 requestId 重新生成，或把数量、题型要求放宽。';
     default: return (errorCode(error?.reportedCode) ?? errorCode(error?.code) ?? 'UNKNOWN_ERROR')
       + ': 直连请求失败，没有对应的说明，请按错误码排查。';
@@ -103,9 +104,15 @@ export function effectiveVerified(account) {
   if (account.transport === 'gemini-webapi' && account.acceptance === undefined) return {};
   if (account.acceptance === undefined) return account.verified ?? {};
   if (account.transport && account.transport !== 'browser' && account.transport !== 'gemini-webapi') return {};
-  return Object.fromEntries(Object.entries(account.verified ?? {}).map(([name, ops]) => [
+  const verified = Object.fromEntries(Object.entries(account.verified ?? {}).map(([name, ops]) => [
     name, ops.filter(op => (account.transport !== 'gemini-webapi' || directOperations[name]?.includes(op)) && account.acceptance[name + '.' + op]?.binding === acceptanceBinding(account, name, op)),
   ]).filter(([, ops]) => ops.length));
+  if (account.transport === 'gemini-webapi') {
+    for (const name of impliedReads) {
+      if (verified[name]) verified[name] = [...new Set([...verified[name], ...featureReads[name]])];
+    }
+  }
+  return verified;
 }
 
 const accountSchema = z.strictObject({

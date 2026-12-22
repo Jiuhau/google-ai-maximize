@@ -35,18 +35,20 @@ const script = `
     if (request.action === 'probe') {
       const now = Date.now();
       return emit({ identity: '${identity}', authenticated: true, model: 'Auto',
-        capabilities: { 'gemini.chat': ['new', 'continue'], 'gemini.learning': ${JSON.stringify(operations)} },
+        capabilities: { 'gemini.chat': ['new', 'continue'], 'gemini.learning': ${JSON.stringify([...operations, 'get'])} },
         windows: [{ kind: '5h', remainingPercent: 50 }, { kind: 'week', remainingPercent: 80 }],
         paidFallbackDisabled: remote.billing ?? true, checkedAt: now, expiresAt: now + 10000 });
     }
     fs.appendFileSync(path.join(home, 'log.jsonl'), JSON.stringify(request.input) + '\\n');
     if (remote.crash) process.exit(1);
+    const cid = remote.cid ?? 'c_learning';
+    if (remote.undownloadable) return emit({ state: 'downloadFailed', externalConversationId: cid, turnId: 'rc_1' });
     const write = (name, bytes) => {
       fs.writeFileSync(path.join(request.stagingDir, name), bytes);
       return { name, sizeBytes: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
     };
     const images = remote.images ?? [];
-    emit({ state: 'done', images: images.map(image => image.id),
+    emit({ state: 'done', kind: remote.kind, images: images.map(image => image.id),
       files: [write('reply.txt', Buffer.from(remote.text)),
         ...images.map((image, i) => write('page-' + (i + 1) + '.jpg', Buffer.from(image.bytes.data)))],
       externalConversationId: remote.cid ?? 'c_learning', turnId: 'rc_1' });
@@ -64,7 +66,7 @@ function fixture(t, remote) {
   for (const op of operations) account.acceptance[name + '.' + op] = {
     binding: acceptanceBinding(account, name, op), record: 'offline', confirmedAt: new Date().toISOString() };
   writeFileSync(join(home, 'accounts.json'), JSON.stringify({ accounts: [account] }));
-  const direct = createDirectProvider(home, {
+  const direct = createDirectProvider(home, { settleDelayMs: 5,
     spawnProcess: (python, args, options) => spawn(process.execPath, ['-e', script], options) });
   const access = createAccess(home, { probe() { throw new Error('browser'); } }, definitions,
     { loadDirect: async () => direct });
@@ -113,6 +115,19 @@ describe('direct learning', () => {
     assert.match(book.result.pages[0].text, /第1段正文/);
     assert.doesNotMatch(book.result.pages[0].text, /书名|<Image|##/);
     assert.deepEqual(book.result.artifacts.map(a => a.mimeType), ['image/jpeg', 'image/jpeg', 'application/json']);
+  });
+
+  test('a result that could not be fetched is read back by learningId without resending', async t => {
+    const f = fixture(t, { undownloadable: true, text: fence(cards), kind: 'flashcards' });
+    const task = await f.run({ operation: 'flashcards', prompt: '光合作用', requestId: 'one' });
+    assert.equal(task.remoteState, 'completed');
+    assert.doesNotMatch(task.error, /did not start/);
+    const { learningId } = task.progress;
+    f.update({ undownloadable: false });
+    const got = await f.run({ operation: 'get', learningId });
+    assert.equal(got.status, 'succeeded', got.error);
+    assert.deepEqual([got.result.learningId, got.result.kind, got.result.cards.length], [learningId, 'flashcards', 1]);
+    assert.equal(f.sends().filter(row => row.operation !== 'read').length, 1);
   });
 
   test('an unusable reply fails the task without blocking the account', async t => {

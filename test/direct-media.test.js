@@ -1,3 +1,4 @@
+import { planCleanup } from '../src/gemini/cleanup.js';
 import { describe, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { z } from 'zod';
@@ -37,7 +38,7 @@ const script = `
     if (request.action === 'probe') {
       const now = remote.now;
       return emit({ identity: '${identity}', authenticated: true, model: 'Auto',
-        capabilities: { 'gemini.chat': ['new', 'continue'], 'gemini.image': ['generate', 'edit', 'blend'],
+        capabilities: { 'gemini.chat': ['new', 'continue'], 'gemini.image': ['generate', 'edit', 'blend', 'get'],
           'gemini.canvas': ['create', 'get'], 'gemini.slides': ['create', 'get'] },
         windows: [{ kind: '5h', remainingPercent: remote.quota }, { kind: 'week', remainingPercent: 80 }],
         paidFallbackDisabled: true, checkedAt: now, expiresAt: now + 10000 });
@@ -50,6 +51,7 @@ const script = `
     const base = { externalConversationId: cid };
     if (op !== 'read' && remote.mode === 'pending') return emit({ ...base, state: 'pending' });
     if (op === 'read' && remote.mode === 'pending' && reads < remote.after) return emit({ ...base, state: 'pending' });
+    if (remote.mode === 'undownloadable') return emit({ ...base, state: 'downloadFailed', turnId: 'rc_1', notice: '成品已生成，下载连接失败' });
     if (remote.mode === 'refuse') return emit({ ...base, state: 'failed', notice: remote.notice ?? '无法生成' });
     // The stored conversation no longer carries what the stream said.
     if (remote.mode === 'forgetful') return emit({ ...base, state: 'failed', ...(op !== 'read' && { notice: remote.notice }) });
@@ -123,6 +125,47 @@ test('image generation delivers a measured file and cleans the staging directory
   assert.deepEqual(f.staged(), []);
   assert.equal(f.sends().length, 1);
 });
+
+for (const [name, input, key] of [
+  ['gemini.image', { operation: 'generate', prompt: '橘猫' }, 'imageId'],
+  ['gemini.canvas', { operation: 'create', kind: 'app', prompt: '计数器' }, 'canvasId'],
+  ['gemini.slides', { operation: 'create', prompt: '咖啡' }, 'presentationId'],
+]) {
+  test(`${name}: generated but not downloaded is completed, and get fetches it without resending`, async t => {
+    // An account accepted before image reads existed: nothing is accepted beyond creating.
+    const f = fixture(t, { mode: 'undownloadable' });
+    if (name === 'gemini.image') {
+      const file = join(f.home, 'accounts.json');
+      const config = JSON.parse(readFileSync(file, 'utf8'));
+      delete config.accounts[0].acceptance[name + '.get'];
+      config.accounts[0].verified[name] = config.accounts[0].verified[name].filter(op => op !== 'get');
+      writeFileSync(file, JSON.stringify(config));
+    }
+    const task = await f.run(name, { ...input, requestId: 'one' });
+    assert.equal(task.status, 'failed');
+    assert.equal(task.remoteState, 'completed');
+    assert.match(task.error, /额度已用掉.*不要重发/);
+    assert.doesNotMatch(task.error, /did not start/);
+    const id = task.progress[key];
+    assert.ok(id && task.error.includes(key + '=' + id));
+    assert.equal(f.sends().length, 1);
+    assert.equal(f.log().length, 3); // one send, two free looks
+
+    const still = await f.run(name, { operation: 'get', [key]: id });
+    assert.equal(still.status, 'failed');
+    assert.match(still.error, /DOWNLOAD_FAILED/);
+    const kept = planCleanup(f.home).conversations.find(item => item.id === task.progress.externalConversationId);
+    assert.equal(kept.status, 'skipped');
+
+    f.update({ mode: 'done' });
+    const got = await f.run(name, { operation: 'get', [key]: id });
+    assert.equal(got.status, 'succeeded', got.error);
+    assert.equal(got.result[key], id);
+    assert.ok(readFileSync(got.result.artifacts[0].path).length);
+    assert.equal(f.sends().length, 1);
+    assert.equal(planCleanup(f.home).conversations.find(item => item.id === task.progress.externalConversationId).status, 'deletable');
+  });
+}
 
 test('edit stages the imported asset for upload', async t => {
   const f = fixture(t);
@@ -306,8 +349,8 @@ test('exhausted quota hides creation but keeps reading', () => {
   const status = assess(account, { identity, authenticated: true, model: 'Auto', paidFallbackDisabled: true,
     capabilities: account.verified, checkedAt: now, expiresAt: now + 10000,
     windows: [{ kind: '5h', remainingPercent: 0 }, { kind: 'week', remainingPercent: 5 }] });
-  assert.deepEqual(status.supportedOperations, { 'gemini.canvas': ['get'], 'gemini.slides': ['get'],
-    'gemini.music': ['get'], 'gemini.video': ['get'] });
+  assert.deepEqual(status.supportedOperations, { 'gemini.image': ['get'], 'gemini.canvas': ['get'],
+    'gemini.slides': ['get'], 'gemini.music': ['get'], 'gemini.video': ['get'], 'gemini.learning': ['get'] });
 });
 
 test('image dimensions come from the bytes', () => {

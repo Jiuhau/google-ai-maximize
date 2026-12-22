@@ -263,7 +263,7 @@ async def run(ctx, data, now):
             feature = features.ACTIONS[action]
             native = media.Turn(cid, rid, rcid, [candidate])
             if getattr(feature, "DEFERRED", False):
-                reply = dict(base, turnId=rcid, **await feature.collect(ctx, native, feature.meta(request)))
+                reply = dict(base, turnId=rcid, **await media.fetch(feature, ctx, native, feature.meta(request)))
             else:
                 reply = await media.deliver(feature, ctx, native, dict(meta=feature.meta(request)))
     except (Exception, asyncio.CancelledError):

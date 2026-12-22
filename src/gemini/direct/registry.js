@@ -18,6 +18,10 @@ export const featureOperations = Object.freeze(Object.fromEntries(Object.values(
 export const renderKeys = Object.freeze(Object.fromEntries(Object.values(directFeatures)
   .filter(feature => feature.deferred).map(feature => [feature.name, feature.deferred])));
 
+// Features whose reads come with creating: no separate acceptance record.
+export const impliedReads = Object.freeze(Object.values(directFeatures)
+  .filter(feature => feature.impliedRead).map(feature => feature.name));
+
 // Public operations that submit nothing, so an empty quota must not hide them.
 export const featureReads = Object.freeze(Object.fromEntries(Object.values(directFeatures)
   .map(feature => [feature.name, feature.reads])));

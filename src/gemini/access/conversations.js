@@ -181,5 +181,5 @@ export function conversations(home) {
     return row && business.submitted(account.id, name, row.taskId);
   }
 
-  return { blocked, pending, pendingRows, noteCheck, unresolved, lookup, bind, begin, clear, finish, limit, limitedUntil, unlimit, source: business.source, close: () => db.close() };
+  return { blocked, pending, pendingRows, noteCheck, unresolved, lookup, bind, begin, clear, finish, limit, limitedUntil, unlimit, source: business.source, reserve: business.reserve, close: () => db.close() };
 }

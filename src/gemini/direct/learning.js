@@ -135,7 +135,8 @@ export default {
   name: learning,
   action: 'learning',
   operations: learningOperations,
-  reads: [],
+  reads: ['get'],
+  impliedRead: true,
   // The worker gets the finished prompt.
   fields: input => validLearningInput(input) ? { prompt: learningPrompt(input) } : null,
   result({ input, reply, files, write, invalid }) {
@@ -144,7 +145,9 @@ export default {
       id: reply.images?.[i], mime: types[picture.name.split('.').at(-1)], bytes: picture.bytes,
     }));
     try {
-      return learningResult(input, { externalConversationId: reply.externalConversationId, turnId: reply.turnId,
+      const asked = input.operation === 'get' ? { operation: reply.kind } : input;
+      check(learningOperations.includes(asked.operation));
+      return learningResult(asked, { externalConversationId: reply.externalConversationId, turnId: reply.turnId,
         text: answer.bytes.toString('utf8'), images }, write);
     } catch {
       const said = answer.bytes.toString('utf8');

@@ -252,7 +252,8 @@ test('a wait that ends without an answer is interrupted, never a success, and ca
         ['interrupted', 'unknown', false, undefined]);
       assert.equal(task.progress.mediaState, state);
       const id = task.progress[key];
-      assert.equal(task.error, '结果未定，还没有拿到文件：' + notice + key + '=' + id);
+      const paid = state === 'downloadFailed' ? '成片已生成（额度已用掉），只是下载失败。' : '';
+      assert.equal(task.error, paid + '结果未定，还没有拿到文件：' + notice + key + '=' + id);
       // The same request returns the same task. A read is free and the account takes new work.
       assert.equal((await tasks.submit(name, input)).id, task.id);
       f.update({ state: 'completed', bytes: (name === video ? mp4() : mp3()).toString('base64') });

@@ -116,6 +116,8 @@ const query = fields => op(fields, undefined, true);
 const operationNotes = {
   'research.run': '自动确认计划并等到报告完成，通常 4–9 分钟，个别更久；进行中的任务 progress 含 researchId，中断后用 get 回读，不要重发',
   'research.followUp': 'expectedTurnId 取上次结果的 turnId',
+  'image.get': '仅直连账号：生成成功但取件失败时，按报错里的 imageId 重新下载，不重新生成',
+  'learning.get': '仅直连账号：生成成功但取件失败时，按报错里的 learningId 重新取件，不重新生成',
   'music.get': '直连账号按 musicId 回读成片，不重新生成；生成任务以 interrupted 结束时表示结果未定，用 progress 里的 musicId 回读',
   'video.get': '直连账号按 videoId 回读成片，不重新生成；生成任务以 interrupted 结束时表示结果未定，用 progress 里的 videoId 回读',
   'research.plan': 'review 默认；auto 须 authorizationId，禁止素材及来源；review 禁 authorizationId',
@@ -301,6 +303,7 @@ export const definitions = [
     edit: op({ imageRef: text, prompt: text, ...opt({ maskRef: text, aspectRatio: ratio, size: text, count: positive, expectedVersionId: text }) }),
     blend: op({ imageRefs: refs.refine(values => values.length >= 2, '至少两张图片'), prompt: text,
       ...opt({ aspectRatio: ratio, size: text, count: positive, model: text }) }),
+    get: query({ imageId: text }),
   }),
   define('video', '创作', '生成、编辑视频或原生 GIF。', {
     generate: op({ prompt: text, ...opt({ imageRefs: refs, aspectRatio: ratio, durationSeconds: positive, resolution: text, withAudio: z.boolean(), model: text }) }),
@@ -346,6 +349,7 @@ export const definitions = [
       difficulty: choice('easy', 'medium', 'hard'), language: text,
     }) }),
     flashcards: op({ prompt: text, ...materials, ...opt({ cardCount: positive, language: text }) }),
+    get: query({ learningId: text }),
   }),
   define('agent', '任务', '启动多步任务、确认操作、补充输入或查询取消。', {
     start: op({ goal: text, ...materials, ...opt({ allowedDomains: domains, constraints: text, model: text }) }),
