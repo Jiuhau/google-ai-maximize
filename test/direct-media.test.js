@@ -1,4 +1,4 @@
-import { describe, test } from 'node:test';
+import { describe, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -15,6 +15,12 @@ import { featureOperations } from '../src/gemini/direct/registry.js';
 import { createStore } from '../src/store.js';
 import { createTasks } from '../src/tasks.js';
 
+// Quota evidence lives for seconds and a loaded machine can spend longer than that
+// between the probe and the send. Freeze the wall clock (this file has its own
+// process) so evidence never expires here; expiry is covered in direct-transport.
+const frozen = Date.now();
+mock.method(Date, 'now', () => frozen);
+
 const identity = 'b'.repeat(64);
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
@@ -28,7 +34,7 @@ const script = `
     const remote = JSON.parse(fs.readFileSync(path.join(home, 'remote.json'), 'utf8'));
     const emit = result => process.stdout.write(JSON.stringify({ ok: true, result }) + '\\n');
     if (request.action === 'probe') {
-      const now = Date.now();
+      const now = remote.now;
       return emit({ identity: '${identity}', authenticated: true, model: 'Auto',
         capabilities: { 'gemini.chat': ['new', 'continue'], 'gemini.image': ['generate', 'edit', 'blend'],
           'gemini.canvas': ['create', 'get'], 'gemini.slides': ['create', 'get'] },
@@ -60,7 +66,7 @@ const script = `
 function fixture(t, remote = {}) {
   const home = mkdtempSync(join(tmpdir(), 'gam-direct-media-'));
   const file = join(home, 'remote.json');
-  const control = { quota: 50, ...remote };
+  const control = { quota: 50, now: frozen, ...remote };
   const update = fields => {
     writeFileSync(file + '.new', JSON.stringify(Object.assign(control, fields)));
     renameSync(file + '.new', file);
@@ -72,7 +78,7 @@ function fixture(t, remote = {}) {
   for (const [name, ops] of Object.entries(featureOperations)) {
     account.verified[name] = [...ops];
     for (const op of ops) account.acceptance[name + '.' + op] = {
-      binding: acceptanceBinding(account, name, op), record: 'offline', confirmedAt: new Date().toISOString() };
+      binding: acceptanceBinding(account, name, op), record: 'offline', confirmedAt: new Date(frozen).toISOString() };
   }
   writeFileSync(join(home, 'accounts.json'), JSON.stringify({ accounts: [account] }));
   const direct = createDirectProvider(home, { settleDelayMs: 5,
@@ -89,7 +95,7 @@ function fixture(t, remote = {}) {
   });
   async function run(name, input) {
     const { id } = await tasks.submit(name, input);
-    for (const deadline = Date.now() + 60000; Date.now() < deadline; await delay(10)) {
+    for (const deadline = performance.now() + 60000; performance.now() < deadline; await delay(10)) {
       const task = tasks.getTask(id);
       if (!['queued', 'running'].includes(task.status)) return task;
     }
