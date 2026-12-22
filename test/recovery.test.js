@@ -9,6 +9,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+// A new service process spends its startup loading modules. That took over 10 s with three
+// full test runs sharing the machine, so waits that include a startup get a longer limit.
+const startupMs = 30000;
 
 async function waitFor(description, check, timeout = 10000) {
   const deadline = Date.now() + timeout;
@@ -95,10 +98,10 @@ async function connectionFor(home, service, previousToken) {
     const result = await request(connection, '/status');
     assert.equal(result.status, 200);
     return connection;
-  });
+  }, startupMs);
 }
 
-test('HTTP security, idempotency, cancellation and crash recovery', { timeout: 60000 }, async t => {
+test('HTTP security, idempotency, cancellation and crash recovery', { timeout: 120000 }, async t => {
   const home = await mkdtemp(path.join(await realpath(os.tmpdir()), 'gam-recovery-'));
   const services = [];
   t.after(async () => {
@@ -134,7 +137,7 @@ test('HTTP security, idempotency, cancellation and crash recovery', { timeout: 6
   // The second process must exit without replacing the active connection.
   const competitor = startService(home);
   services.push(competitor);
-  await waitFor('competing service to exit', () => competitor.closed);
+  await waitFor('competing service to exit', () => competitor.closed, startupMs);
   assert.ifError(competitor.error);
   assert.equal(typeof competitor.code, 'number');
   assert.notEqual(competitor.code, 0);
