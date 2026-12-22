@@ -155,7 +155,8 @@ export function createTasks(store, home, gemini) {
       status = 'succeeded';
       fields = { result, progress: undefined };
     } catch (error) {
-      status = 'failed';
+      // Unsettled: the wait is over, but the remote result is still open and can be read back.
+      status = error?.unsettled ? 'interrupted' : 'failed';
       fields = accountId ? {
         error: error?.statusCode ? error.message : 'Gemini execution failed',
         remoteState: error?.remoteState ?? 'unknown',

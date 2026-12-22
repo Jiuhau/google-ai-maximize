@@ -24,8 +24,8 @@ CDN_URL = "https://lh3.googleusercontent.com/gg-dl/fixture"
 FILE = b"\x00\x00\x00\x20ftypisom-fixture-bytes"
 
 
-def reply(rich=None, text="正在生成，请稍候"):
-    native = ["rc_1", [text], *([None] * 6), [2], *([None] * 4)]
+def reply(rich=None, text="正在生成，请稍候", marker=1):
+    native = ["rc_1", [text], *([None] * 6), [marker], *([None] * 4)]
     if rich is not None:
         native[12] = rich
     return native
@@ -200,7 +200,7 @@ class MediaTests(unittest.TestCase):
         self.assertEqual((refused["code"], refused["remoteState"]), ("QUOTA_EXHAUSTED", "notStarted"))
         self.assertIsNone(self.saved()["pending"])
         self.wire.mode = "ok"
-        self.wire.native = reply(text="I can't generate videos like that.")
+        self.wire.native = reply(text="I can't generate videos like that.", marker=None)
         self.video("two")
         self.assertEqual(self.read()["result"]["state"], "failed")
         self.wire.native = reply(video_card(VIDEO_URL), "I can't generate videos like that.")
@@ -210,7 +210,7 @@ class MediaTests(unittest.TestCase):
         observed = ("这次音乐生成没有成功完成，请稍后再试一次。"
                     "如果你需要，我也可以先帮你写一份适合 Indie Pop 的中文歌词和编曲灵感。")
         self.song()
-        self.wire.native = reply(text=observed)
+        self.wire.native = reply(text=observed, marker=None)
         result = self.read("gemini.music")["result"]
         self.assertEqual((result["state"], result["notice"]), ("failed", observed))
         self.wire.native = reply(music_card(SONG_URL), observed)
@@ -218,16 +218,39 @@ class MediaTests(unittest.TestCase):
         self.state = self.enroll("beta")
         self.call("beta", operation="submit", tool="gemini.video", kind="generate", prompt="海浪",
                   requestId="v", aspectRatio="16:9")
-        self.wire.native = reply(text="这次视频生成没有成功完成，请稍后再试一次。")
+        self.wire.native = reply(text="这次视频生成没有成功完成，请稍后再试一次。", marker=None)
         result = self.call("beta", operation="read", tool="gemini.video", externalConversationId=CID)["result"]
         self.assertEqual(result["state"], "failed")
 
+    def test_a_finished_reply_without_a_file_is_a_failure_in_any_words(self):
+        # The first three were observed on 2026-12-22. The marker decides, not the wording.
+        texts = ("这次的音乐生成未能完成，请稍后再试一次。", "抱歉，这次没能完成轻松钢琴背景音乐的生成，请稍后再试一次。",
+                 "抱歉，当前视频生成需求激增，系统已达到容量上限，请稍后再试。", "换一种从没见过的说法。", "")
+        for account, tool, card in (("beta", "gemini.music", music_card(SONG_URL)),
+                                    ("gamma", "gemini.video", video_card(VIDEO_URL))):
+            self.state = self.enroll(account)
+            self.call(account, operation="submit", tool=tool, prompt="x", requestId="r", aspectRatio="16:9",
+                      kind="song" if tool == "gemini.music" else "generate")
+
+            def look(*native, **fields):
+                self.wire.native = reply(*native, **fields)
+                return self.call(account, operation="read", tool=tool, externalConversationId=CID)["result"]
+
+            for text in texts:
+                self.assertEqual(look(text=text, marker=1)["state"], "generating")  # still working
+                result = look(text=text, marker=2)
+                self.assertEqual((result["state"], result.get("notice", "")), ("failed", text))
+                self.assertEqual(look(card, text, marker=2)["state"], "completed")
+
     def test_only_outright_failures_count(self):
-        for text in ("未能成功生成视频。", "抱歉，没能成功为你生成这首歌。", "音乐生成失败，请重试。", "出了点问题。请重试。",
+        for text in ("这次的音乐生成未能完成，请稍后再试一次。", "抱歉，这次没能完成轻松钢琴背景音乐的生成。",
+                     "这次的音乐生成未能完成（后端处理超时/繁忙，未输出音频），请稍后再试一次。", "没能生成这首歌。",
+                     "暂时无法完成这次生成。", "未能生成视频。", "未能成功生成视频。", "抱歉，没能成功为你生成这首歌。", "音乐生成失败，请重试。", "出了点问题。请重试。",
                      "I couldn’t generate that song.", "Sorry, music generation failed.", "Something went wrong.",
                      "I can’t create that video."):
             self.assertTrue(av.gave_up(text), text)
-        for text in ("", "正在生成，请稍候", "音乐生成尚未完成，请稍候。", "视频还没有成功生成，请再等等。",
+        for text in ("", "正在生成，请稍候", "生成完成前请稍候。", "音乐生成还未能完成，请稍候。", "如果未能完成，请重试。",
+                     "正在生成一首关于没能完成的梦想的歌。", "音乐生成尚未完成，请稍候。", "视频还没有成功生成，请再等等。",
                      "正在为你创作。如果生成失败，请稍后再试。", "生成可能失败，请耐心等待。",
                      "这首歌没有副歌，正在生成。", "讲一个追梦失败又重来的故事，正在生成。", "生成没有结束，请稍候。",
                      "Your song is being generated. If generation failed, try again.",

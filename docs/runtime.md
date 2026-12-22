@@ -30,6 +30,7 @@
 
 - `queued` 和 `running` 分别表示已排队、正在执行。`succeeded` 时读取 `result`，`failed` 时检查 `error`。
 - `cancel <id>` 可以取消尚未执行的任务。已经开始的账号任务在本地中断时可显示 `interrupted` 和 `remoteState: unknown`，此时远端结果仍需核实。
+- 音乐和视频等满上限仍没有结果时，也以 `interrupted` 结束。`error` 说明原因，用 `progress` 里的 `musicId` 或 `videoId` 执行 `get` 回读，不要重发，见[直连音乐与视频](direct-av.md)。
 - 服务重启会将未完成的任务标为中断，不自动重发。存在未决提交的账号会暂停新提交。处理方法见[账号与未决提交](accounts.md)。
 - 成品写入接口接受 UTF-8 文本和二进制数据。当前 MCP 仅提供任务详情资源，未提供通用素材上传、云端成品下载或远端取消确认接口。
 
