@@ -17,6 +17,10 @@ const worker = join(root, 'direct', 'worker.py');
 const chat = 'gemini.chat';
 const operations = ['new', 'continue'];
 const limit = 8 * 1024 * 1024;
+// A cached quota snapshot (15 s at most) must outlive the gap to its pre-send recheck: staging
+// input files, local records and starting the worker. That is usually under a second; 5 s leaves
+// room for a loaded machine and still reuses a snapshot for the first 10 s of its life.
+const reuseMarginMs = 5000;
 const environmentKeys = /^(systemroot|windir|path|temp|tmp|userprofile|appdata|localappdata|programdata|programfiles|programfiles\(x86\)|comspec|pathext|gam_proxy|https?_proxy|all_proxy|no_proxy|ssl_cert_file|ssl_cert_dir)$/i;
 const workerCodes = new Map([
   ['BINDING_CHANGED', 'IDENTITY_MISMATCH'], ['QUOTA_UNAVAILABLE', 'QUOTA_UNKNOWN'],
@@ -239,7 +243,7 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
     const id = accountId(account);
     if (lifetime.signal.aborted || signal?.aborted) throw new DirectError('WORKER_TIMEOUT');
     const cached = observations.get(id);
-    if (!fresh && account.identity && cached?.identity === account.identity && cached.expiresAt > Date.now()) {
+    if (!fresh && account.identity && cached?.identity === account.identity && cached.expiresAt - Date.now() >= reuseMarginMs) {
       return structuredClone(cached);
     }
     observations.delete(id);

@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { setTimeout as delay } from 'node:timers/promises';
 import { join, isAbsolute } from 'node:path';
 import { createDirectProvider, directDiagnostic } from '../src/gemini/direct.js';
 import { createProvider } from '../src/gemini/provider.js';
@@ -13,13 +12,14 @@ const account = { id: 'test-account', transport: 'gemini-webapi', identity: 'aaa
   enabled: true, verified: { 'gemini.chat': ['new', 'continue'] } };
 const input = { operation: 'new', prompt: '你好', requestId: 'request-1' };
 
-async function fixture(t, mode = 'ok', timeoutMs = 5000) {
+async function fixture(t, mode = 'ok', timeoutMs = 5000, { clock, onSpawn } = {}) {
   const home = await mkdtemp(join(tmpdir(), 'gam-direct-test-'));
   let launches = 0;
   const direct = createDirectProvider(home, {
     timeoutMs,
     spawnProcess(python, args, options) {
       launches++;
+      onSpawn?.(launches);
       assert.ok(isAbsolute(python));
       assert.equal(args[0], '-I');
       assert.match(args[1], /direct[\\/]worker\.py$/);
@@ -42,7 +42,7 @@ async function fixture(t, mode = 'ok', timeoutMs = 5000) {
           if (mode === 'login') return emit({ok:false,error:{code:'LOGIN_REQUIRED',
             message:'private-sensitive-marker',remoteState:'notStarted',retryable:false}});
           if (request.action === 'probe') {
-            const now = Date.now();
+            const now = ${clock ? clock() : 'Date.now()'};
             if (mode === 'verification-post-fail' && launch === 4) return emit({ok:false,error:{
               code:'QUOTA_UNKNOWN',remoteState:'notStarted',retryable:false}});
             const remaining = mode === 'verification-empty' && launch >= 4 ? 0
@@ -52,7 +52,7 @@ async function fixture(t, mode = 'ok', timeoutMs = 5000) {
             return emit({ok:true,result:{identity:(mode === 'mismatch' || mode === 'verification-post-binding' && launch === 4) ? 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' : 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
               authenticated:true, model:'Auto', models:['gemini-自动','gemini-氦','gemini-neon'], capabilities:{'gemini.chat':['new','continue']},
               windows: mode === 'no-quota' ? [] : [{kind:'5h',remainingPercent:remaining,resetAt},{kind:'week',remainingPercent:80}],
-              paidFallbackDisabled:(mode === 'billing' || mode === 'verification-post-billing' && launch === 4) ? null : true, checkedAt:mode === 'verification-stale' && launch === 2 ? now-1000 : now, expiresAt:now+(mode === 'short-lived' ? 500 : 10000)}});
+              paidFallbackDisabled:(mode === 'billing' || mode === 'verification-post-billing' && launch === 4) ? null : true, checkedAt:mode === 'verification-stale' && launch === 2 ? now-1000 : now, expiresAt:now+10000}});
           }
           if (mode === 'verification-chat-fail') return emit({ok:false,error:{
             code:'WORKER_ERROR',remoteState:'unknown',retryable:false}});
@@ -158,19 +158,54 @@ test('continuation passes only conversation identifiers and validates the next t
   assert.equal(result.externalConversationId, 'conversation-1');
 });
 
-test('cached evidence is cloned, scoped to the binding, and expires without extending TTL', async t => {
-  const { direct, launches } = await fixture(t, 'short-lived');
+// The snapshots below live for 10 s on a clock that only the test moves.
+function fixedClock(t) {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  return { now: () => now, advance: ms => { now += ms; } };
+}
+
+test('cached evidence is cloned, scoped to the binding, and reused only while enough life remains', async t => {
+  const time = fixedClock(t);
+  const { direct, launches } = await fixture(t, 'ok', 5000, { clock: time.now });
   const first = await direct.probe(account);
   first.windows[0].remainingPercent = 0;
+  time.advance(5000);
   const repeated = await direct.probe(account);
   assert.equal(repeated.windows[0].remainingPercent, 50);
+  assert.equal(repeated.expiresAt, first.expiresAt);
   assert.equal(launches(), 1);
-  await delay(550);
+  time.advance(1);
   const refreshed = await direct.probe(account);
-  assert.ok(refreshed.checkedAt > first.checkedAt);
+  assert.equal(refreshed.checkedAt, first.checkedAt + 5001);
   assert.equal(launches(), 2);
   await assert.rejects(direct.probe({ ...account, identity: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' }), { code: 'IDENTITY_MISMATCH' });
   assert.equal(launches(), 3);
+});
+
+test('a nearly expired snapshot is probed again, so the slow start still sends', async t => {
+  const time = fixedClock(t);
+  // Every worker after the first takes 1 s to start.
+  const { direct, launches } = await fixture(t, 'ok', 5000,
+    { clock: time.now, onSpawn: launch => { if (launch > 1) time.advance(1000); } });
+  await direct.probe(account);
+  time.advance(9500);
+  let sends = 0;
+  const result = await direct.execute(account, 'gemini.chat', input,
+    { taskId: 'task-1', beforeSend() { sends++; } });
+  assert.equal(result.turnId, 'turn-2');
+  assert.equal(sends, 1);
+  assert.equal(launches(), 3);
+});
+
+test('a snapshot that expires before the pre-send recheck is still refused', async t => {
+  const time = fixedClock(t);
+  const { direct, launches } = await fixture(t, 'ok', 5000,
+    { clock: time.now, onSpawn: launch => { if (launch === 2) time.advance(10000); } });
+  await direct.probe(account);
+  await assert.rejects(direct.execute(account, 'gemini.chat', input,
+    { taskId: 'task-1', beforeSend() { assert.fail(); } }), { code: 'QUOTA_UNKNOWN', remoteState: 'notStarted' });
+  assert.equal(launches(), 2);
 });
 
 test('worker rechecks chat binding and reports a changed identity without remote submission', async t => {
