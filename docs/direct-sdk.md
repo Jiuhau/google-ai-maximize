@@ -24,7 +24,9 @@ $py = Join-Path (Get-Location) 'direct\.venv\Scripts\python.exe'
 
 ## 调用约定
 
-以 `& $py -I direct/worker.py` 启动。每个进程只读一行 UTF-8 JSON，标准输出仅一行 JSON。请求顶层带 `early: true` 时，Google 给出会话号后先多输出一行 `{"event":"opened","externalConversationId":…}`：此时未决标记已清、请求号已登记、账号文件锁已放开，进程继续收回复。之后新增的记录写入同目录加密的 `.late` 文件，由下一个拿到锁的进程并入。父进程通过私有管道传入请求并解析结果。不能把完整协议内容输出到终端或日志。
+以 `& $py -I direct/worker.py` 启动。每个进程只读一行 UTF-8 JSON，标准输出仅一行 JSON。请求顶层带 `early: true` 时，Google 给出会话号后先多输出一行 `{"event":"opened","externalConversationId":…}`：此时未决标记已清、请求号已登记、账号文件锁已放开，进程继续收回复。之后新增的记录写入同目录加密的 `.late` 文件，由下一个拿到锁的进程并入。
+
+只读请求（`probe`，以及 `research`、各产出功能、`podcast`、`schedule`、`agent` 的 `read`）可带 `shared: true`：不拿账号文件锁，也不写任何本机状态，与持锁进程同时运行。身份、额度检查照常。凡是需要写状态或改远端的一步（结清未决提交、取消停在待确认的 agent 任务、从专用浏览器重取会话）都以 `ACCOUNT_BUSY` 结束。服务只在账号正忙时这样读，每个账号最多同时 2 个；收到 `ACCOUNT_BUSY` 就改为排队、按原来的方式执行。父进程通过私有管道传入请求并解析结果。不能把完整协议内容输出到终端或日志。
 
 | 操作 | 字段及结果 |
 | --- | --- |

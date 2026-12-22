@@ -163,7 +163,7 @@ followUp 的 conversationId、expectedTurnId 取上次的 result.conversationId�
 
 生成、编辑或融合图片。耗时：约 45 秒。
 
-图片文件路径在 result.artifacts。改图或融合前，先用 node src/assets-cli.js import <账号> <文件> 导入素材拿到 ref。只有取件失败时才用 get，imageId 取报错或 progress 里的。
+图片文件路径在 result.artifacts。改图或融合前，先用 node src/assets-cli.js import <账号> <文件> 导入素材拿到 ref。要重新下载时用 get，imageId 填结果的 result.imageId（取件失败时看报错或 progress.imageId）。
 
 | 操作 | 必填 | 可选 |
 | --- | --- | --- |
@@ -182,18 +182,18 @@ followUp 的 conversationId、expectedTurnId 取上次的 result.conversationId�
 | `imageRef` | 文本 | 要改的图片素材引用（先用 assets-cli.js 导入） |
 | `expectedVersionId` | 文本 | 最近一次结果的 versionId |
 | `imageRefs` | 数组（每项文本） | 图片素材引用数组（先用 assets-cli.js 导入） |
-| `imageId` | 文本 | 取件失败时报错和 progress.imageId 里的编号，不是任务号 |
+| `imageId` | 文本 | 结果的 result.imageId（取件失败时看报错或 progress.imageId），不是任务号；仅直连账号有 |
 
 - `generate`：model 只能 Auto；每次 1 张；比例、尺寸要求只能写进 prompt，不保证
 - `edit`：编辑已有成品须 expectedVersionId；每次 1 张；图片须是已导入素材的 ref，不收本机路径
 - `blend`：imageRefs 至少两项；model 只能 Auto；每次 1 张，imageRefs 2–4 项；图片须是已导入素材的 ref，不收本机路径
-- `get`：仅直连账号：生成成功但取件失败时，按报错里的 imageId 重新下载，不重新生成
+- `get`：仅直连账号：imageId 取生成、改图或融合结果里的 result.imageId（取件失败时看报错或 progress.imageId），重新下载同一批图片，不重新生成；任务号和文件的 artifactId 不能用
 
 ```powershell
 '{"operation":"generate","requestId":"image-001","prompt":"一只在窗台上睡觉的橘猫，水彩风"}' | node src/main.js run gemini.image - --wait
 '{"operation":"edit","requestId":"image-002","imageRef":"<素材 ref>","prompt":"把背景换成夜晚"}' | node src/main.js run gemini.image - --wait
 '{"operation":"blend","requestId":"image-003","imageRefs":["<素材 ref 1>","<素材 ref 2>"],"prompt":"把两张图融合成一张海报"}' | node src/main.js run gemini.image - --wait
-'{"operation":"get","imageId":"<progress.imageId>"}' | node src/main.js run gemini.image - --wait
+'{"operation":"get","imageId":"<result.imageId>"}' | node src/main.js run gemini.image - --wait
 ```
 
 ## gemini.video
@@ -308,6 +308,7 @@ get 的 canvasId 填结果的 result.canvasId。正文在 result.content，文�
 | `versionId` | 文本 | 要读哪个版本，取结果里的 versionId |
 
 - `create`：model 只能 Auto
+- `get`：canvasId 取结果里的 result.canvasId，不是任务号或文件的 artifactId
 
 ```powershell
 '{"operation":"create","requestId":"canvas-001","kind":"app","prompt":"一个单文件网页计数器"}' | node src/main.js run gemini.canvas - --wait
@@ -341,6 +342,7 @@ get 的 presentationId 填结果的 result.presentationId。
 | `versionId` | 文本 | 要读哪个版本，取结果里的 versionId |
 
 - `create`：model 只能 Auto
+- `get`：presentationId 取结果里的 result.presentationId，不是任务号或文件的 artifactId
 
 ```powershell
 '{"operation":"create","requestId":"slides-001","prompt":"三页：本周工作总结","slideCount":3}' | node src/main.js run gemini.slides - --wait
@@ -353,7 +355,7 @@ get 的 presentationId 填结果的 result.presentationId。
 
 生成故事书、测验或学习卡片。耗时：20–70 秒，故事书更久。
 
-题目、卡片和故事页直接在结果里。取件失败时用 get 重新取，learningId 取报错或 progress 里的。
+题目、卡片和故事页直接在结果里。要重新取时用 get，learningId 填结果的 result.learningId（取件失败时看报错或 progress.learningId）。
 
 | 操作 | 必填 | 可选 |
 | --- | --- | --- |
@@ -379,13 +381,13 @@ get 的 presentationId 填结果的 result.presentationId。
 - `storybook`：prompt 不超过 16000 字节
 - `quiz`：prompt 不超过 16000 字节
 - `flashcards`：prompt 不超过 16000 字节
-- `get`：仅直连账号：生成成功但取件失败时，按报错里的 learningId 重新取件，不重新生成
+- `get`：仅直连账号：learningId 取生成结果里的 result.learningId（取件失败时看报错或 progress.learningId），重新取件，不重新生成；任务号和文件的 artifactId 不能用
 
 ```powershell
 '{"operation":"storybook","requestId":"story-001","prompt":"小刺猬学过马路","pageCount":3}' | node src/main.js run gemini.learning - --wait
 '{"operation":"quiz","requestId":"quiz-001","prompt":"光合作用基础","questionCount":5}' | node src/main.js run gemini.learning - --wait
 '{"operation":"flashcards","requestId":"cards-001","prompt":"常见 HTTP 状态码","cardCount":5}' | node src/main.js run gemini.learning - --wait
-'{"operation":"get","learningId":"<progress.learningId>"}' | node src/main.js run gemini.learning - --wait
+'{"operation":"get","learningId":"<result.learningId>"}' | node src/main.js run gemini.learning - --wait
 ```
 
 ## gemini.agent

@@ -189,9 +189,10 @@ export function createTasks(store, home, gemini) {
 
   // Serialize execution per bound account, including an abort still settling upstream.
   // A task that only waits for a remote result may let the next one start.
+  // So does a lookup the provider can answer beside the account's other work.
   function schedule(entry) {
     const { accountId } = entry.task;
-    if (!accountId) return run(entry);
+    if (!accountId || entry.concurrent) return run(entry);
     const tail = accountQueues.get(accountId) ?? Promise.resolve();
     const next = tail.then(() => {
       holders.set(accountId, entry);
@@ -246,6 +247,7 @@ export function createTasks(store, home, gemini) {
     const { name } = tool;
     const { requestId } = input;
     let accountId;
+    let concurrent = false;
     if (tool.pool === 'gemini') {
       const listed = await listTools();
       const live = listed.find(candidate => candidate.name === name);
@@ -274,6 +276,7 @@ export function createTasks(store, home, gemini) {
         throw error?.statusCode === 404 ? missingTarget(name, input) : error;
       }
       accountId = binding?.accountId;
+      concurrent = binding?.concurrent === true;
       if (typeof accountId !== 'string' || !accountId.trim()
           || (input.accountId !== undefined && input.accountId !== accountId)) {
         throw requestError('Invalid account binding', 409);
@@ -282,7 +285,7 @@ export function createTasks(store, home, gemini) {
     }
 
     // An account chosen without claim() still counts as occupied from here on.
-    if (accountId !== undefined && !claimed.place) Object.assign(claimed, { accountId, place: join(accountId) });
+    if (accountId !== undefined && !claimed.place && !concurrent) Object.assign(claimed, { accountId, place: join(accountId) });
     const now = new Date().toISOString();
     const task = {
       id: randomUUID(),
@@ -296,7 +299,7 @@ export function createTasks(store, home, gemini) {
     };
     store.save(task);
     const entry = { task, tool, controller: new AbortController(), released: Promise.withResolvers(),
-      place: claimed.place };
+      place: claimed.place, concurrent };
     active.set(task.id, entry);
     entry.immediate = setImmediate(() => schedule(entry));
     return structuredClone(task);
@@ -366,7 +369,7 @@ export function createTasks(store, home, gemini) {
       return recovery ? { ...task, recovery } : task;
     }
     // Only account work ever waits for another task; local tools start at once.
-    if (task?.status !== 'queued' || !task.accountId) return task;
+    if (task?.status !== 'queued' || !task.accountId || active.get(task.id)?.concurrent) return task;
     const { accountId } = task;
     const holder = holders.get(accountId);
     let ahead = 0;

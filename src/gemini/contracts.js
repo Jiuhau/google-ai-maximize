@@ -116,8 +116,10 @@ const query = fields => op(fields, undefined, true);
 const operationNotes = {
   'research.run': '自动确认计划并等到报告完成，通常 4–9 分钟，个别更久；进行中的任务 progress 含 researchId，中断后用 get 回读，不要重发',
   'research.followUp': 'expectedTurnId 取上次结果的 turnId',
-  'image.get': '仅直连账号：生成成功但取件失败时，按报错里的 imageId 重新下载，不重新生成',
-  'learning.get': '仅直连账号：生成成功但取件失败时，按报错里的 learningId 重新取件，不重新生成',
+  'image.get': '仅直连账号：imageId 取生成、改图或融合结果里的 result.imageId（取件失败时看报错或 progress.imageId），重新下载同一批图片，不重新生成；任务号和文件的 artifactId 不能用',
+  'learning.get': '仅直连账号：learningId 取生成结果里的 result.learningId（取件失败时看报错或 progress.learningId），重新取件，不重新生成；任务号和文件的 artifactId 不能用',
+  'canvas.get': 'canvasId 取结果里的 result.canvasId，不是任务号或文件的 artifactId',
+  'slides.get': 'presentationId 取结果里的 result.presentationId，不是任务号或文件的 artifactId',
   'music.get': '直连账号按 musicId 回读成片，不重新生成；生成任务以 interrupted 结束时表示结果未定，用 progress 里的 musicId 回读',
   'video.get': '直连账号按 videoId 回读成片，不重新生成；生成任务以 interrupted 结束时表示结果未定，用 progress 里的 videoId 回读',
   'research.plan': 'review 默认；auto 须 authorizationId，禁止素材及来源；review 禁 authorizationId',

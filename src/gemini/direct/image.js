@@ -50,7 +50,7 @@ export default {
     const details = pictures.map(file => imageInfo(file.bytes));
     if (details.some(info => !info)) throw invalid();
     return {
-      ...(input.operation === 'get' && { externalId: reply.externalConversationId }),
+      externalId: reply.externalConversationId,
       externalConversationId: reply.externalConversationId,
       width: details[0].width, height: details[0].height, count: pictures.length,
       artifacts: pictures.map((file, index) => write(file.name, file.bytes, details[index].mimeType)),

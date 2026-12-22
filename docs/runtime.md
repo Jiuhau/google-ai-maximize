@@ -26,7 +26,7 @@
 
 ## 任务与恢复
 
-受理成功返回任务 `id`。用 CLI 的 `get <id>`（加 `--wait` 一直等到结束）、HTTP 的 `GET /tasks/<id>` 或 MCP 资源 `tasks:///<id>` 查询。任务 ID、请求键和会话 ID 各有用途，不能互换。同账号的请求逐个发送，排队中的任务带 `queueReason` 说明在等哪个任务，CLI、HTTP 和 MCP 看到的相同。CLI 的等待、列表和编码用法见[上手说明](cli-quickstart.md)。
+受理成功返回任务 `id`。用 CLI 的 `get <id>`（加 `--wait` 一直等到结束）、HTTP 的 `GET /tasks/<id>` 或 MCP 资源 `tasks:///<id>` 查询。任务 ID、请求键和会话 ID 各有用途，不能互换。同账号的请求逐个发送，排队中的任务带 `queueReason` 说明在等哪个任务（订阅直连账号的只读查询 `get`、`list`、`status`、`versions` 不排队，见[直连 SDK](direct-sdk.md)），CLI、HTTP 和 MCP 看到的相同。CLI 的等待、列表和编码用法见[上手说明](cli-quickstart.md)。
 
 - `queued` 和 `running` 分别表示已排队、正在执行。要等同账号的其他任务时，排队中的任务带 `queueReason`，说明在等哪个任务、前面还有几个；它在查询时现算，不入库。`progress.phase` 为 `receiving` 表示 Google 已收下请求、正在收回复，账号已放开。`succeeded` 时读取 `result`，`failed` 时检查 `error`。
 - `cancel <id>` 可以取消尚未执行的任务。已经开始的账号任务在本地中断时可显示 `interrupted` 和 `remoteState: unknown`，此时远端结果仍需核实。

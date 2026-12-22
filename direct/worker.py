@@ -27,6 +27,14 @@ from vault import Failure, Vault, digest, valid
 PREPARE = {"probe": 60}
 PREPARE_SUBMIT = 90
 
+
+def read_only(request):
+    """Whether this request only looks: it may then run beside the worker holding the account."""
+    action, data = request["action"], request.get("input")
+    return action == "probe" or (action in ("research", *features.ACTIONS, *longrun.ACTIONS)
+                                 and isinstance(data, dict) and data.get("operation") == "read")
+
+
 # Set once a request of this process has left: from then on an unexpected error is never "not started".
 posted = False
 
@@ -239,9 +247,13 @@ async def handle(request, limit, announce=None):
     feature = features.ACTIONS.get(request["action"])
     task = longrun.ACTIONS.get(request["action"])  # podcast, schedule, agent
     vault = Vault(request.get("accountId"))
-    with vault.locked():
+    shared = request.get("shared") is True
+    if shared and not read_only(request):
+        raise Failure("INVALID_REQUEST", "Only a read may run beside another worker.")
+    with vault.reading() if shared else vault.locked():
         state = vault.load()
-        vault.absorb(state)
+        if not shared:  # a shared load has merged the notes without touching them
+            vault.absorb(state)
         # Only for messages that open a conversation or confirm a research plan (see direct.js).
         vault.announce = announce if request.get("early") is True else None
         data = request.get("input")

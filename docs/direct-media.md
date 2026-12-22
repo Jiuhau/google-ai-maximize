@@ -24,7 +24,7 @@
 node src/accounts-cli.js accept personal gemini.image generate --record <记录编号>
 ```
 
-`get` 只读回读本绑定自己创建的会话，额度用完时仍可用。图片和学习内容的 `get` 随生成操作一起开放，不用单独 `accept`。
+`get` 只读回读本绑定自己创建的会话，额度用完时仍可用。图片和学习内容的 `get` 随生成操作一起开放，不用单独 `accept`。生成成功的结果带各自的编号（`imageId`、`canvasId`、`presentationId`、`learningId`、`musicId`、`videoId`），`get` 用它，不用任务号或文件的 `artifactId`。
 
 字段和命令示例见字段表：[图片](cli-tools.md#geminiimage)、[画布](cli-tools.md#geminicanvas)、[幻灯片](cli-tools.md#geminislides)。
 
