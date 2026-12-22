@@ -161,6 +161,19 @@ test('only conversations this service opened are listed or deleted', async t => 
   assert.deepEqual(f.deletions(), []);
 });
 
+test('only replies to the service\u2019s own messages vouch for a turn', async t => {
+  const f = await fixture(t);
+  const first = await f.chat('one');
+  await f.run('gemini.chat', { operation: 'continue', prompt: '接着说', requestId: 'two',
+    conversationId: first.result.conversationId, expectedTurnId: 'rc_one' });
+  // A later read reports whatever turn is newest, including one typed on the web.
+  f.store.save({ id: 'read', tool: 'gemini.research', status: 'succeeded', accountId: 'alpha',
+    createdAt: new Date().toISOString(), input: { operation: 'get' },
+    result: { externalConversationId: 'c_one', turnId: 'rc_typed_on_web' } });
+  await f.tasks.removeConversations({ ids: ['c_one'] });
+  assert.deepEqual(f.deletions()[0].turnIds.sort(), ['rc_one', 'rc_two']);
+});
+
 test('deleting needs IDs, or an account with a bounded time span', async t => {
   const f = await fixture(t);
   await f.chat('one');

@@ -14,7 +14,7 @@ from vault import Failure, valid
 CONVERSATION = re.compile(r"c_[A-Za-z0-9_-]{1,128}")
 BATCH = 10
 SETTLE = 1.5  # seconds between the deletion and reading it back
-TURNS = 20
+TURNS = 50
 
 
 def validate(data):
@@ -28,30 +28,51 @@ def validate(data):
     return items
 
 
-def known_turns(state, cid, turn_ids):
-    """Reply IDs the service produced in this conversation: its records and the vault's."""
+def has_report(turn):
+    from gemini_webapi.utils import extract_deep_research_document
+
+    candidate = at(turn, 3, 0, 0)
+    return bool(candidate and extract_deep_research_document(candidate))
+
+
+def all_ours(state, cid, turns, turn_ids):
+    """Whether the service produced every turn. Reading a conversation back proves nothing
+    about who wrote its latest turn, so the vault's chat metadata is not used.
+    """
     known = set(turn_ids)
-    chat = state["chats"].get(cid)
-    if chat:
-        known.add(chat[2])
+    report = None
     record = state.get("research", {}).get(cid)
-    if record:
-        known.update((record.get("planTurn"), record["metadata"][2]))
-    return {turn for turn in known if valid(turn)}
+    if record and record.get("stage") in ("confirmed", "completed"):
+        known.update((record.get("planTurn"), record["metadata"][2]))  # from the two messages
+        # Google adds the report for the confirmed research. Only the first one is ours.
+        report = next((turn for turn in reversed(turns) if has_report(turn)), None)
+    # Turns of the audio overviews this service asked for.
+    audio = {rid for rid, entry in state.get("podcasts", {}).items() if entry.get("cid") == cid}
+    return all(at(turn, 3, 0, 0, 0) in known or at(turn, 0, 1) in audio or turn is report
+               for turn in turns)
+
+
+async def read(client, cid):
+    """Turns, newest first. An empty answer is asked twice before it counts."""
+    turns = await history(client, cid, TURNS)
+    if not turns:
+        await asyncio.sleep(SETTLE)
+        turns = await history(client, cid, TURNS)
+    return turns
 
 
 async def remove(client, state, item):
     cid = item["id"]
     try:
-        turns = await history(client, cid, TURNS)
+        turns = await read(client, cid)
     except Exception:
         return "unreadable"
     if not turns:
-        # Empty after an earlier deletion request means that request took effect.
+        # Gone after an earlier deletion request means that request took effect.
         return "deleted" if item.get("attempted") is True else "unreadable"
-    # More than the opening turn, ending in a reply the service never saw: someone
-    # went on talking there, and that content is theirs.
-    if len(turns) > 1 and at(turns[0], 3, 0, 0, 0) not in known_turns(state, cid, item["turnIds"]):
+    # A single turn is the one that opened the conversation. With more, someone may have gone
+    # on talking there on the web, and that content is theirs.
+    if len(turns) > 1 and (len(turns) >= TURNS or not all_ours(state, cid, turns, item["turnIds"])):
         return "changed"
     # The web client's two calls, once each. The read-back decides what happened.
     with suppress(Exception):
@@ -60,7 +81,7 @@ async def remove(client, state, item):
         await rpc(client, "qWymEb", [cid, [1, None, 0, 1]])
     await asyncio.sleep(SETTLE)
     try:
-        return "stillPresent" if await history(client, cid, 1) else "deleted"
+        return "stillPresent" if await read(client, cid) else "deleted"
     except Exception:
         return "unconfirmed"
 

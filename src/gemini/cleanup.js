@@ -20,6 +20,16 @@ const creating = {
   'gemini.schedule': ['create'],
   ...Object.fromEntries(Object.values(directFeatures).map(feature => [feature.name, feature.operations])),
 };
+// Operations whose reported turn ID is the reply to their own message. A result read back later
+// (research, audio, video, agent) can name a turn someone added on the web: it vouches for nothing.
+const answering = {
+  'gemini.chat': ['new', 'continue'],
+  'gemini.search': ['search'],
+  'gemini.analyze': ['analyze', 'followUp'],
+  'gemini.research': ['followUp'],
+  ...Object.fromEntries(Object.values(directFeatures).filter(feature => !feature.deferred)
+    .map(feature => [feature.name, feature.operations])),
+};
 const maxIds = 100;
 const maxRangeMs = 7 * 24 * 60 * 60 * 1000;
 const timeText = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)?$/;
@@ -181,7 +191,9 @@ export function planCleanup(home, selector = {}, options) {
     for (const found of entries) {
       if (!cids.has(found.id) || found.accountId !== task.accountId) continue;
       found.taskIds.add(task.id);
-      for (const turnId of [task.result?.turnId, task.progress?.turnId]) if (turnId) found.turnIds.add(turnId);
+      if (answering[task.tool]?.includes(task.input?.operation) && task.result?.turnId) {
+        found.turnIds.add(task.result.turnId);
+      }
       // A created task whose schedule cannot be found again may still be waiting to run.
       if (task.tool === 'gemini.schedule' && task.input?.operation === 'create' && task.status === 'succeeded'
           && !objects.some(object => object.id === task.result?.scheduleId)) openSchedules.add(found.id);
@@ -190,10 +202,6 @@ export function planCleanup(home, selector = {}, options) {
   for (const object of objects) {
     const cid = object.meta.externalConversationId;
     if (object.tool === 'gemini.schedule' && cid && object.meta.state !== 'deleted') openSchedules.add(cid);
-    for (const found of entries) {
-      if (found.accountId === object.accountId && [cid, object.externalId].includes(found.id)
-          && object.meta.externalPlanId) found.turnIds.add(object.meta.externalPlanId);
-    }
   }
 
   function judge(found) {

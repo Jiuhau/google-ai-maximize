@@ -49,4 +49,4 @@ node src\main.js tool gemini.podcast on
 
 - 目标后面固定附加限制语：不下单、不支付、不发消息、不改设置、不登录第三方。
 - 任务停在需要确认的步骤时，服务不放行：返回 `waitingForConfirmation`，并删掉这条任务对话作为取消。这条路径只有离线测试，实跑没有出现过确认步骤。
-- Agent 对话不出现在普通对话列表里，清理要按对话号。
+- Agent 对话不出现在普通对话列表里，清理要按对话号：`cleanup --ids`，见[清理说明](cleanup.md)。

@@ -13,6 +13,7 @@ import cleanup
 import worker
 from test_longrun import Base, LongWire, turn
 from test_worker import Response
+from vault import Vault
 
 
 class CleanupWire(LongWire):
@@ -45,7 +46,7 @@ class CleanupTests(Base):
         return [args[0] for name, args in self.wire.writes if name == "GzXR5e"]
 
     def test_deletes_and_reads_back_without_sending(self):
-        self.assertEqual(self.statuses(item("c_one"), item("c_two", "rc_3")), ["deleted", "deleted"])
+        self.assertEqual(self.statuses(item("c_one"), item("c_two", "rc_3", "rc_2")), ["deleted", "deleted"])
         self.assertEqual(self.deleted(), ["c_one", "c_two"])
         self.assertNotIn("c_one", self.wire.turns)
         self.assertEqual(self.wire.generate, [])
@@ -56,12 +57,51 @@ class CleanupTests(Base):
         self.assertEqual(self.deleted(), [])
         self.assertIn("c_two", self.wire.turns)
 
-    def test_the_vault_also_vouches_for_the_latest_turn(self):
+    def test_every_turn_must_be_the_services_own(self):
+        # Something said on the web, then another message from the service after it.
+        self.wire.turns["c_two"] = [turn("c_two", 3), turn("c_two", 2), turn("c_two", 1)]
+        self.assertEqual(self.statuses(item("c_two", "rc_3", "rc_1")), ["changed"])
+        self.assertEqual(self.statuses(item("c_two", "rc_3", "rc_2", "rc_1")), ["deleted"])
+
+    def test_what_was_read_back_vouches_for_nothing(self):
         state = self.saved()
-        state["chats"]["c_two"] = ["c_two", "r_3", "rc_3"]
-        vault = worker.Vault("alpha")
-        vault.save(state)
-        self.assertEqual(self.statuses(item("c_two")), ["deleted"])
+        state["chats"]["c_two"] = ["c_two", "r_3", "rc_3"]  # a read can store a web turn here
+        Vault("alpha").save(state)
+        self.assertEqual(self.statuses(item("c_two", "rc_2")), ["changed"])
+        self.assertEqual(self.deleted(), [])
+
+    def research(self, cid, *later):
+        """Plan, confirmation, report and an audio overview, as the service leaves them."""
+        document = ["im_1", None, "标题", "task-placeholder", "# 正文", {"0": {"44": []}}, None, None, {"0": [1]}]
+        self.wire.turns[cid] = [*later, turn(cid, 4), turn(cid, 3, document=document), turn(cid, 2),
+                                turn(cid, 1)]
+        state = self.saved()
+        state["research"] = {cid: dict(stage="completed", planTurn="rc_1", metadata=[cid, "r_2", "rc_2"])}
+        state["podcasts"] = {"r_4": dict(cid=cid)}
+        Vault("alpha").save(state)
+
+    def test_a_research_conversation_with_its_report_and_audio(self):
+        self.research("c_study")
+        self.assertEqual(self.statuses(item("c_study")), ["deleted"])
+        # A second report comes from someone asking for changes on the web.
+        document = ["im_2", None, "改过的", "task-placeholder", "# 新正文", {"0": {"44": []}}, None, None, {"0": [1]}]
+        self.research("c_edited", turn("c_edited", 5, document=document))
+        self.assertEqual(self.statuses(item("c_edited")), ["changed"])
+        self.assertEqual(self.deleted(), ["c_study"])
+
+    def test_one_empty_answer_is_not_taken_as_deleted(self):
+        rpc, reads = self.wire.rpc, []
+
+        def flaky(name, args):
+            if name == "hNvQHb":
+                reads.append(1)
+                if len(reads) == 1:
+                    return [[]]
+            return rpc(name, args)
+
+        with patch.object(self.wire, "rpc", flaky):
+            self.assertEqual(self.statuses(item("c_one", attempted=True)), ["deleted"])
+        self.assertEqual(self.deleted(), ["c_one"])  # it was still there, so it got deleted
 
     def test_an_unreadable_conversation_is_only_closed_after_an_earlier_request(self):
         self.assertEqual(self.statuses(item("c_missing")), ["unreadable"])
