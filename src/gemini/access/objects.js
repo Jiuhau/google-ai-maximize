@@ -5,7 +5,6 @@ import { nativeResult, validateEnvelope } from './native.js';
 const keys = {
   'gemini.research': 'researchId', 'gemini.canvas': 'canvasId', 'gemini.slides': 'presentationId',
   'gemini.learning': 'learningId', 'gemini.agent': 'agentId', 'gemini.schedule': 'scheduleId',
-  'gemini.podcast': 'podcastId',
 };
 const valid = value => typeof value === 'string' && value.trim() && !/[\p{Cc}]/u.test(value);
 const missing = () => failure(404, 'Gemini object unavailable');
@@ -160,10 +159,7 @@ export function objects(db) {
     function one(row, prior) {
       validateEnvelope(account, input, undefined, row);
       const data = nativeResult(name, input, row, artifacts, refs);
-      // Only research-based (direct) podcasts are objects that can be read back.
-      if (keys[name] && (name !== 'gemini.podcast' || row.sourceResearch === true)) {
-        Object.assign(data, record(account, name, input, prior, row, data, taskId));
-      }
+      if (keys[name]) Object.assign(data, record(account, name, input, prior, row, data, taskId));
       return data;
     }
     let output;

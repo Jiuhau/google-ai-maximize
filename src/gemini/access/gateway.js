@@ -235,12 +235,6 @@ export function createAccess(home, provider, definitions, {
     return parsed.data;
   }
 
-  // A direct podcast is made from one of this service's research reports, on that account.
-  function podcastSource(name, input, accountId) {
-    if (name !== 'gemini.podcast' || input.researchId === undefined) return;
-    return history.lookup(research, { operation: 'get', researchId: input.researchId }, accountId);
-  }
-
   // Read back a direct podcast or agent task this service started. Free, sends nothing.
   function readLong(account, name, input, { signal, writeArtifact }) {
     return enqueue(account, async () => {
@@ -261,14 +255,12 @@ export function createAccess(home, provider, definitions, {
     checkOpen();
     const input = validate(name, raw);
     const previous = history.lookup(name, input);
-    const source = podcastSource(name, input, input.accountId);
-    const target = previous?.accountId ?? source?.accountId ?? input.accountId;
+    const target = previous?.accountId ?? input.accountId;
     let diagnostic;
     let denied;
     for (const account of read().accounts) {
       if (target !== undefined && target !== account.id) continue;
       if (!account.verified[name]?.includes(input.operation) || disabled(account)) continue;
-      if (source && account.transport !== 'gemini-webapi') continue;
       try {
         const assets = await materials(home, account, input, previous?.refs);
         history.source(account.id, input, assets.digests);
@@ -377,8 +369,6 @@ export function createAccess(home, provider, definitions, {
     return enqueue(account, async () => {
       checkCurrent(account, combined);
       let previous = history.lookup(name, input, account.id);
-      const source = podcastSource(name, input, account.id);
-      if (source && account.transport !== 'gemini-webapi') throw failure(503, 'Bound Gemini account unavailable');
       const assets = await materials(home, account, input, previous?.refs);
       const origin = history.source(account.id, input, assets.digests);
       let status = await inspect(account, combined);
@@ -441,9 +431,7 @@ export function createAccess(home, provider, definitions, {
       }
       let response;
       try {
-        const request = providerInput(input, previous, origin);
-        if (source) request.externalConversationId = source.externalConversationId;
-        response = await (await adapter(account)).execute(structuredClone(account), name, request,
+        response = await (await adapter(account)).execute(structuredClone(account), name, providerInput(input, previous, origin),
           { signal: combined, writeArtifact: files.write, readAsset, taskId, beforePrepare, beforeSend, beforeConfirm, checkpoint, confirmed });
       } catch (error) {
         const diagnostic = account.transport === 'gemini-webapi' ? directProbeReason(error) : permissionDiagnostic(error);

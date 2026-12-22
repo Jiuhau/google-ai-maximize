@@ -175,31 +175,6 @@ test('schedule requests keep the wall clock of an explicit zone and refuse what 
   ]) assert.equal(refused, undefined);
 });
 
-test('podcast from a research report waits and delivers the audio file', async t => {
-  const f = fixture(t, { ready: 3 });
-  const researchId = f.research();
-  const task = await f.run('gemini.podcast', { operation: 'generate', researchId, requestId: 'one' });
-  assert.equal(task.status, 'succeeded', task.error);
-  assert.equal(task.result.podcastState, 'completed');
-  assert.equal(task.result.durationMs, 61000);
-  const [artifact] = task.result.artifacts;
-  assert.match(readFileSync(artifact.path, 'utf8'), /audio-bytes/);
-  assert.equal(artifact.mimeType, 'audio/mp4');
-  assert.deepEqual(f.sends().map(row => row.input.externalConversationId), ['c_research']);
-  const again = await f.run('gemini.podcast', { operation: 'get', podcastId: task.result.podcastId });
-  assert.equal(again.status, 'succeeded', again.error);
-  assert.equal(again.result.podcastState, 'completed');
-});
-
-test('podcast options that cannot be honoured never reach the worker', async t => {
-  const f = fixture(t);
-  const researchId = f.research();
-  const task = await f.run('gemini.podcast', { operation: 'generate', researchId, requestId: 'one', style: '轻松' });
-  assert.equal(task.status, 'failed');
-  assert.equal(task.remoteState, 'notStarted');
-  assert.deepEqual(f.sends(), []);
-});
-
 test('scheduled task: create reconciled from the list, then every change', async t => {
   const f = fixture(t);
   const timing = { timeZone: 'Asia/Shanghai', mode: 'once', runAt: tomorrow() };

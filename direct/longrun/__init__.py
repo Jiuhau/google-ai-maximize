@@ -10,5 +10,10 @@ from longrun import agent, podcast, schedule
 ACTIONS = {"podcast": podcast, "schedule": schedule, "agent": agent}
 
 
+# Written but not offered: no live audio overview ever finished, so the download is unproven.
+UNREGISTERED = (podcast,)
+
+
 def capabilities():
-    return {module.NAME: list(module.CAPABILITIES) for module in ACTIONS.values()}
+    return {module.NAME: list(module.CAPABILITIES) for module in ACTIONS.values()
+            if module not in UNREGISTERED}

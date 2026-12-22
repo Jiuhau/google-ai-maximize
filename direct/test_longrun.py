@@ -15,6 +15,7 @@ from gemini_webapi.constants import Endpoint, GRPC
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_worker
 import worker
+import longrun
 from longrun import podcast
 from test_media import Reply
 from test_worker import Response, Wire
@@ -198,6 +199,8 @@ class Base(unittest.TestCase):
 
 
 class PodcastTests(Base):
+    """The module stays covered while gemini.podcast is not registered."""
+
     def setUp(self):
         super().setUp()
         self.enterContext(patch.object(podcast, "CARD_WAIT", 0.2))
@@ -211,6 +214,9 @@ class PodcastTests(Base):
 
     def generate(self, request="one"):
         return self.call("podcast", "generate", requestId=request, externalConversationId=RESEARCH)
+
+    def test_podcast_is_not_offered(self):
+        self.assertEqual(sorted(longrun.capabilities()), ["gemini.agent", "gemini.schedule"])
 
     def test_generate_sends_the_report_once_then_reads_the_audio_back(self):
         result = self.generate()["result"]

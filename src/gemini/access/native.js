@@ -177,18 +177,10 @@ export function nativeResult(name, input, result, artifacts, refs) {
       return { slides: slides.map(row => pick(row, 'slideId index title')) };
     }
     case 'gemini.learning': return learning(input, result);
-    case 'gemini.podcast': {
-      // Direct podcasts come from a research report, not from imported materials, and take minutes.
-      if (result.sourceResearch !== true) return media(name, input, result, artifacts, refs);
-      const { podcastState, durationMs } = result;
-      check(['generating', 'completed', 'failed'].includes(podcastState));
-      if (podcastState === 'completed') check(positive(durationMs) && list(artifacts)
-        && artifacts.every(file => file.mimeType.startsWith('audio/')));
-      return pick(result, 'podcastState durationMs turnId notice');
-    }
     case 'gemini.image':
     case 'gemini.video':
-    case 'gemini.music': return media(name, input, result, artifacts, refs);
+    case 'gemini.music':
+    case 'gemini.podcast': return media(name, input, result, artifacts, refs);
     case 'gemini.agent': {
       const { agentState, steps, pendingAction, inputRequest } = result;
       if (operation === 'status' && result.objectKind === 'taskThread' && result.externalRunId === null) {
