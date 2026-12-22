@@ -6,7 +6,7 @@
 
 | `operation` | 字段 | 说明 |
 | --- | --- | --- |
-| `run` | `requestId`、`topic`，可选 `requirements`、`model` | 提交后返回任务编号，通常 4–9 分钟完成；CLI 加 `--wait` 可一直等到出结果。 |
+| `run` | `requestId`、`topic`，可选 `requirements`、`model` | 提交后返回任务编号，通常 2–10 分钟完成，个别超过半小时；CLI 加 `--wait` 可一直等到出结果。 |
 | `get` | `researchId` | 只读回读，返回当前状态。完成后含报告正文。 |
 | `status` | `researchId` | 同上，只返回状态。 |
 | `followUp` | `requestId`、`researchId`、`expectedTurnId`、`prompt` | 报告完成后在原会话追问。`expectedTurnId` 取上次结果的 `turnId`。结果含 `text` 和新的 `turnId`。 |
@@ -28,8 +28,11 @@ MCP 调用参数相同，用 `tasks:///<任务编号>` 查询。
 - 计划和确认各用一个进程，每个进程最多发一次生成请求。确认前重新读取额度和扣费状态，不合格就停在计划，返回 `awaitingConfirmation` 和原因。
 - 确认后服务每隔 20 秒启动一次短进程，只读该会话，两分钟后间隔逐渐拉长，最长一分钟。等待期间不占账号，同一账号的其他任务照常执行。写计划和确认的回复一开始就放开账号，确认前重新排一次队。
 - 等待中的任务在 `progress` 中给出 `researchId`、`externalConversationId`、状态、计划和已等时间。
-- 最多等 30 分钟。超时、连续 10 次读取失败或登录失效时，任务返回当前状态和 `notice`，远端调研不受影响，稍后用 `get` 取回。
-- 服务重启后任务显示 `interrupted`。用 `progress.researchId` 执行 `get`，不要换请求号重发。取消本地任务不会停止远端调研。
+- 最多等 60 分钟。已知正常 2–9 分钟，Ultra 上出现过 31–40 分钟，原来的 30 分钟上限不够；多等的部分只是每分钟一次免费回读，不占账号。
+- 到点仍没有报告时，任务以 `interrupted`、`remoteState=unknown` 结束，不算成功也不算失败：`error` 写「调研还在进行」，让用 `get` 或 `status` 回读、不要重发，并带 `researchId`（`progress` 里也有）。连续 10 次读取失败、登录失效、Gemini 回复了却没有进行中的调研时同样按结果未定结束，`error` 写明原因。
+- 这样结束的任务由服务按 `researchId` 在后台继续只读回读（`recovery.state: fetching`，`get <任务号> --wait` 会接着等），拿到报告后任务改为 `succeeded`。再过 2 小时仍没有就停止（`gaveUp`），见[未决提交](accounts.md#未决提交)。
+- Gemini 明确没做成（例如不出计划、只回一段话，或确认一直没被接受）时任务是 `failed`、`remoteState=completed`，`error` 带 Gemini 的回复和 `researchId`。
+- 等待期间服务重启，任务显示 `interrupted`。用 `progress.researchId` 执行 `get`，不要换请求号重发。取消本地任务不会停止远端调研。
 - 计划或确认的回复中途丢失时，服务读取该会话判断结果，不重发。仍不明确则保持未决并阻止该账号的新提交，由后台[自动核对](accounts.md#未决提交)。确认发出 10 分钟后会话仍停在计划，按未开始处理。
 - 首次发送后连会话 ID 都没有收到时，后台按发送时间和原文在最近的对话里找，找到就接上。
 

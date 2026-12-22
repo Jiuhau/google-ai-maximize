@@ -12,7 +12,7 @@ export const longrunFollows = Object.freeze({
     waitMs: 15 * 60_000,
     pending: '超过 15 分钟仍未生成，通常已经失败，可稍后用 get 回读确认。' },
   'gemini.agent': { operation: 'start', key: 'agentId', field: 'agentState', active: 'running',
-    waitMs: 30 * 60_000, pending: '任务仍在进行。' },
+    waitMs: 30 * 60_000, pending: '任务还在进行。', reads: 'get 或 status' },
 });
 
 // Public operations that submit nothing, so an empty quota must not hide them.

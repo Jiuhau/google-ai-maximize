@@ -114,7 +114,7 @@ const query = fields => op(fields, undefined, true);
 // JSON Schema cannot express superRefine callbacks. Describe the selected
 // operations' requirements so clients can construct a valid request.
 const operationNotes = {
-  'research.run': '自动确认计划并等到报告完成，通常 4–9 分钟，个别更久；进行中的任务 progress 含 researchId，中断后用 get 回读，不要重发',
+  'research.run': '自动确认计划并等到报告完成，通常 2–10 分钟，个别超过半小时，最多等 60 分钟；进行中的任务 progress 含 researchId；interrupted 表示结果未定（不是完成），用 get 或 status 回读，不要重发',
   'research.followUp': 'expectedTurnId 取上次结果的 turnId',
   'image.get': '仅直连账号：imageId 取生成、改图或融合结果里的 result.imageId（取件失败时看报错或 progress.imageId），重新下载同一批图片，不重新生成；任务号和文件的 artifactId 不能用',
   'learning.get': '仅直连账号：learningId 取生成结果里的 result.learningId（取件失败时看报错或 progress.learningId），重新取件，不重新生成；任务号和文件的 artifactId 不能用',
@@ -126,6 +126,7 @@ const operationNotes = {
   'analyze.analyze': 'inputRefs/sourceRefs 至少一项非空；直连账号只收一个 inputRefs，可直接填本机 TXT/PDF/PNG 绝对路径',
   'analyze.followUp': '直连账号须再次给出同一个文件的 inputRefs',
   'podcast.generate': 'researchId（本服务做过的调研，仅订阅直连）或 inputRefs/sourceRefs 至少一项；直连不接受其他选项，最多等 15 分钟，超过通常已经失败；interrupted 表示结果未定，用 get 回读，不要重发',
+  'agent.start': '直连账号最多等 30 分钟；interrupted 表示结果未定（不是完成），用 progress 里的 agentId 执行 get 或 status 回读，不要重发',
   'image.edit': '编辑已有成品须 expectedVersionId',
   'image.blend': 'imageRefs 至少两项',
   'video.edit': '编辑已有成品须 expectedVersionId',

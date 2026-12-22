@@ -68,9 +68,9 @@ node src/main.js help gemini.research run
 | `learning` | 20–70 秒 |
 | `video` | 75–105 秒 |
 | `music` | 90–100 秒 |
-| `research` | 4–9 分钟 |
+| `research` | 2–10 分钟，个别超过半小时 |
 
-前面有排队时要加上排队的时间。音乐和视频最多等 10 分钟。
+前面有排队时要加上排队的时间。音乐和视频最多等 10 分钟，深度调研最多 60 分钟，agent 最多 30 分钟。
 
 ## 5. 怎么看结果
 
@@ -86,7 +86,7 @@ node src/main.js help gemini.research run
 
 生成的文件路径在 `result.artifacts`。
 
-`failed` 的 `error` 开头是错误码（`REFUSED`、`TOOL_LIMIT` 等），含义和下一步见[错误码](runtime.md#失败错误码)。音乐、视频等满上限没出结果时是 `interrupted`，用 `progress` 里的 ID 执行 `get`。后台核对结果不明的提交见[未决提交](accounts.md#未决提交)（`node src/main.js pending`），删掉本服务留在网页历史里的对话见[清理](cleanup.md)（`node src/main.js cleanup`）。
+`failed` 的 `error` 开头是错误码（`REFUSED`、`TOOL_LIMIT` 等），含义和下一步见[错误码](runtime.md#失败错误码)。音乐、视频、深度调研、agent 等满上限没出结果时是 `interrupted`，用 `progress` 里的 ID 执行 `get`。后台核对结果不明的提交见[未决提交](accounts.md#未决提交)（`node src/main.js pending`），删掉本服务留在网页历史里的对话见[清理](cleanup.md)（`node src/main.js cleanup`）。
 
 ## 6. 找以前的任务
 

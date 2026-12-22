@@ -93,7 +93,7 @@ run 直接给出结果；返回的 id 是任务号，可用 get <任务号> 再�
 
 ## gemini.research
 
-制定、确认和执行深度调研计划，查询或导出报告。耗时：4–9 分钟，个别更久。run 会自动确认计划并等到报告完成。
+制定、确认和执行深度调研计划，查询或导出报告。耗时：2–10 分钟，个别超过半小时，最多等 60 分钟。run 会自动确认计划并等到报告完成；到点还没完成时任务是 interrupted（不是完成）。
 
 get、status、followUp 的 researchId 填 result.researchId（还在跑时看 progress.researchId），不是任务号。报告在 result.reportText。
 
@@ -116,7 +116,7 @@ get、status、followUp 的 researchId 填 result.researchId（还在跑时看 p
 | `prompt` | 文本 | 要 Gemini 做什么 |
 | `versionId` | 文本 | 要读哪个版本，取结果里的 versionId |
 
-- `run`：自动确认计划并等到报告完成，通常 4–9 分钟，个别更久；进行中的任务 progress 含 researchId，中断后用 get 回读，不要重发；model 只能 Auto；topic 与 requirements 合计不超过 32000 字节
+- `run`：自动确认计划并等到报告完成，通常 2–10 分钟，个别超过半小时，最多等 60 分钟；进行中的任务 progress 含 researchId；interrupted 表示结果未定（不是完成），用 get 或 status 回读，不要重发；model 只能 Auto；topic 与 requirements 合计不超过 32000 字节
 - `followUp`：expectedTurnId 取上次结果的 turnId；model 只能 Auto
 
 ```powershell
@@ -411,7 +411,7 @@ status、get 的 agentId 填结果的 result.agentId。
 | `model` | 只能是 Auto | 模型名，一般不填；直连账号只能是 Auto |
 | `agentId` | 文本 | 多步任务结果的 result.agentId，不是任务号 |
 
-- `start`：model 只能 Auto；限定网站等要求只能写进 constraints，不保证；goal 与 constraints 合计不超过 32000 字节
+- `start`：直连账号最多等 30 分钟；interrupted 表示结果未定（不是完成），用 progress 里的 agentId 执行 get 或 status 回读，不要重发；model 只能 Auto；限定网站等要求只能写进 constraints，不保证；goal 与 constraints 合计不超过 32000 字节
 
 ```powershell
 '{"operation":"start","requestId":"agent-001","goal":"整理三款降噪耳机的公开参数"}' | node src/main.js run gemini.agent - --wait

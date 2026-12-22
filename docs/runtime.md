@@ -31,6 +31,7 @@
 - `queued` 和 `running` 分别表示已排队、正在执行。要等同账号的其他任务时，排队中的任务带 `queueReason`，说明在等哪个任务、前面还有几个；它在查询时现算，不入库。`progress.phase` 为 `receiving` 表示 Google 已收下请求、正在收回复，账号已放开。`succeeded` 时读取 `result`，`failed` 时检查 `error`。
 - `cancel <id>` 可以取消尚未执行的任务。已经开始的账号任务在本地中断时可显示 `interrupted` 和 `remoteState: unknown`，此时远端结果仍需核实。
 - 音乐和视频等满上限仍没有结果时，也以 `interrupted` 结束。`error` 说明原因，用 `progress` 里的 `musicId` 或 `videoId` 执行 `get` 回读，不要重发，见[直连音乐与视频](direct-av.md)。
+- 深度调研 `run` 和 `agent.start` 同样：等满仍没做完时是 `interrupted`，带 `researchId` 或 `agentId`，服务在后台继续回读，做完后任务自动更新；Gemini 明确没做成时是 `failed`。见[直连深度调研](direct-research.md#等待与中断)。
 - 服务重启会将未完成的任务标为中断，不自动重发。存在未决提交的账号会暂停新提交。直连账号由服务在后台只读核对后自动放开，人工处理也不用停服务，见[未决提交](accounts.md#未决提交)。
 - 成品写入接口接受 UTF-8 文本和二进制数据。当前 MCP 仅提供任务详情资源，未提供通用素材上传、云端成品下载或远端取消确认接口。
 

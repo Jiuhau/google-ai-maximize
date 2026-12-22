@@ -70,6 +70,8 @@ Google 给出新会话号后，这个记录就清掉、账号放开，同时另�
 
 结果未知、服务还在取的任务是 `interrupted`、`remoteState: unknown`，读任务时带 `recovery.state: fetching`；取到后改为 `succeeded` 或 `failed`。CLI 的 `get <任务号> --wait` 会一直等到那时。`pending` 命令把这类任务列在 `fetching` 里。
 
+深度调研和 agent 任务等满上限还没做完时（[直连深度调研](direct-research.md#等待与中断)、[Agent](direct-tasks.md#agent)）也进这份记录，按对象 ID 回读，从到点时起算 2 小时。
+
 新会话的回复超过 2 小时（且至少核对过 3 次）仍取不到：停止取回，任务保持结果未知，`recovery.state: gaveUp`，`error` 写明去哪里看（图片、Canvas、幻灯片、学习资料、音视频、调研、agent 另给对象 ID，可用 `get` 回读；其余到 Gemini 网页看）。一直读不到对话（登录失效、断网、账号忙）不按 2 小时算：`--wait` 到时不再等（`stalled`），服务低频再试，满 24 小时才停止。续问（`continue`、`followUp`、调研确认）丢回复时账号仍被占住，超过 2 小时改为 `recovery.state: stalled`（`--wait` 不再等），服务照常低频核对。
 
 未决期间：

@@ -74,6 +74,8 @@ const script = `
       const base = { externalConversationId: 'c_agent', turnId: 'rc_a' };
       if (op === 'start') return emit({ externalConversationId: 'c_agent', state: 'running' });
       const steps = [{ stepId: 's1', summary: '查找天气', evidenceRefs: ['Google Search'] }];
+      if (world.agent === 'running') return emit({ ...base, state: 'running', steps });
+      if (world.agent === 'failed') return emit({ ...base, state: 'failed', notice: '没有进入任务模式。' });
       if (world.agent === 'confirm') return emit({ ...base, state: 'needsConfirmation', cancelled: true, notice: '要发邮件', steps });
       return emit({ ...base, state: 'completed', summary: '今天晴。', steps });
     }
@@ -411,6 +413,39 @@ test('agent runs to a result with steps', async t => {
   assert.equal(task.result.steps.length, 1);
   const status = await f.run('gemini.agent', { operation: 'status', agentId: task.result.agentId });
   assert.equal(status.status, 'succeeded', status.error);
+});
+
+test('an agent task still running when the wait ends is undecided, then fetched in the background', async t => {
+  assert.equal(longrunFollows['gemini.agent'].waitMs, 30 * 60_000);
+  const f = fixture(t, { agent: 'running' }, { longWaitMs: 100 });
+  const input = { operation: 'start', requestId: 'a', goal: '查天气', accountId: 'alpha' };
+  const task = await f.approve('gemini.agent', input);
+  assert.deepEqual([task.status, task.remoteState, task.retryable, task.result],
+    ['interrupted', 'unknown', false, undefined]);
+  const { agentId, agentState } = task.progress;
+  assert.equal(agentState, 'running');
+  assert.match(task.error, /任务还在进行。 稍后用 agentId 执行 get 或 status 回读，不要重发。/);
+  assert.match(task.error, new RegExp('agentId=' + agentId));
+  assert.equal(task.recovery.state, 'fetching');
+  assert.equal((await f.tasks.checkPending(task.id)).outcome, 'pending');
+  assert.equal(f.tasks.getTask(task.id).status, 'interrupted');
+  f.update({ agent: undefined });
+  assert.equal((await f.tasks.checkPending(task.id)).outcome, 'done');
+  const done = f.tasks.getTask(task.id);
+  assert.deepEqual([done.status, done.result.agentState, done.result.summary], ['succeeded', 'completed', '今天晴。']);
+  assert.equal(done.result.agentId, agentId);
+  assert.equal(f.sends().length, 1);
+});
+
+test('an agent task Google gives up on fails, while reading it back still succeeds', async t => {
+  const f = fixture(t, { agent: 'failed' });
+  const task = await f.approve('gemini.agent', { operation: 'start', requestId: 'a', goal: '查天气', accountId: 'alpha' });
+  assert.deepEqual([task.status, task.remoteState], ['failed', 'completed']);
+  assert.match(task.error, /没能完成这个多步任务（Gemini 回复：没有进入任务模式。）.*agentId=/);
+  assert.deepEqual(f.tasks.lostReplies(), []);
+  const read = await f.run('gemini.agent', { operation: 'status', agentId: task.progress.agentId });
+  assert.equal(read.status, 'succeeded', read.error);
+  assert.equal(read.result.agentState, 'failed');
 });
 
 test('agent step that needs confirmation is reported and never confirmed', async t => {

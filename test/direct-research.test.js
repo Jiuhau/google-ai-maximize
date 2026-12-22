@@ -60,7 +60,11 @@ const script = `
       const waiting = { ...turn, researchState: 'awaitingConfirmation' };
       return emit(reconciling ? { outcome: 'done', reply: waiting } : waiting);
     }
-    if (remote.running === true || count('read') < remote.running) return emit({ ...turn, researchState: 'researching' });
+    if (remote.ended) return emit({ ...turn, researchState: 'failed', notice: '出了点问题。' });
+    if (remote.running === true || count('read') < remote.running) {
+      const still = { ...turn, researchState: 'researching' };
+      return emit(reconciling ? { outcome: 'done', reply: still } : still);
+    }
     const reply = { ...turn, researchState: 'completed', reportText: '# 报告\\n第一项更新。 [cite: 1]',
       sources: [{ sourceId: '1', title: '来源', url: 'https://a.example/1' }],
       citations: [{ sourceId: '1', answerSpan: '第一项更新。' }] };
@@ -206,14 +210,85 @@ test('a restarted service reads the running research back instead of resending i
   assert.equal(f.sends().length, 2);
 });
 
-test('a waiting limit hands back the research without failing the task', async t => {
+test('a research still running when the wait ends is undecided, then fetched in the background', async t => {
   const f = fixture(t, { running: true }, { researchWaitMs: 60 });
   const { tasks } = f.boot();
-  const { status, result } = await settled(tasks, (await tasks.submit(name, input)).id);
-  assert.equal(status, 'succeeded');
-  assert.equal(result.researchState, 'researching');
-  assert.match(result.notice, /get 回读，不要重发/);
-  assert.ok(result.researchId);
+  const task = await settled(tasks, (await tasks.submit(name, input)).id);
+  assert.deepEqual([task.status, task.remoteState, task.retryable, task.result],
+    ['interrupted', 'unknown', false, undefined]);
+  const { researchId, researchState, planText } = task.progress;
+  assert.equal(researchState, 'researching');
+  assert.match(planText, /检索/);
+  assert.match(task.error, /调研还在进行。 稍后用 researchId 执行 get 或 status 回读，不要重发。/);
+  assert.match(task.error, new RegExp('researchId=' + researchId));
+  assert.equal(task.recovery.state, 'fetching');
+  assert.equal(tasks.lostReplies()[0].automatic, true);
+
+  // Still running: the task stays as it is and goes on being read.
+  assert.equal((await tasks.checkPending(task.id)).outcome, 'pending');
+  assert.equal(tasks.getTask(task.id).status, 'interrupted');
+  assert.equal(tasks.getTask(task.id).recovery.state, 'fetching');
+  // The same request returns the same task, and the account is free for other work.
+  assert.equal((await tasks.submit(name, input)).id, task.id);
+  const chat = await settled(tasks, (await tasks.submit('gemini.chat',
+    { operation: 'new', prompt: '另一个问题', requestId: 'chat-1' })).id);
+  assert.equal(chat.status, 'succeeded');
+
+  f.update({ running: 0 });
+  assert.equal((await tasks.checkPending(task.id)).outcome, 'done');
+  const done = tasks.getTask(task.id);
+  assert.deepEqual([done.status, done.error, done.remoteState, done.recovery], ['succeeded', undefined, undefined, undefined]);
+  assert.equal(done.result.researchId, researchId);
+  assert.match(done.result.reportText, /第一项更新/);
+  assert.deepEqual(tasks.lostReplies(), []);
+  assert.deepEqual(f.sends().map(r => r.op), ['plan', 'confirm', 'chat']);
+});
+
+test('the background read of a research that outlived its wait survives a restart and gives up in the end', async t => {
+  const f = fixture(t, { running: true }, { researchWaitMs: 60, lostWindowMs: 200 });
+  const first = f.boot();
+  const { id } = await settled(first.tasks, (await first.tasks.submit(name, input)).id);
+  await first.close();
+  const { tasks } = f.boot();
+  assert.equal(tasks.getTask(id).recovery.state, 'fetching');
+  await delay(250);
+  let outcome;
+  for (let attempt = 0; attempt < 3; attempt++) ({ outcome } = await tasks.checkPending(id));
+  assert.equal(outcome, 'abandoned');
+  const task = tasks.getTask(id);
+  assert.deepEqual([task.status, task.remoteState, task.recovery.state], ['interrupted', 'unknown', 'gaveUp']);
+  assert.match(task.error, /researchId=.*get 回读.*不要重发/);
+  assert.equal(f.sends().length, 2);
+});
+
+test('a confirmation settled by reconciliation while research is still running goes on being read', async t => {
+  const f = fixture(t, { mode: 'crash', failReads: true });
+  const first = f.boot();
+  const { id } = await settled(first.tasks, (await first.tasks.submit(name, input)).id);
+  await first.close();
+  f.update({ failReads: false, running: true });
+  const { tasks } = f.boot();
+  await tasks.checkPending(id);
+  const waiting = tasks.getTask(id);
+  assert.deepEqual([waiting.status, waiting.remoteState, waiting.recovery.state], ['interrupted', 'unknown', 'fetching']);
+  assert.match(waiting.error, /还在进行，稍后用 get 或 status 回读，不要重发。researchId=/);
+  assert.deepEqual(tasks.pendingSubmissions(), []);
+  f.update({ running: 0 });
+  assert.equal((await tasks.checkPending(id)).outcome, 'done');
+  assert.equal(tasks.getTask(id).status, 'succeeded');
+  assert.equal(tasks.getTask(id).result.researchState, 'completed');
+});
+
+test('a research Google ends without a report during the background read fails', async t => {
+  const f = fixture(t, { running: true }, { researchWaitMs: 60 });
+  const { tasks } = f.boot();
+  const { id } = await settled(tasks, (await tasks.submit(name, input)).id);
+  f.update({ ended: true });
+  assert.equal((await tasks.checkPending(id)).outcome, 'failed');
+  const task = tasks.getTask(id);
+  assert.deepEqual([task.status, task.remoteState, task.recovery], ['failed', 'completed', undefined]);
+  assert.match(task.error, /没能完成这次调研.*出了点问题.*不会自动重发.*researchId=/);
+  assert.deepEqual(tasks.lostReplies(), []);
 });
 
 for (const mode of ['planning', 'lost', 'crash']) {
@@ -288,13 +363,15 @@ test('no message is sent without quota, disabled billing or acceptance', async t
   assert.equal(existsSync(join(f.home, 'gemini-receipts')), false);
 });
 
-test('a plain reply instead of a plan is returned as a failed research', async t => {
+test('a plain reply instead of a plan fails the research with what Gemini said', async t => {
   const f = fixture(t, { mode: 'refuse' });
   const { tasks } = f.boot();
-  const { status, result } = await settled(tasks, (await tasks.submit(name, input)).id);
-  assert.equal(status, 'succeeded');
-  assert.equal(result.researchState, 'failed');
-  assert.equal(result.notice, '请补充范围');
+  const task = await settled(tasks, (await tasks.submit(name, input)).id);
+  assert.deepEqual([task.status, task.remoteState, task.retryable], ['failed', 'completed', false]);
+  assert.match(task.error, /没能完成这次调研（Gemini 回复：请补充范围）.*researchId=/);
+  assert.equal(task.progress.researchState, 'failed');
+  assert.ok(task.progress.researchId);
+  assert.deepEqual(tasks.lostReplies(), []);
   assert.equal(f.sends().length, 1);
 });
 
