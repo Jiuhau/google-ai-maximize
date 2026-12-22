@@ -5,8 +5,12 @@ The canvas sits in candidate[30], one entry per canvas:
 Source: ntthanh2603/gemini-web-to-api@766a3e5 gemini_canvas.go.
 A presentation (kind 15, seen 2026-12-22) leaves content empty and carries
 [plain HTML, HTML with viewer scripts] in slot 19.
+Gemini may abandon a canvas halfway and start over in a second one within the same
+reply (seen 2026-12-22). Both stay listed, oldest first; slot 34 was False on the
+abandoned one and True on every finished one.
 """
 
+import json
 import re
 
 from gemini_webapi.utils import get_nested_value
@@ -60,14 +64,64 @@ def source(item):
     return ""
 
 
-def entry(frames):
-    """The newest canvas entry. Canvas content is streamed in some frames only."""
-    for frame in reversed(frames):
-        found = [item for item in (get_nested_value(frame, [30]) or [])
-                 if isinstance(item, list) and source(item)]
-        if found:
-            return found[0]
-    return None
+def entries(frames):
+    """Latest state of every canvas, oldest canvas first. Only some frames carry content."""
+    found = {}
+    for frame in frames:
+        for index, item in enumerate(get_nested_value(frame, [30]) or []):
+            if isinstance(item, list) and source(item):
+                found[get_nested_value(item, [0]) or index] = item
+    return list(found.values())
+
+
+def whole_html(content):
+    text = content.lower()
+    if "<html" in text:
+        return "</html" in text
+    # A fragment: no open script or style, and not cut inside a tag.
+    return (all(text.rfind(f"<{tag}") <= text.rfind(f"</{tag}") for tag in ("script", "style"))
+            and not re.search(r"<[a-z/][^<>]*$", text))
+
+
+def complete(item):
+    """Whether nothing shows that this canvas was cut off."""
+    if get_nested_value(item, [34]) is False:
+        return False
+    raw = source(item).strip()
+    if raw.startswith("```") and raw.count("```") % 2:
+        return False
+    canvas = describe(item)
+    if is_html(canvas):
+        return whole_html(canvas["content"])
+    if canvas["language"] == "json":
+        try:
+            json.loads(canvas["content"])
+        except ValueError:
+            return False
+    return True
+
+
+def is_html(canvas):
+    return (canvas["language"] == "html"
+            or canvas["content"].lstrip().lower().startswith(("<!doctype html", "<html")))
+
+
+def pick(frames, html=False):
+    """(canvas entry, whether it is complete), or None without any canvas.
+
+    The newest canvas counts; if it was cut off, an earlier complete one in the same
+    language does. `html` prefers web pages over companion files.
+    """
+    found = entries(frames)
+    if html:
+        found = [item for item in found if is_html(describe(item))] or found
+    if not found:
+        return None
+    if get_nested_value(frames[-1], [8, 0]) not in (None, 2):  # the reply itself is unfinished
+        return found[-1], False
+    language = describe(found[-1])["language"]
+    whole = [item for item in found if describe(item)["language"] == language and complete(item)]
+    return (whole[-1], True) if whole else (found[-1], False)
 
 
 def describe(item):
@@ -87,9 +141,12 @@ def describe(item):
 
 
 async def collect(ctx, turn, meta):
-    item = entry(turn.frames)
-    if not item:
+    found = pick(turn.frames, html=meta.get("kind") == "app")
+    if not found:
         return None
+    item, whole = found
+    if not whole:
+        return dict(media.INCOMPLETE)
     canvas = describe(item)
     content = canvas.pop("content")
     extension = EXTENSIONS.get(canvas["language"])
