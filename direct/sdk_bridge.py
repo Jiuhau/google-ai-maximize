@@ -1,14 +1,15 @@
 """One process, one SDK session. All 2.1.1-specific isolation lives here."""
 
 import asyncio
+import os
 import time
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from importlib import import_module
 from importlib.metadata import version
 from unittest.mock import patch
-from types import SimpleNamespace
+from urllib.parse import urlsplit
 
-from vault import Failure, login_required
+from vault import Failure, login_required, session_set, split_key
 
 if version("gemini-webapi") != "2.1.1":
     raise Failure("SDK_VERSION", "Install the locked direct environment.")
@@ -25,11 +26,21 @@ sdk = import_module("gemini_webapi.client")
 rotation = import_module("gemini_webapi.utils.rotate_1psidts")
 
 
+def google_proxy():
+    """Project proxy for Google requests only: GAM_PROXY, else HTTPS_PROXY, else direct."""
+    for key in ("GAM_PROXY", "HTTPS_PROXY", "https_proxy"):
+        value = os.getenv(key, "").strip()
+        if value:
+            if urlsplit(value).scheme not in ("http", "https", "socks5", "socks5h"):
+                raise Failure("INVALID_PROXY", "代理地址无效，请检查 GAM_PROXY。")
+            return value
+    return None
+
+
 class BoundSession(AsyncSession):
     sent = False
     before_post = None
     rejected = None
-    allow_rotation = False
 
     async def request(self, method, url, **kwargs):
         # Reject preflight/guest fallback before network I/O. No redirect may
@@ -45,8 +56,6 @@ class BoundSession(AsyncSession):
                 self.rejected = exc
                 raise
             self.sent = True
-        elif self.allow_rotation and (method, url) == ("POST", Endpoint.ROTATE_COOKIES):
-            pass
         elif (method, url) not in (("GET", Endpoint.INIT), ("POST", Endpoint.BATCH_EXEC)):
             raise AuthError()
         kwargs["allow_redirects"] = False
@@ -105,7 +114,11 @@ async def authenticated(state):
         patch.object(rotation, "_get_cookies_cache_path", lambda *a, **kw: None),
         patch.object(sdk, "save_cookies", lambda *a, **kw: None),
     ):
-        client = DirectClient(secure_1psid=state["sid"], secure_1psidts=state["timestamp"])
+        client = DirectClient(secure_1psid=state["sid"], secure_1psidts=state["timestamp"],
+                              proxy=google_proxy())
+        for key, value in session_set(state).items():  # full device-bound session set
+            name, domain = split_key(key)
+            client._cookies.set(name, value, domain=domain, secure=True)
         try:
             try:
                 async with asyncio.timeout(35):
@@ -117,30 +130,6 @@ async def authenticated(state):
         finally:
             with suppress(Exception):
                 await client.close()
-
-
-async def refresh_timestamp(state):
-    """One SDK rotation, with no shared browser lookup or plaintext cache."""
-    async with BoundSession(timeout=10) as session:
-        session.allow_rotation = True
-        session.cookies.set("__Secure-1PSID", state["sid"], domain=".google.com", secure=True)
-        if state["timestamp"]:
-            session.cookies.set("__Secure-1PSIDTS", state["timestamp"], domain=".google.com", secure=True)
-        with (
-            patch.object(rotation, "_get_cookies_cache_path", lambda *a, **kw: SimpleNamespace(is_file=lambda: False)),
-            patch.object(rotation, "save_cookies", lambda *a, **kw: None),
-        ):
-            try:
-                async with asyncio.timeout(12):
-                    timestamp = await rotation.rotate_1psidts(session)
-            except Exception:
-                return None
-            if session.cookies.get("__Secure-1PSID", domain=".google.com") != state["sid"]:
-                return None
-            if timestamp:
-                expiry = next((cookie.expires for cookie in session.cookies.jar
-                               if cookie.name == "__Secure-1PSIDTS" and cookie.domain == ".google.com"), None)
-                return timestamp, expiry
 
 
 @asynccontextmanager
@@ -159,17 +148,14 @@ async def authenticated_account(vault, state):
 
         expires = state.get("timestampExpires")
         expired = type(expires) in (int, float) and 0 < expires <= time.time()
-        client = None if expired else await checked(state)
+        # Legacy vaults hold only sid/timestamp, which Google rejects for device-bound
+        # sessions. Re-read the whole set from the dedicated profile instead.
+        legacy = bool(state.get("dedicatedBrowser")) and not state.get("cookies")
+        client = None if expired or legacy else await checked(state)
         candidate = state
         if client is None:
             if not state.get("dedicatedBrowser"):
                 raise login_required()
-            refreshed = await refresh_timestamp(state)
-            if refreshed:
-                candidate = vault.credentials(state["sid"], *refreshed)
-                client = await checked(candidate)
-
-        if client is None:
             from dedicated_browser import collect
             try:
                 candidate = vault.credentials(*await collect(vault))
@@ -182,12 +168,22 @@ async def authenticated_account(vault, state):
                 state["loginRequired"] = True
                 vault.save(state)
                 raise login_required() from None
-        # Normal SDK responses can also supply a newly rotated timestamp.
-        timestamp = client.cookies.get("__Secure-1PSIDTS", domain=".google.com")
-        if state.get("dedicatedBrowser") and timestamp and timestamp != candidate["timestamp"]:
-            expiry = next((cookie.expires for cookie in client.cookies.jar
-                           if cookie.name == "__Secure-1PSIDTS" and cookie.domain == ".google.com"), None)
-            candidate = vault.credentials(candidate["sid"], timestamp, expiry)
+        # Responses may carry newer values for cookies we already hold. Rotation by
+        # the SDK alone is not relied on (device binding); this only keeps what Google sent.
+        if state.get("dedicatedBrowser") and candidate.get("cookies"):
+            current = {}
+            for key in candidate["cookies"]:
+                name, domain = split_key(key)
+                with suppress(Exception):
+                    current[key] = client.cookies.get(name, domain=domain)
+            current = {name: value for name, value in current.items() if value}
+            if current and current != candidate["cookies"] and "__Secure-1PSID" in current:
+                timestamp = current.get("__Secure-1PSIDTS", candidate["timestamp"])
+                expiry = candidate.get("timestampExpires")
+                if timestamp != candidate["timestamp"]:
+                    expiry = next((cookie.expires for cookie in client.cookies.jar
+                                   if cookie.name == "__Secure-1PSIDTS" and cookie.domain == ".google.com"), None)
+                candidate = vault.credentials(candidate["sid"], timestamp, expiry, current)
         if candidate != state:
             vault.save(candidate)
             state.clear()

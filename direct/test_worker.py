@@ -179,7 +179,7 @@ class DirectTests(unittest.TestCase):
               patch.object(sys.stderr, "isatty", return_value=True),
               patch("builtins.input", return_value="YES"),
               patch("dedicated_browser.interactive_login") as browser,
-              patch("dedicated_browser.collect", new=AsyncMock(return_value=("fixture-sid", "fixture-ts", None))) as collect,
+              patch("dedicated_browser.collect", new=AsyncMock(return_value=("fixture-sid", "fixture-ts", None, {"__Secure-1PSID": "fixture-sid", "__Secure-1PSIDTS": "fixture-ts", "__Secure-1PSIDRTS": "fixture-rts"}))) as collect,
               patch.object(login.getpass, "getpass") as hidden):
             login.login()
         vault = Vault("personal")
@@ -187,6 +187,8 @@ class DirectTests(unittest.TestCase):
         self.assertTrue(saved["dedicatedBrowser"])
         self.assertEqual(saved["sid"], "fixture-sid")
         self.assertEqual(saved["timestamp"], "fixture-ts")
+        self.assertEqual(saved["cookies"]["__Secure-1PSIDRTS"], "fixture-rts")
+        self.assertNotIn(b"fixture-rts", vault.path.read_bytes())
         self.assertNotIn(b"fixture-sid", vault.path.read_bytes())
         self.assertFalse(self.wire.posts)
         browser.assert_called_once()
@@ -212,67 +214,79 @@ class DirectTests(unittest.TestCase):
             vault.save(self.state)
         return vault
 
-    def test_sdk_rotation_precedes_browser_and_preserves_binding(self):
+    FULL = {"__Secure-1PSID": "sid-x", "__Secure-1PSIDTS": "ts-x", "__Secure-1PSIDRTS": "rts-x",
+            "__Secure-3PAPISID": "p3-x",
+            "gemini.google.com|__Secure-OSID": "osid-x"}
+
+    def collected(self, ts="browser-ts"):
+        cookies = dict(self.FULL, **{"__Secure-1PSID": self.state["sid"], "__Secure-1PSIDTS": ts})
+        return self.state["sid"], ts, None, cookies
+
+    def test_legacy_vault_is_refetched_from_dedicated_profile(self):
         vault = self.dedicated()
-        self.wire.mode = "expired"
+        seen = []
 
         async def request(session, method, url, **kwargs):
-            if url == Endpoint.ROTATE_COOKIES:
-                self.assertEqual(method, "POST")
-                self.assertFalse(kwargs["allow_redirects"])
-                session.cookies.set("__Secure-1PSIDTS", "new-timestamp", domain=".google.com", secure=True)
-                self.wire.mode = "ok"
-                return Response("")
+            seen.append(sorted(c.name for c in session.cookies.jar))
             return await self.wire.request(method, url, **kwargs)
 
         with (patch.object(AsyncSession, "request", request),
-              patch("dedicated_browser.collect", new=AsyncMock()) as collect):
+              patch("dedicated_browser.collect", new=AsyncMock(return_value=self.collected())) as browser):
             result = self.call()["result"]
         self.assertEqual(result["identity"], self.state["identity"])
-        self.assertEqual(vault.load()["timestamp"], "new-timestamp")
-        self.assertFalse(list(self.home.rglob(".cached*")))
-        collect.assert_not_awaited()
+        browser.assert_awaited_once()
+        saved = vault.load()
+        self.assertEqual(saved["timestamp"], "browser-ts")
+        self.assertEqual(set(saved["cookies"]), set(self.FULL))
+        names = {k.split("|")[-1] for k in self.FULL}
+        self.assertTrue(all(names <= set(n) for n in seen))
         self.assertFalse(self.wire.posts)
 
-    def test_browser_renewal_once_then_readonly_authentication(self):
+    def test_full_cookie_set_sent_without_browser_when_still_valid(self):
         vault = self.dedicated()
+        self.state["cookies"] = dict(self.FULL, **{"__Secure-1PSID": self.state["sid"],
+                                                   "__Secure-1PSIDTS": self.state["timestamp"]})
+        with vault.locked():
+            vault.save(self.state)
+        with patch("dedicated_browser.collect", new=AsyncMock()) as browser:
+            self.assertTrue(self.call()["result"]["authenticated"])
+        browser.assert_not_awaited()
+
+    def test_expired_session_uses_browser_once_not_sdk_rotation(self):
+        vault = self.dedicated()
+        self.state["cookies"] = dict(self.FULL, **{"__Secure-1PSID": self.state["sid"]})
+        with vault.locked():
+            vault.save(self.state)
         self.wire.mode = "expired"
 
         async def collect(_):
             self.wire.mode = "ok"
-            return self.state["sid"], "browser-ts"
+            return self.collected()
 
-        with (patch("sdk_bridge.refresh_timestamp", new=AsyncMock(return_value=None)) as rotate,
-              patch("dedicated_browser.collect", side_effect=collect) as browser):
+        with patch("dedicated_browser.collect", side_effect=collect) as browser:
             result = self.call()["result"]
         self.assertEqual(result["identity"], self.state["identity"])
-        self.assertEqual(vault.load()["timestamp"], "browser-ts")
-        rotate.assert_awaited_once()
+        self.assertNotIn(Endpoint.ROTATE_COOKIES, self.wire.calls)
         browser.assert_awaited_once()
         self.assertFalse(self.wire.posts)
 
-    def test_known_expired_timestamp_refreshes_even_if_sid_still_authenticates(self):
+    def test_known_expired_timestamp_goes_to_browser(self):
         vault = self.dedicated()
         self.state["timestampExpires"] = 1
         with vault.locked():
             vault.save(self.state)
-        with (patch("sdk_bridge.refresh_timestamp", new=AsyncMock(return_value=("fresh-ts", 4e9))) as rotate,
-              patch("dedicated_browser.collect", new=AsyncMock()) as browser):
+        with patch("dedicated_browser.collect", new=AsyncMock(return_value=self.collected("fresh-ts"))) as browser:
             self.assertTrue(self.call()["result"]["authenticated"])
-        rotate.assert_awaited_once()
-        browser.assert_not_awaited()
-        self.assertEqual(vault.load()["timestampExpires"], 4e9)
+        browser.assert_awaited_once()
         self.assertEqual(vault.load()["timestamp"], "fresh-ts")
         self.assertFalse(self.wire.posts)
 
     def test_invalid_browser_session_stops_until_interactive_login(self):
         vault = self.dedicated()
         self.wire.mode = "expired"
-        with (patch("sdk_bridge.refresh_timestamp", new=AsyncMock(return_value=None)) as rotate,
-              patch("dedicated_browser.collect", new=AsyncMock(return_value=(self.state["sid"], "stale"))) as browser):
+        with patch("dedicated_browser.collect", new=AsyncMock(return_value=self.collected("stale"))) as browser:
             for _ in range(2):
                 self.assertEqual(self.call()["error"]["code"], "LOGIN_REQUIRED")
-            rotate.assert_awaited_once()
             browser.assert_awaited_once()
         self.assertTrue(vault.load()["loginRequired"])
         self.assertEqual(vault.load()["timestamp"], self.state["timestamp"])
@@ -281,13 +295,26 @@ class DirectTests(unittest.TestCase):
     def test_browser_different_session_cannot_replace_existing_binding(self):
         vault = self.dedicated()
         self.wire.mode = "expired"
-        with (patch("sdk_bridge.refresh_timestamp", new=AsyncMock(return_value=None)),
-              patch("dedicated_browser.collect", new=AsyncMock(return_value=("other-sid", "other-ts")))):
+        other = ("other-sid", "other-ts", None, {"__Secure-1PSID": "other-sid", "__Secure-1PSIDTS": "other-ts"})
+        with patch("dedicated_browser.collect", new=AsyncMock(return_value=other)):
             self.assertEqual(self.call()["error"]["code"], "LOGIN_REQUIRED")
         saved = vault.load()
         for field in ("identity", "sid", "timestamp", "chats", "pending"):
             self.assertEqual(saved[field], self.state[field])
         self.assertFalse(self.wire.posts)
+
+    def test_google_proxy_precedence(self):
+        import sdk_bridge
+        with patch.dict(os.environ, {"GAM_PROXY": "http://127.0.0.1:7897", "HTTPS_PROXY": "http://127.0.0.1:1"}):
+            self.assertEqual(sdk_bridge.google_proxy(), "http://127.0.0.1:7897")
+        env = {k: v for k, v in os.environ.items() if k.upper() not in ("GAM_PROXY", "HTTPS_PROXY")}
+        with patch.dict(os.environ, env, clear=True):
+            self.assertIsNone(sdk_bridge.google_proxy())
+            with patch.dict(os.environ, {"HTTPS_PROXY": "http://127.0.0.1:2"}):
+                self.assertEqual(sdk_bridge.google_proxy(), "http://127.0.0.1:2")
+            with patch.dict(os.environ, {"GAM_PROXY": "not a proxy"}):
+                with self.assertRaises(Failure):
+                    sdk_bridge.google_proxy()
 
     def test_two_turns_and_isolation(self):
         first = self.call(self.new)["result"]

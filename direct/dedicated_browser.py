@@ -9,7 +9,7 @@ from contextlib import suppress
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from vault import Failure, login_required, valid
+from vault import HOST, Failure, login_required, valid
 
 GEMINI = "https://gemini.google.com/"
 BROWSERS = {
@@ -158,26 +158,37 @@ class CDP:
 
 
 def session_cookies(cookies):
+    """Root .google.com and host-only gemini.google.com __Secure-* session set.
+
+    Chrome's device-bound session needs the whole set, including the host-only
+    __Secure-OSID; sid/timestamp alone are redirected to the login page.
+    """
     values = {}
     expires = None
     for cookie in cookies:
         name = cookie.get("name")
-        if (name not in ("__Secure-1PSID", "__Secure-1PSIDTS")
-                or cookie.get("domain") != ".google.com" or cookie.get("path") != "/"
+        value = cookie.get("value")
+        domain = cookie.get("domain")
+        if (not isinstance(name, str) or not re.fullmatch(r"__Secure-[A-Za-z0-9_-]{1,64}", name)
+                or domain not in (".google.com", HOST) or cookie.get("path") != "/"
                 or not cookie.get("secure") or cookie.get("partitionKey")
-                or not valid(cookie.get("value"))):
+                or not valid(value)):
             continue
         expiry = cookie.get("expires", -1)
         if type(expiry) in (int, float) and 0 < expiry <= time.time():
             continue
-        if name in values and values[name] != cookie["value"]:
+        key = name if domain == ".google.com" else f"{HOST}|{name}"
+        if key in values and values[key] != value:
             raise login_required()
-        values[name] = cookie["value"]
-        if name == "__Secure-1PSIDTS":
+        if (key not in ("__Secure-1PSID", "__Secure-1PSIDTS")
+                and any(not 33 <= ord(c) <= 126 or c in ';,"' for c in value)):
+            continue  # unusable extras are dropped; sid/ts are validated by the vault
+        values[key] = value
+        if key == "__Secure-1PSIDTS":
             expires = expiry
     if "__Secure-1PSID" not in values:
         raise login_required()
-    return values["__Secure-1PSID"], values.get("__Secure-1PSIDTS", ""), expires
+    return values["__Secure-1PSID"], values.get("__Secure-1PSIDTS", ""), expires, values
 
 
 async def collect(vault):

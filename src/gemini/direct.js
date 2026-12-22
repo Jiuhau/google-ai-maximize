@@ -12,7 +12,7 @@ const worker = join(root, 'direct', 'worker.py');
 const chat = 'gemini.chat';
 const operations = ['new', 'continue'];
 const limit = 8 * 1024 * 1024;
-const environmentKeys = /^(systemroot|windir|path|temp|tmp|userprofile|appdata|localappdata|programdata|programfiles|programfiles\(x86\)|comspec|pathext|https?_proxy|all_proxy|no_proxy|ssl_cert_file|ssl_cert_dir)$/i;
+const environmentKeys = /^(systemroot|windir|path|temp|tmp|userprofile|appdata|localappdata|programdata|programfiles|programfiles\(x86\)|comspec|pathext|gam_proxy|https?_proxy|all_proxy|no_proxy|ssl_cert_file|ssl_cert_dir)$/i;
 const workerCodes = new Map([
   ['BINDING_CHANGED', 'IDENTITY_MISMATCH'], ['QUOTA_UNAVAILABLE', 'QUOTA_UNKNOWN'],
   ['PENDING', 'DUPLICATE_SUBMISSION'], ['DUPLICATE', 'DUPLICATE_SUBMISSION'],

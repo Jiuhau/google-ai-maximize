@@ -50,18 +50,29 @@ class BrowserTests(unittest.TestCase):
             browser.browser_profile(Vault("PERSONAL"))
         self.assertEqual(error.exception.error["code"], "INVALID_PROFILE")
 
-    def test_filter_only_sdk_root_google_session(self):
+    def test_filter_only_root_google_secure_session_set(self):
         sid = dict(name="__Secure-1PSID", domain=".google.com", path="/", secure=True, value="sid")
         ts = dict(sid, name="__Secure-1PSIDTS", value="timestamp")
-        self.assertEqual(browser.session_cookies([
-            sid, ts, dict(sid, domain=".evilgoogle.com", value="other"),
-            dict(sid, domain="gemini.google.com", value="other"),
+        rts = dict(sid, name="__Secure-1PSIDRTS", value="rts")
+        p3 = dict(sid, name="__Secure-3PAPISID", value="p3")
+        osid = dict(sid, name="__Secure-OSID", domain="gemini.google.com", value="osid")
+        result = browser.session_cookies([
+            sid, ts, rts, p3, osid, dict(sid, name="_ga", value="analytics"),
+            dict(sid, name="SID", value="legacy"),
+            dict(sid, domain=".evilgoogle.com", value="other"),
+            dict(sid, domain="other.google.com", value="other"),
+            dict(osid, name="OSID", value="plain"),
             dict(sid, path="/other", value="other"), dict(sid, secure=False, value="other"),
             dict(sid, partitionKey={"topLevelSite": "https://other.test"}, value="other"),
-            dict(sid, name="other", value="other"),
-        ]), ("sid", "timestamp", -1))
-        self.assertEqual(browser.session_cookies([sid]), ("sid", "", None))
-        self.assertEqual(browser.session_cookies([sid, dict(ts, expires=1)]), ("sid", "", None))
+            dict(sid, name="__Secure-1PSIDCC", value="bad;value"),
+            dict(sid, name="__Secure-OLD", value="old", expires=1),
+        ])
+        self.assertEqual(result[:3], ("sid", "timestamp", -1))
+        self.assertEqual(result[3], {"__Secure-1PSID": "sid", "__Secure-1PSIDTS": "timestamp",
+                                     "__Secure-1PSIDRTS": "rts", "__Secure-3PAPISID": "p3",
+                                     "gemini.google.com|__Secure-OSID": "osid"})
+        self.assertEqual(browser.session_cookies([sid]), ("sid", "", None, {"__Secure-1PSID": "sid"}))
+        self.assertEqual(browser.session_cookies([sid, dict(ts, expires=1)])[:3], ("sid", "", None))
         for cookies in ([], [ts], [sid, dict(sid, value="ambiguous")]):
             with self.assertRaises(Failure) as error:
                 browser.session_cookies(cookies)

@@ -25,6 +25,7 @@ async function fixture(t, mode = 'ok', timeoutMs = 5000) {
       assert.match(args[1], /direct[\\/]worker\.py$/);
       assert.equal(args.length, 2);
       assert.equal(options.env.GAM_HOME, home);
+      assert.equal(options.env.GAM_PROXY, process.env.GAM_PROXY);
       assert.equal(options.shell, false);
       assert.equal(options.stdio[2], 'ignore');
       return spawn(process.execPath, ['-e', `
@@ -272,3 +273,12 @@ for (const [mode, code, expectedLaunches, change] of [
     await assert.rejects(direct.verifyTwoTurns(account, async () => assert.fail()));
   });
 }
+
+test('GAM_PROXY is forwarded to the worker environment', async t => {
+  const old = process.env.GAM_PROXY;
+  process.env.GAM_PROXY = 'http://127.0.0.1:7897';
+  t.after(() => { if (old === undefined) delete process.env.GAM_PROXY; else process.env.GAM_PROXY = old; });
+  const { direct } = await fixture(t, 'login');
+  await assert.rejects(direct.execute(account, 'gemini.chat', input, { taskId: 'task-1', beforeSend() { assert.fail(); } }),
+    { code: 'LOGIN_REQUIRED' });
+});

@@ -17,9 +17,11 @@ uv sync --frozen --project direct --python 3.13
 
 双击 `direct-check.cmd` 查看专用登录、5 小时与每周余额、额外扣费状态。终端自动检查用 `.\direct-check.cmd --check`，结束后立即返回。检查不登记账号、安装依赖、启用工具或发送消息。
 
+Google 请求使用项目自有代理 `GAM_PROXY`（未设置时沿用 `HTTPS_PROXY`，都没有则直连）；`direct-check.cmd` 在未设置 `GAM_PROXY` 时默认 `http://127.0.0.1:7897`（本机 Clash），只作用于 Google 请求，连接专用浏览器的本机调试端口不走代理。
+
 首次登录在本机交互终端运行 `.\direct-check.cmd --login`。输入 YES 确认后，服务使用本机 Chrome（未安装时使用 Edge）打开自己的专用浏览器目录。本人登录 Gemini，关闭该专用窗口后回到终端按回车。程序随后无界面启动同一目录，使用仅绑定本机回环地址的随机调试端口读取 SDK 所需会话，关闭浏览器，只读核对认证状态及模型，成功后通过当前 Windows 用户 DPAPI 加密保存。此过程无需复制凭据或发送消息。
 
-默认账号别名为 `personal`，快捷入口使用隔离数据目录 `%LOCALAPPDATA%\Google AI Maximize Direct`，优先采用已设置的绝对 `GAM_HOME`。专用浏览器数据在该目录的 `direct\browser-profiles\personal\data`。服务、账号管理、登录、检查及验收须使用同一 Windows 用户和同一目录。会话失效时先尝试 SDK 刷新，再使用专用目录重新获取；仍失效则报告 `LOGIN_REQUIRED`，请重新执行登录命令。若会话身份改变，使用新别名重新登记，以保护既有会话和未决请求。
+默认账号别名为 `personal`，快捷入口使用隔离数据目录 `%LOCALAPPDATA%\Google AI Maximize Direct`，优先采用已设置的绝对 `GAM_HOME`。专用浏览器数据在该目录的 `direct\browser-profiles\personal\data`。服务、账号管理、登录、检查及验收须使用同一 Windows 用户和同一目录。会话失效时直接使用专用目录无界面重新获取（Chrome 的设备绑定会话需要整套 `__Secure-*` 会话 cookie，仅 1PSID/1PSIDTS 会被 Google 重定向到登录页，所以保存并发送整套，不保存 `_ga` 等无关项；不再依赖 SDK 单独轮换 1PSIDTS）。旧格式（只有两项）的保存会在下次使用时自动重取；仍失效则报告 `LOGIN_REQUIRED`，请重新执行登录命令。若会话身份改变，使用新别名重新登记，以保护既有会话和未决请求。
 
 本人已有专用授权且只读检查通过后，在对应服务停止时运行 `.\direct-check.cmd --verify`（同等命令为 `node direct/verify.mjs personal`）。只在交互式终端明确确认后，使用固定的随机数字提示最多发送两轮，期间每轮重新核对专用绑定、余额和费用。两轮回答匹配时返回记录编号，记录保存在本机私有目录；中途失败也保留已有证据，首次发送后任一窗口耗尽即停止。重复尝试会停止，需要本人核对。该命令不登记或启用账号。
 
