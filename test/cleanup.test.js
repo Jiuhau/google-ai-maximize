@@ -278,6 +278,30 @@ test('conversations in use, unresolved, rebound or holding a reminder are left a
   assert.match(skipped().c_busy, /不在配置/);
 });
 
+test('music and video still waiting for a result keep their conversation', async t => {
+  const f = await fixture(t);
+  await f.chat('bind'); // records which sign-in the alias stands for
+  const open = (id, mediaState) => f.sent(id, 'gemini.video', 'generate', { after: 'c_' + id, status: 'interrupted',
+    progress: { videoId: 'c_' + id, externalConversationId: 'c_' + id, mediaState } });
+  for (const [id, mediaState] of [['late', 'generating'], ['unread', 'unknown'], ['undownloaded', 'downloadFailed'],
+    ['refused', 'generating']]) open(id, mediaState);
+  const ids = ['c_late', 'c_unread', 'c_undownloaded', 'c_refused'];
+  const waiting = await f.tasks.removeConversations({ ids });
+  assert.deepEqual(f.statuses(waiting), Object.fromEntries(ids.map(id => [id, 'skipped'])));
+  assert.match(waiting.conversations[0].reason, /get 回读/);
+  assert.deepEqual(f.deletions(), []);
+
+  // A later read that reaches an answer, a file or a refusal, releases the conversation.
+  f.store.save({ id: 'read-late', tool: 'gemini.video', status: 'succeeded', accountId: 'alpha',
+    createdAt: new Date().toISOString(), input: { operation: 'get', videoId: 'c_late' },
+    result: { externalConversationId: 'c_late', mediaState: 'completed' } });
+  f.store.save({ id: 'read-refused', tool: 'gemini.video', status: 'failed', accountId: 'alpha',
+    createdAt: new Date().toISOString(), input: { operation: 'get', videoId: 'c_refused' },
+    progress: { externalConversationId: 'c_refused', mediaState: 'failed' } });
+  assert.deepEqual(f.statuses(planCleanup(f.home, { ids })),
+    { c_late: 'deletable', c_refused: 'deletable', c_undownloaded: 'skipped', c_unread: 'skipped' });
+});
+
 test('reading an object whose conversation was deleted says why', async t => {
   const f = await fixture(t);
   await f.chat('one');

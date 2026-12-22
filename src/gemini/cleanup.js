@@ -181,6 +181,9 @@ export function planCleanup(home, selector = {}, options) {
   const busy = new Set();
   const unresolved = new Set();
   const openSchedules = new Set();
+  // Music and video: a file may still arrive until some task saw the file or Google's refusal.
+  const awaiting = new Set();
+  const answered = new Set();
   const pending = new Set(tables.pending.map(row => row.taskId));
   for (const task of tasks) {
     const cids = touched(task, records);
@@ -191,6 +194,9 @@ export function planCleanup(home, selector = {}, options) {
     for (const found of entries) {
       if (!cids.has(found.id) || found.accountId !== task.accountId) continue;
       found.taskIds.add(task.id);
+      const media = task.result?.mediaState ?? task.progress?.mediaState;
+      if (['completed', 'failed'].includes(media)) answered.add(found.id);
+      else if (['generating', 'unknown', 'downloadFailed'].includes(media)) awaiting.add(found.id);
       if (answering[task.tool]?.includes(task.input?.operation) && task.result?.turnId) {
         found.turnIds.add(task.result.turnId);
       }
@@ -219,6 +225,7 @@ export function planCleanup(home, selector = {}, options) {
     if (busy.has(found.id)) return skip('还有任务在用这个对话');
     if (unresolved.has(found.id)) return skip('有结果未决的请求，先核对');
     if (openSchedules.has(found.id)) return skip('对话里的定时任务还没删除');
+    if (awaiting.has(found.id) && !answered.has(found.id)) return skip('音乐或视频还没有结果，先用 get 回读');
     return { status: 'deletable', attempted: Boolean(removal) };
   }
 
