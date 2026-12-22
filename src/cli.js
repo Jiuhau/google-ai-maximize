@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { parseArgs } from 'node:util';
 
 const usage = [
   'tools [--available]',
@@ -11,6 +12,7 @@ const usage = [
   'get <id>',
   'list',
   'cancel <id>',
+  'cleanup [--ids <id,id>] [--account <alias>] [--from <time>] [--to <time>] [--apply]',
   'status',
   'help',
 ].join('\n');
@@ -41,12 +43,15 @@ async function parseInput(input) {
   }
 }
 
-async function readConnection() {
-  const home = process.env.GAM_HOME || path.join(
+function dataHome() {
+  return path.resolve(process.env.GAM_HOME || path.join(
     process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
     'Google AI Maximize',
-  );
-  const connectionFile = path.resolve(home, 'connection.json');
+  ));
+}
+
+async function readConnection() {
+  const connectionFile = path.join(dataHome(), 'connection.json');
 
   let connection;
   try {
@@ -62,6 +67,40 @@ async function readConnection() {
     throw new Error('Invalid connection.json.');
   }
   return { url, token, connectionFile };
+}
+
+// Lists the Gemini conversations this service opened; deletes them only with --apply and a range.
+async function cleanup(args) {
+  let values;
+  try {
+    ({ values } = parseArgs({ args, options: {
+      ids: { type: 'string' }, account: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' },
+      apply: { type: 'boolean' },
+    } }));
+  } catch {
+    throw invalidCommand();
+  }
+  const selector = {
+    ...(values.ids !== undefined && { ids: values.ids.split(',').map(id => id.trim()).filter(Boolean) }),
+    ...(values.account !== undefined && { accountId: values.account }),
+    ...(values.from !== undefined && { from: values.from }),
+    ...(values.to !== undefined && { to: values.to }),
+  };
+  // Loaded on demand: the other commands only talk to the service.
+  const { cleanupReport, parseSelector, planCleanup } = await import('./gemini/cleanup.js');
+  parseSelector(selector, { apply: values.apply });
+  let result;
+  if (values.apply) {
+    // The running service holds the account sessions, so it does the deleting.
+    const connection = await readConnection();
+    result = redact(await request(connection, 'POST', '/conversations/delete', selector), connection.token);
+  } else {
+    // A dry run only reads the service's local records, whether or not it is running.
+    result = cleanupReport(planCleanup(dataHome(), selector), { dryRun: true });
+  }
+  console.log(JSON.stringify(result, null, 2));
+  if (result.summary?.failed) process.exitCode = 1;
+  return result;
 }
 
 function redact(value, token) {
@@ -134,6 +173,8 @@ export async function runCli(argv) {
     console.log(JSON.stringify(result));
     return result;
   }
+
+  if (command === 'cleanup') return cleanup(argv.slice(1));
 
   let method = 'GET';
   let endpoint;
