@@ -17,7 +17,7 @@ uv sync --frozen --project direct --python 3.13
 
 双击 `direct-check.cmd` 查看专用登录、5 小时与每周余额、额外扣费状态。终端自动检查用 `.\direct-check.cmd --check`，结束后立即返回。检查不登记账号、安装依赖、启用工具或发送消息。
 
-Google 请求使用项目自有代理 `GAM_PROXY`（未设置时沿用 `HTTPS_PROXY`，都没有则直连）；`direct-check.cmd` 在未设置 `GAM_PROXY` 时默认 `http://127.0.0.1:7897`（本机 Clash），只作用于 Google 请求，连接专用浏览器的本机调试端口不走代理。
+Google 请求使用项目自有代理 `GAM_PROXY`（未设置时沿用 `HTTPS_PROXY`，都没有则直连）；`direct-check.cmd` 在未设置 `GAM_PROXY` 时默认 `http://127.0.0.1:7897`（本机 Clash），只作用于 Google 请求，专用浏览器用同一代理（`--proxy-server`，不带账号密码，系统代理关闭时也能登录），连接专用浏览器的本机调试端口不走代理。
 
 首次登录在本机交互终端运行 `.\direct-check.cmd --login`。输入 YES 确认后，服务使用本机 Chrome（未安装时使用 Edge）打开自己的专用浏览器目录。本人登录 Gemini，关闭该专用窗口后回到终端按回车。程序随后无界面启动同一目录，使用仅绑定本机回环地址的随机调试端口读取 SDK 所需会话，关闭浏览器，只读核对认证状态及模型，成功后通过当前 Windows 用户 DPAPI 加密保存。此过程无需复制凭据或发送消息。
 
@@ -93,7 +93,7 @@ node src/accounts-cli.js prioritize demo
 node src/accounts-cli.js revoke demo gemini.chat new
 ```
 
-enable/disable 控制账号资格；prioritize 将该账号移至首位。未指定账号的新任务选择第一个符合资格的账号，接单后固定所属账号；更换绑定使用新别名。完成账号管理后重新启动服务，另一个相同数据目录的终端可以管理池和工具开关。
+enable/disable 控制账号资格；prioritize 将该账号移至首位。未指定账号的新任务在符合资格的账号中选择剩余额度最多的一个（相同时靠前者优先），接单后固定所属账号；更换绑定使用新别名。完成账号管理后重新启动服务，另一个相同数据目录的终端可以管理池和工具开关。
 
 ```powershell
 node src/main.js pool gemini on

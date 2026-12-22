@@ -99,3 +99,53 @@ test('direct acceptance and gateway share pool, require fresh positive quota and
   assert.equal((await f.run('revoke', 'alpha', 'gemini.chat', 'new')).code, 0);
   assert.equal((await f.run('disable', 'alpha')).code, 0);
 });
+
+test('two direct accounts share new work by remaining quota and fall over when one is empty', async t => {
+  const f = fixture(t);
+  const identities = { alpha: identity, beta: 'b'.repeat(64) };
+  const left = { alpha: [50, 50], beta: [50, 50] };
+  let release;
+  let started;
+  const gate = new Promise(resolve => { release = resolve; });
+  const sending = new Promise(resolve => { started = resolve; });
+  const base = f.directProvider.probe;
+  f.directProvider.probe = async account => ({ ...await base(), identity: identities[account?.id ?? 'alpha'],
+    paidFallbackDisabled: true,
+    windows: ['5h', 'week'].map((kind, i) => ({ kind, remainingPercent: left[account?.id ?? 'alpha'][i] })) });
+  f.directProvider.execute = async (account, name, input, options) => {
+    options.beforePrepare();
+    options.beforeSend();
+    started();
+    await gate;
+    return { text: 'fixture', model: 'Auto', externalConversationId: 'remote-' + account.id, turnId: 'turn-1' };
+  };
+  for (const id of ['alpha', 'beta']) {
+    assert.equal((await f.run('direct-add', id)).code, 0);
+    assert.equal((await f.run('accept', id, 'gemini.chat', 'new', '--record', 'fixture')).code, 0);
+    assert.equal((await f.run('enable', id)).code, 0);
+  }
+  const access = createAccess(f.home, { probe() { throw new Error('browser'); } }, definitions, {
+    loadDirect: async () => f.directProvider,
+  });
+  let count = 0;
+  const input = () => ({ operation: 'new', prompt: 'fixture', requestId: 'multi-' + ++count });
+  const chosen = async () => (await access.prepare('gemini.chat', input())).accountId;
+  try {
+    assert.equal(await chosen(), 'alpha');
+    left.beta = [90, 60];
+    assert.equal(await chosen(), 'beta');
+    left.beta = [90, 40];
+    assert.equal(await chosen(), 'alpha');
+    left.alpha = [0, 80];
+    assert.equal(await chosen(), 'beta');
+    left.alpha = [80, 80];
+    const running = access.tools.find(tool => tool.name === 'gemini.chat')
+      .execute(input(), { accountId: 'alpha', taskId: 'task-busy' });
+    await sending;
+    // alpha has more left but is submitting, so the free account takes the next task.
+    assert.equal(await chosen(), 'beta');
+    release();
+    await running;
+    assert.equal(await chosen(), 'alpha');
+  } finally { release(); await access.close(); }
+});

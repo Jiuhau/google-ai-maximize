@@ -85,6 +85,20 @@ class BrowserTests(unittest.TestCase):
             browser.interactive_login(self.vault)
         launch.assert_called_once_with(self.exe, self.vault.profile / "data", browser.GEMINI)
 
+    def test_browser_uses_project_proxy_without_credentials(self):
+        cases = (
+            ({}, []),
+            ({"HTTPS_PROXY": "http://127.0.0.1:1"}, ["--proxy-server=http://127.0.0.1:1"]),
+            ({"HTTPS_PROXY": "http://127.0.0.1:1", "GAM_PROXY": "socks5h://user:secret@127.0.0.1:2"},
+             ["--proxy-server=socks5://127.0.0.1:2"]),
+        )
+        for env, expected in cases:
+            with (patch.dict(os.environ, env, clear=True),
+                  patch.object(browser.subprocess, "Popen") as popen):
+                browser.launch(self.exe, self.vault.profile, "about:blank")
+            flags = [a for a in popen.call_args.args[0] if a.startswith("--proxy-server")]
+            self.assertEqual(flags, expected)
+
 
 @unittest.skipUnless(os.getenv("GAM_TEST_BROWSER") == "1", "opt-in local browser test")
 class LocalBrowserTests(unittest.TestCase):
