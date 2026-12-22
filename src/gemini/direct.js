@@ -6,8 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { BrowserError, chatId } from './browser/session.js';
 import { createReceipt } from './browser/receipt.js';
 import { directAlias, directIdentity, directOperations } from './access/accounts.js';
-import { createResearch, research, researchOperations } from './direct-research.js';
-import { createMedia } from './direct/media.js';
+import { createResearch, research, researchOperations, researchPrompt, researchResult } from './direct-research.js';
+import { createMedia, withStage } from './direct/media.js';
 import { directFeatures, featureOperations } from './direct/registry.js';
 import { analyze, analysisPrompt, analysisResult, search, searchFailure, searchPrompt, searchResult } from './direct-find.js';
 import { decodeAsset } from './features/analyze.js';
@@ -191,11 +191,14 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
 
   function run(request, callerSignal, beforeWrite) {
     // Reading a research conversation submits nothing, like a probe.
-    const submits = request.action !== 'probe' && request.input.operation !== 'read';
+    const submits = request.action !== 'probe' && !['read', 'release'].includes(request.input.operation);
     // Conversation turns wait up to 240 s for a silent reply, see direct/sdk_bridge.py.
     // A storybook draws every page in one reply, then downloads the illustrations.
-    const budget = timeoutMs ?? (request.input?.operation === 'storybook' ? 600000
-      : ['chat', 'search', 'analyze'].includes(request.action) && submits ? 420000 : submits ? 360000 : 180000);
+    // The worker has its own, shorter limits and reports what it knows when one is reached. This
+    // is the backstop that kills it, so it must leave room for them: 90 s to sign in and prepare
+    // (60 s for a probe), up to 300 s of generation, then the downloads.
+    const budget = timeoutMs ?? (request.action === 'probe' ? 75000 : request.input.operation === 'storybook' ? 600000
+      : ['chat', 'search', 'analyze'].includes(request.action) && submits ? 420000 : submits ? 480000 : 180000);
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(budget),
       ...(callerSignal ? [callerSignal] : [])]);
     let sent = false;
@@ -354,6 +357,25 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
     }
   }
 
+  function findFields(name, input, material) {
+    const { operation, requestId, model = 'Auto', externalConversationId, expectedTurnId } = input;
+    return { operation, requestId, model,
+      ...(operation === 'followUp' && { externalConversationId, expectedTurnId }),
+      prompt: name === search ? searchPrompt(input.query, input)
+        : analysisPrompt(input.prompt, material, input.language, input.outputFormat) };
+  }
+
+  function findResult(name, input, result, value, material) {
+    const failure = name === search && searchFailure(result, value);
+    if (failure) {
+      const error = new DirectError(failure, 'completed');
+      error.reply = result.text.trim().slice(0, 200);
+      throw error;
+    }
+    return name === search ? searchResult(result, value, input)
+      : analysisResult(result, material, input.inputRefs[0], input.expectedTurnId);
+  }
+
   // Search and file analysis are single chat turns with their own prompt and result shape.
   async function executeFind(account, name, input, options = {}) {
     const id = accountId(account);
@@ -370,9 +392,7 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
           : input.externalConversationId !== undefined || input.expectedTurnId !== undefined)) {
       throw new DirectError('INVALID_REQUEST');
     }
-    const fields = { operation: op, requestId: input.requestId, model,
-      ...(follow && { externalConversationId: input.externalConversationId, expectedTurnId: input.expectedTurnId }) };
-    let material, inputRef;
+    let material, file;
     if (name === search) {
       // Google has no native filters: they are asked for in words and applied to the source list.
       if ((input.domains !== undefined && !(Array.isArray(input.domains) && input.domains.every(text)))
@@ -380,28 +400,19 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
           || (input.maxSources !== undefined && !(Number.isSafeInteger(input.maxSources) && input.maxSources > 0))) {
         throw new DirectError('INVALID_REQUEST');
       }
-      fields.prompt = searchPrompt(input.query, input);
     } else {
       if (input.inputRefs?.length !== 1
           || typeof options.readAsset !== 'function') throw new DirectError('INVALID_REQUEST');
-      inputRef = input.inputRefs[0];
       let asset;
       try {
-        asset = await options.readAsset(inputRef);
+        asset = await options.readAsset(input.inputRefs[0]);
         material = decodeAsset(asset);
       } catch { throw new DirectError('INVALID_FILE'); }
-      fields.prompt = analysisPrompt(input.prompt, material, input.language, input.outputFormat);
-      fields.file = { name: asset.filename, data: asset.bytes.toString('base64') };
+      file = { name: asset.filename, data: asset.bytes.toString('base64') };
     }
+    const fields = { ...findFields(name, input, material), ...(file && { file }) };
     const { result, value } = await submit(account, { action: name === search ? 'search' : 'analyze', name, op, fields }, options);
-    const failure = name === search && searchFailure(result, value);
-    if (failure) {
-      const error = new DirectError(failure, 'completed');
-      error.reply = result.text.trim().slice(0, 200);
-      throw error;
-    }
-    return name === search ? searchResult(result, value, input)
-      : analysisResult(result, material, inputRef, input.expectedTurnId);
+    return findResult(name, input, result, value, material);
   }
 
   async function executeResearch(account, name, input, options = {}) {
@@ -452,6 +463,72 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
       observations.delete(id);
       runningAccounts.delete(id);
     }
+  }
+
+  // The request a lost submission sent, to recognise it, and how to read its reply.
+  async function recall(name, input, { writeArtifact, readAsset }) {
+    if (Object.hasOwn(longrunOperations, name)) return longrun.recall(name, input, writeArtifact);
+    if (Object.hasOwn(directFeatures, name)) return media.recall(directFeatures[name], input, writeArtifact);
+    const { requestId, model = 'Auto' } = input;
+    if (name === research && input.operation === 'run') {
+      return { action: 'research', request: { operation: 'plan', requestId, model, prompt: researchPrompt(input) },
+        parse: reply => researchResult(reply, () => new DirectError('INVALID_RESPONSE', 'completed')) };
+    }
+    if (name === search || name === analyze) {
+      let material, fileDigest;
+      if (name === analyze) {
+        const asset = await readAsset(input.inputRefs[0]);
+        material = decodeAsset(asset);
+        fileDigest = createHash('sha256').update(asset.bytes).digest('hex');
+      }
+      const request = { ...findFields(name, input, material), ...(fileDigest && { fileDigest }) };
+      return { action: name === search ? 'search' : 'analyze', request,
+        parse: reply => findResult(name, input, answer(reply, request), reply, material) };
+    }
+    const request = { operation: 'chat', requestId, model, prompt: input.prompt,
+      ...(input.externalConversationId && { externalConversationId: input.externalConversationId, expectedTurnId: input.expectedTurnId }) };
+    return { action: 'chat', request, parse(reply) {
+      const result = answer(reply, request);
+      return name === research ? { externalId: result.externalConversationId, externalConversationId: result.externalConversationId,
+        researchState: 'completed', text: result.text, turnId: result.turnId } : result;
+    } };
+  }
+
+  // What became of a submission whose outcome is unknown. Reads only, never sends. `attemptedAt`
+  // bounds the search; `conversation` is where it went, when that is known.
+  async function reconcile(account, name, input, { signal, writeArtifact, readAsset, attemptedAt, conversation } = {}) {
+    const id = accountId(account);
+    if (!directIdentity.safeParse(account.identity).success || account.enabled !== true
+        || !Number.isSafeInteger(attemptedAt)) throw new DirectError('INVALID_REQUEST');
+    if (runningAccounts.has(id)) throw new DirectError('ACCOUNT_BUSY');
+    const known = await recall(name, input, { writeArtifact, readAsset });
+    if (!known) throw new DirectError('INVALID_REQUEST');
+    const externalConversationId = conversation ?? input.externalConversationId;
+    return withStage(home, async stage => {
+      const value = await run({ action: 'reconcile', accountId: id, expectedIdentity: account.identity, stagingDir: stage,
+        input: { operation: 'read', action: known.action, request: known.request, attemptedAt,
+          ...(externalConversationId && name !== 'gemini.schedule' && { externalConversationId }) } }, signal);
+      if (!['unsent', 'absent', 'unclear', 'running', 'done'].includes(value.outcome)) throw new DirectError('INVALID_RESPONSE');
+      if (value.outcome !== 'done') return { outcome: value.outcome, complete: value.complete === true };
+      uncertainAccounts.delete(id);
+      observations.delete(id);
+      if (!value.reply) throw new DirectError('NO_DELIVERABLE', 'completed');
+      try { return { outcome: 'done', result: known.parse(value.reply, stage) }; } catch (error) {
+        if (error?.remoteState === 'completed') throw error;
+        throw new DirectError('INVALID_RESPONSE', 'completed'); // Google did finish it
+      }
+    });
+  }
+
+  // The outcome was established elsewhere. Clears this account's local marker, contacts nobody.
+  async function release(account, requestId, { signal, confirmed = false } = {}) {
+    const id = accountId(account);
+    if (runningAccounts.has(id)) throw new DirectError('ACCOUNT_BUSY');
+    const value = await run({ action: 'reconcile', accountId: id, expectedIdentity: account.identity,
+      input: { operation: 'release', confirmed, request: { requestId } } }, signal);
+    if (value.outcome !== 'released') throw new DirectError('INVALID_RESPONSE');
+    uncertainAccounts.delete(id);
+    observations.delete(id);
   }
 
   function execute(account, name, input, options) {
@@ -593,5 +670,5 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
     observations.clear();
     await Promise.allSettled([...active]);
   }
-  return { probe, execute, removeConversations, verifyTwoTurns, close };
+  return { probe, execute, reconcile, release, removeConversations, verifyTwoTurns, close };
 }

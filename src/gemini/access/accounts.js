@@ -45,8 +45,13 @@ export const directIdentity = z.string().regex(/^[a-f0-9]{64}$/);
 // Only code-shaped values may reach a task error; anything else could carry private text.
 const errorCode = value => typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(value) ? value : undefined;
 
+// The same code after a message was sent means something else than during a check.
+export function directSubmissionReason(error) {
+  return error?.code === 'WORKER_TIMEOUT' ? 'WORKER_TIMEOUT: 请求已发给 Google，等到时限也没有拿到结果。' : directProbeReason(error);
+}
+
 export function directProbeReason(error) {
-  switch (error?.code) {
+  switch (['AMBIGUOUS', 'LOOKALIKE'].includes(error?.reportedCode) ? error.reportedCode : error?.code) {
     case 'LOGIN_REQUIRED': return 'LOGIN_REQUIRED: 专用会话缺失或已失效，请运行 direct-check.cmd --login 重新登录。';
     case 'ACCOUNT_BUSY': return 'ACCOUNT_BUSY: 请先关闭该账号的专用浏览器窗口。';
     case 'BROWSER_UNAVAILABLE': return 'BROWSER_UNAVAILABLE: 专用浏览器无法完成只读检查。';
@@ -54,7 +59,9 @@ export function directProbeReason(error) {
     case 'IDENTITY_MISMATCH': return 'SDK account identity mismatch';
     case 'NOT_INSTALLED':
     case 'ERR_MODULE_NOT_FOUND': return 'SDK worker or dependency unavailable';
-    case 'WORKER_TIMEOUT': return 'SDK account probe timed out';
+    case 'WORKER_TIMEOUT': return 'WORKER_TIMEOUT: 账号检查超时，没有提交任何内容，稍后会自动再查。';
+    case 'AMBIGUOUS': return 'AMBIGUOUS: 找到不止一个相同内容的对话，分不清哪个是这次提交。';
+    case 'LOOKALIKE': return 'LOOKALIKE: 提交的同一时刻有一个内容对不上的新对话，不能断定没有提交，需要人工核对。';
     case 'QUOTA_UNKNOWN': return 'SDK quota evidence unavailable or expired';
     case 'QUOTA_EXHAUSTED': return 'SDK quota exhausted';
     case 'PAID_FALLBACK_UNKNOWN': return 'SDK paid fallback is unknown';

@@ -173,6 +173,20 @@ async def finish(ctx, record):
     return dict(project(task), state="done", taskState=project(task)["state"])
 
 
+def applied(data, now):
+    """Whether a requested change is what the scheduled list shows. Only what the request names counts."""
+    op = data["operation"]
+    if op == "delete":
+        return now is None
+    if now is None:
+        return False
+    if op == "update":
+        return ((not data.get("when") or matches(now, data["when"]))
+                and (not data.get("prompt") or now[7] == data["prompt"])
+                and (not data.get("title") or now[1] == data["title"]))
+    return at(now, 9) == (PAUSED if op == "pause" else ACTIVE)
+
+
 async def change(ctx):
     data, state = ctx.data, ctx.state
     op, task_id = data["operation"], data["externalId"]

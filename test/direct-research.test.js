@@ -52,13 +52,15 @@ const script = `
       if (remote.mode === 'crash') process.exit(1);
       return emit({ ...base, turnId: 'rc_2', researchState: remote.mode === 'lost' ? 'unknown' : 'researching' });
     }
+    const reconciling = request.action === 'reconcile';
     const turn = { ...base, ...plan, turnId: count('confirm') ? 'rc_2' : 'rc_1' };
     if (remote.failReads) return fail('ACCOUNT_BUSY', 'notStarted');
     if (!count('confirm')) return emit({ ...turn, researchState: 'awaitingConfirmation' });
     if (remote.running === true || count('read') < remote.running) return emit({ ...turn, researchState: 'researching' });
-    emit({ ...turn, researchState: 'completed', reportText: '# 报告\\n第一项更新。 [cite: 1]',
+    const reply = { ...turn, researchState: 'completed', reportText: '# 报告\\n第一项更新。 [cite: 1]',
       sources: [{ sourceId: '1', title: '来源', url: 'https://a.example/1' }],
-      citations: [{ sourceId: '1', answerSpan: '第一项更新。' }] });
+      citations: [{ sourceId: '1', answerSpan: '第一项更新。' }] };
+    emit(reconciling ? { outcome: 'done', reply } : reply);
   });
 `;
 
@@ -229,7 +231,10 @@ test('a confirmation unresolved at shutdown unblocks the account through a later
   assert.equal(failed.remoteState, 'unknown');
   await first.close();
   f.update({ failReads: false, running: 0 });
-  const { access } = f.boot();
+  const { access, tasks } = f.boot();
+  assert.equal((await tasks.checkPending(id)).outcome, 'done');
+  assert.equal(tasks.getTask(id).status, 'succeeded');
+  assert.equal(tasks.getTask(id).result.researchState, 'completed');
   assert.deepEqual(await access.prepare('gemini.chat', { operation: 'new', prompt: 'x', requestId: 'n' }), { accountId: 'alpha' });
   assert.equal(f.sends().length, 2);
 });

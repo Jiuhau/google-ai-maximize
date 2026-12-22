@@ -13,6 +13,7 @@ const usage = [
   'list',
   'cancel <id>',
   'cleanup [--ids <id,id>] [--account <alias>] [--from <time>] [--to <time>] [--apply]',
+  'pending [check <id> | release <id> --confirm]',
   'status',
   'help',
 ].join('\n');
@@ -184,6 +185,14 @@ export async function runCli(argv) {
       if (argv.length !== 1 && !(argv.length === 2 && id === '--available')) throw invalidCommand();
       endpoint = '/tools';
       break;
+    case 'pending':
+      if (argv.length === 1) endpoint = '/pending';
+      else if (option && ((id === 'check' && argv.length === 3) || (id === 'release' && argv.length === 4 && argv[3] === '--confirm'))) {
+        method = 'POST';
+        endpoint = '/pending/' + id;
+        body = { taskId: option, ...(id === 'release' && { confirmed: true }) };
+      } else throw invalidCommand();
+      break;
     case 'status':
     case 'list':
       if (argv.length !== 1) throw invalidCommand();
@@ -215,7 +224,10 @@ export async function runCli(argv) {
   const connection = await readConnection();
   let result = await request(connection, method, endpoint, body);
   if (command === 'tools' && id === '--available') {
-    result = { tools: result.tools.filter(tool => tool.effective) };
+    const held = (result.accounts ?? []).filter(account => account.pending);
+    result = { tools: result.tools.filter(tool => tool.effective),
+      // Accounts an unresolved submission keeps from sending, and why.
+      ...(held.length && { pendingAccounts: held.map(({ id, reason, pending }) => ({ id, reason, ...pending })) }) };
   }
   if (command === 'status') {
     result = {

@@ -274,7 +274,7 @@ test('a submission in flight keeps its account listed and an unreconciled one hi
   }
   await running;
   assert.deepEqual(await gateway.availableTools(), []);
-  assert.match((await gateway.describe()).accounts[0].reason, /needs reconciliation/);
+  assert.match((await gateway.describe()).accounts[0].reason, /^账号 a 暂不接新的生成：任务 t /);
 });
 
 test('cache starts at observation, expires at reset or TTL and refreshes after submission', async t => {
@@ -602,7 +602,7 @@ test('provider failures are redacted and uncertain submissions stay blocked acro
   fake.execute = () => { throw Object.assign(new Error('private'), { remoteState: 'notStarted' }); };
   await assert.rejects(execute(), { message: /did not start/, remoteState: 'notStarted' });
   fake.execute = () => { throw new Error('private'); };
-  await assert.rejects(execute(), { message: /needs reconciliation/, remoteState: 'unknown' });
+  await assert.rejects(execute(), { message: /提交结果不明，没有重发/, remoteState: 'unknown' });
   await gateway.close();
   const restarted = open();
   await assert.rejects(restarted.prepare(chat, initial), { statusCode: 503 });
@@ -645,7 +645,7 @@ test('invalid chat results never overwrite the previous conversation', async t =
     const first = await execute(initial, id);
     fake.execute = () => response(2, { externalConversationId: first.externalConversationId, ...changes });
     const reply = { ...initial, operation: 'continue', conversationId: first.conversationId, expectedTurnId: first.turnId };
-    await assert.rejects(execute(reply, id), /reconciliation/);
+    await assert.rejects(execute(reply, id), /提交结果不明/);
     await assert.rejects(gateway.prepare(chat, reply), { statusCode: 503 });
   }
 });

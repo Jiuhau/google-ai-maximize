@@ -61,12 +61,20 @@ function checkRetry(previous, name, input) {
   return previous;
 }
 
+// How long after the last look an unresolved submission is checked again: soon at first, then
+// every minute, every five, and once an hour after a day.
+function checkDelay(checks, ageMs) {
+  return ageMs > 24 * 60 * 60_000 ? 60 * 60_000 : checks < 1 ? 20_000 : checks < 10 ? 60_000 : 5 * 60_000;
+}
+
 export function createTasks(store, home, gemini) {
   const artifactHome = path.resolve(home);
   const active = new Map();
   const pending = new Map();
   const accountQueues = new Map();
   let closed = false;
+  let watch;
+  const checking = new Map();
 
   function setEnabled(kind, id, enabled) {
     store.setEnabled(kind, id, enabled);
@@ -198,6 +206,8 @@ export function createTasks(store, home, gemini) {
       const listed = await listTools();
       const live = listed.find(candidate => candidate.name === name);
       // A partial discovery result cannot decide admission. prepare awaits fresh evidence.
+      const held = live?.inputSchema.safeParse(input).success ? undefined : gemini.pendingDiagnostic?.(name, input);
+      if (held) throw refusal(503, held);
       const checked = listed.probePending ? undefined : live?.inputSchema.safeParse(input);
       if (!listed.probePending && !checked?.success) {
         const reason = gemini.admissionDiagnostic?.(name, input);
@@ -314,6 +324,79 @@ export function createTasks(store, home, gemini) {
     return stopped;
   }
 
+  // Unresolved submissions, with the task behind each and what to do about it.
+  function pendingSubmissions() {
+    return (gemini?.pendingSubmissions?.() ?? []).map(row => {
+      const task = store.get(row.taskId);
+      return { ...row, ...(task && { tool: task.tool, operation: task.input.operation, submittedAt: task.createdAt }),
+        next: row.automatic && task
+          ? '服务在后台只读核对，确认后自动收尾。急用可以运行 node src/main.js pending check ' + row.taskId
+            + '；一直核对不出来，就到 Gemini 网页看这次提交有没有结果，再运行 node src/main.js pending release ' + row.taskId + ' --confirm'
+          : '请到 Gemini 网页看这次提交有没有结果，再运行 node src/main.js pending release ' + row.taskId + ' --confirm' };
+    });
+  }
+
+  // Looks once at what became of an unresolved submission and closes its task when that is known.
+  // Reads only: the request is never sent again.
+  function checkPending(id) {
+    const current = checking.get(id);
+    if (current) return current;
+    const work = settle(id).finally(() => checking.delete(id));
+    checking.set(id, work);
+    return work;
+  }
+
+  async function settle(id) {
+    if (closed) throw requestError('Task scheduler is closed', 503);
+    const task = store.get(id);
+    if (!task || active.has(id)) return { taskId: id, outcome: 'gone' };
+    let progress;
+    // Its own folder: an earlier attempt may have left a file of the same name.
+    const folder = path.join(id, 'reconciled-' + Date.now());
+    const { outcome, finding, result, error } = await gemini.settlePending(task, {
+      onProgress(value) { progress = value; },
+      writeArtifact: (name, data) => saveArtifact(artifactHome, folder, name, data),
+    });
+    const close = (status, fields) => transition(store.get(id), status,
+      { error: undefined, remoteState: undefined, retryable: undefined, progress, ...fields, reconciledAt: new Date().toISOString() });
+    if (outcome === 'done') close('succeeded', { result });
+    if (outcome === 'failed') {
+      close(error?.unsettled ? 'interrupted' : 'failed', { error: error.message, remoteState: error.remoteState ?? 'completed', retryable: false });
+    }
+    if (outcome === 'notSubmitted') {
+      close('failed', { error: '自动核对过了：Google 那边没有这次提交，没有产生结果，账号已放开。需要的话用新的 requestId 再提交一次。',
+        remoteState: 'notStarted', retryable: false });
+    }
+    return { taskId: id, accountId: task.accountId, outcome, ...(finding && { finding }) };
+  }
+
+  // Runs for as long as the service does. Each round only looks at what is due.
+  function watchPending({ everyMs = 10_000, delayFor = checkDelay } = {}) {
+    if (watch || closed) return;
+    watch = setInterval(() => {
+      let rows = [];
+      try { rows = pendingSubmissions(); } catch { /* Tried again next round. */ }
+      for (const { taskId, automatic, submittedAt, checks, checkedAt } of rows) {
+        if (!automatic || !submittedAt || checking.has(taskId) || active.has(taskId)) continue;
+        const age = Date.now() - Date.parse(submittedAt);
+        const since = Date.parse(checkedAt ?? store.get(taskId).updatedAt);
+        if (Date.now() - since >= delayFor(checks, age)) checkPending(taskId).catch(() => {});
+      }
+    }, everyMs);
+    watch.unref();
+  }
+
+  // After a person looked it up on the web. The service keeps running.
+  async function releasePending(id) {
+    if (closed) throw requestError('Task scheduler is closed', 503);
+    const row = pendingSubmissions().find(item => item.taskId === id);
+    if (!row) throw requestError('这个任务没有未决的提交。用 node src/main.js pending 查看清单。', 404);
+    await gemini.releasePending(row.accountId, id, store.get(id)?.input.requestId);
+    const task = store.get(id);
+    if (task) store.save({ ...task, manuallyReleasedAt: new Date().toISOString() });
+    return { taskId: id, accountId: row.accountId, outcome: 'released' };
+  }
+
   // Deletes recorded Gemini conversations and notes it on the tasks that used them.
   // Served over HTTP for the local CLI only.
   async function removeConversations(selector) {
@@ -335,6 +418,7 @@ export function createTasks(store, home, gemini) {
   function close() {
     if (closed) return;
     closed = true;
+    clearInterval(watch);
     for (const entry of active.values()) {
       clearImmediate(entry.immediate);
       entry.controller.abort();
@@ -343,5 +427,6 @@ export function createTasks(store, home, gemini) {
     store.interrupt();
   }
 
-  return { describe, setEnabled, listTools, submit, getTask, cancel, removeConversations, close };
+  return { describe, setEnabled, listTools, submit, getTask, cancel, removeConversations,
+    pendingSubmissions, checkPending, watchPending, releasePending, close };
 }

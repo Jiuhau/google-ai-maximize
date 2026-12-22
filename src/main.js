@@ -72,6 +72,7 @@ async function serve() {
     store = createStore(path.join(home, 'tasks.sqlite'), [echoTool, ...gemini.tools]);
     store.interrupt();
     tasks = createTasks(store, home, gemini);
+    tasks.watchPending();
     const mcp = createMcpHandler({
       listTools: tasks.listTools,
       submit: tasks.submit,
