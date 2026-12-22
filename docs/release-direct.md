@@ -51,54 +51,10 @@
 
    `tools` 里启用的账号应有可用操作，再用 `pool gemini on`、`tool <名称> on` 打开要用的工具。
 
-5. 接入 AI 客户端：按 [README 的 MCP 配置](../README.md#用-mcp)登记 `src\stdio.js`。已经用共用中转脚本的机器见下一节。
+5. 接入 AI 客户端：按 [README 的 MCP 配置](../README.md#用-mcp)登记 `src\stdio.js`。用统一脚本管理多个客户端的，可把各客户端都指向 `src\stdio.js`，具体做法自行安排。
 6. 按「冒烟清单」逐端验证。
 
 建提醒是可选项，不影响开通：账号要先关联 Google Tasks，由账号本人决定，命令是 `node src\accounts-cli.js tasks-connect <账号>`（授权范围见[账号说明](accounts.md#首次使用前的准备)）。
-
-## 共用中转脚本（可选）
-
-只适用于用 `%USERPROFILE%\.agents` 统一管理多个 AI 客户端的机器；普通用户跳过本节，直接按 README 配置客户端。
-
-各客户端登记的都是同一个脚本 `%USERPROFILE%\.agents\mcp\google-ai-maximize\bridge.mjs`。它原来只读旧数据目录、只放行 `test_echo`，超时 2 秒。`switch-bridge.ps1 -Mode on` 把它换成调用本项目的 `src\stdio.js` 读正式数据目录（原文件备份为 `bridge.mjs.before-release`），已登记的客户端不用改配置。
-
-| 客户端 | 原生配置 | 开通前 | 要做的 |
-| --- | --- | --- | --- |
-| Codex | `~\.codex\config.toml` 的 `[mcp_servers.google_ai_maximize]` | 已登记 | 加 `tool_timeout_sec = 90`（脚本内单次调用最长 75 秒） |
-| Claude 默认档、ccd、ccd-v | 各档的 `.claude.json` | 未登记 | 新增 |
-| Antigravity（两个号共用配置） | `~\.gemini\config\mcp_config.json` | 未登记 | 新增 |
-| Kimi | `<KIMI_CODE_HOME>\mcp.json` | 未登记 | 新增 |
-
-不直接改原生配置。编辑唯一源 `%USERPROFILE%\.agents\mcp\servers.json`（先复制一份备份）：在 `targets` 的 `claude.ccd.global`、`claude.ccd-v.global`、`claude.default.global`、`agy.global`、`kimi.global` 的 `servers` 里各加 `"google_ai_maximize": {}`，在 `codex.global` 现有条目里加 `"tool_timeout_sec": 90`。`mcpServers` 定义不用动。然后：
-
-```powershell
-cd "$env:USERPROFILE\.agents"
-$targets = 'claude.ccd.global','claude.ccd-v.global','claude.default.global','agy.global','kimi.global','codex.global' |
-  ForEach-Object { '--target', $_ }
-python -B bin\mcp-sync.py --plan --json @targets    # 应只有 5 个新增、codex 1 个修改
-python -B bin\mcp-sync.py --apply <预演给出的 token> @targets
-python -B bin\mcp-sync.py --plan --json @targets    # 应无改动
-```
-
-新开的会话才会加载。
-
-### 账号总登记
-
-`%USERPROFILE%\.agents\agents-registry.json` 里各账号声明的 `access.mcp` 要跟着补 `google_ai_maximize`，否则中控台「AI 接入」页报 MCP 缺失。上面 5 个目标对应 Claude 各账号、Antigravity 两个号（共用配置，两个都补）和 Kimi；Codex 原来就有。
-
-先备份这个文件。只用登记命令改，账号 id 用 `list` 查。`access` 只合并一层，`mcp` 要给完整列表（原列表加上本项）。在 PowerShell 7 或 Git Bash 里执行，Windows PowerShell 5.1 会吞掉 JSON 里的引号。
-
-```powershell
-cd "$env:USERPROFILE\.agents"
-node bin\agents-registry.mjs list
-node bin\agents-registry.mjs update <账号 id> --data '{"access":{"mcp":["<原有各项>","google_ai_maximize"]}}'
-python -B bin\agent-check.py access      # 这几个账号的 MCP 不应有缺失
-python -B maintenance\ai-lint.py         # 应返回 0
-```
-
-### 取结果
-
-工具调用只返回任务记录（含 `id`），结果用 MCP 资源 `tasks:///<id>` 读。2026-12-22 开通冒烟实测：Claude、Codex、Antigravity 能读资源；Kimi 不能，要用命令行 `node <仓库>\src\main.js get <id>`（服务设过 `GAM_HOME` 才需要设成同一个）。
 
 ## 旧服务
 
@@ -126,8 +82,4 @@ cd <仓库>
 .\scripts\autostart\rollback.ps1 -StartOldService  # 同时按旧方式启动旧服务
 ```
 
-它删除计划任务、停掉守护脚本和它起的服务、把 `bridge.mjs` 还原。数据目录不动。已开着的会话要重连 MCP。
-
-还原脚本后，新增登记的客户端指向的也是旧的回显脚本。要把它们的登记一并撤掉：在 `servers.json` 那 5 个目标里，把 `google_ai_maximize` 从 `servers` 移到 `remove`（写成 `"google_ai_maximize": {}`），`codex.global` 去掉 `tool_timeout_sec`，再预演、应用一次。`mcp-sync.py --rollback <批次>` 按整个文件核对，Claude 的配置常被客户端自己改写，可能拒绝回滚，所以用上面的办法。
-
-撤掉客户端登记时，账号总登记里补的 `google_ai_maximize` 也一起撤：同样用 `update` 给出去掉本项的 `mcp` 列表（Claude、Antigravity、Kimi 各账号；Codex 保留），再跑一次接入检查和 `ai-lint.py`。
+它删除计划任务、停掉守护脚本和它起的服务，数据目录不动。不再使用时，按各客户端的配置方式撤掉 MCP 登记；已开着的会话要重连 MCP。
