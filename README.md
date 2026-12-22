@@ -93,7 +93,7 @@ node src/accounts-cli.js prioritize demo
 node src/accounts-cli.js revoke demo gemini.chat new
 ```
 
-enable/disable 控制账号资格；prioritize 将该账号移至首位。未指定账号的新任务选择第一个符合资格的账号，接单后固定所属账号；更换绑定使用新别名。完成账号管理后重新启动服务，另一个相同数据目录的终端可以管理池和工具开关。
+enable/disable 控制账号资格；prioritize 将该账号移至首位。未指定账号的新任务在符合资格的账号中选择剩余额度最多的一个（相同时靠前者优先），接单后固定所属账号；更换绑定使用新别名。完成账号管理后重新启动服务，另一个相同数据目录的终端可以管理池和工具开关。
 
 ```powershell
 node src/main.js pool gemini on

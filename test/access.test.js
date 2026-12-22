@@ -292,7 +292,8 @@ test('queued execution rechecks quota and user switches without switching accoun
   const { accountId } = await gateway.prepare(chat, initial);
   fake.probe = a => evidence(a, { paidFallbackDisabled: false });
   await assert.rejects(execute(initial, accountId), { statusCode: 503, remoteState: 'notStarted' });
-  assert.deepEqual(probes, ['a', 'a']);
+  // Preparation compares both accounts; execution only rechecks the bound one.
+  assert.deepEqual(probes, ['a', 'b', 'a']);
   let enabled = true;
   let checked = 0;
   fake.probe = async a => {

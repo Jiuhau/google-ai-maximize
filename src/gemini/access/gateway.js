@@ -12,6 +12,8 @@ import { renderKeys } from '../direct/registry.js';
 const displayBudget = 150;
 const research = 'gemini.research';
 const queries = new Set(['get', 'versions', 'status', 'list', 'history']);
+// The tighter of the two windows decides how much an account can still take.
+const headroom = status => Math.min(...status.windows?.map(w => w.remainingPercent) ?? [0]);
 
 function scheduleGuard(home, name, input, previous, status) {
   if (!activatesSchedule(name, input.operation)) return;
@@ -74,6 +76,7 @@ export function createAccess(home, provider, definitions, {
   const history = conversations(home);
   const shutdown = new AbortController();
   const tails = new Map();
+  const working = new Map();
   const reconciled = new Map();
   let cache = new WeakMap();
   let closing;
@@ -244,6 +247,7 @@ export function createAccess(home, provider, definitions, {
     const target = previous?.accountId ?? input.accountId;
     let diagnostic;
     let denied;
+    const candidates = [];
     for (const account of read().accounts) {
       if (target !== undefined && target !== account.id) continue;
       if (!account.verified[name]?.includes(input.operation) || disabled(account)) continue;
@@ -256,15 +260,31 @@ export function createAccess(home, provider, definitions, {
         continue;
       }
       checkCurrent(account);
-      const status = await probe(account, true);
-      checkCurrent(account);
-      if (!allowed(status, name, input)) {
-        diagnostic ??= probePermissionReason(status);
-        continue;
+      candidates.push(account);
+    }
+    // New work goes to the account with the most quota left; ties keep the configured order.
+    // Accounts in the middle of a submission are only asked when no free one is eligible.
+    for (const group of [candidates.filter(a => !working.has(a.id)), candidates.filter(a => working.has(a.id))]) {
+      const probed = await Promise.all(group.map(async account => {
+        const status = await probe(account, true);
+        checkCurrent(account);
+        return { account, status };
+      }));
+      const eligible = probed.filter(({ status }) => allowed(status, name, input));
+      diagnostic ??= probed.map(({ status }) => probePermissionReason(status)).find(Boolean);
+      eligible.sort((a, b) => headroom(b.status) - headroom(a.status));
+      let refused;
+      for (const { account, status } of eligible) {
+        try {
+          scheduleGuard(home, name, input, history.lookup(name, input, account.id), status);
+        } catch (error) {
+          refused ??= error;
+          continue;
+        }
+        history.bind(account);
+        return { accountId: account.id };
       }
-      scheduleGuard(home, name, input, history.lookup(name, input, account.id), status);
-      history.bind(account);
-      return { accountId: account.id };
+      if (refused) throw refused;
     }
     throw denied ?? failure(503, diagnostic ?? 'No eligible Gemini account');
   }
@@ -368,6 +388,12 @@ export function createAccess(home, provider, definitions, {
     }
     const combined = signal ? AbortSignal.any([signal, shutdown.signal]) : shutdown.signal;
     cache.delete(account);
+    working.set(account.id, (working.get(account.id) ?? 0) + 1);
+    const settled = () => {
+      const left = working.get(account.id) - 1;
+      if (left) working.set(account.id, left);
+      else working.delete(account.id);
+    };
     return enqueue(account, async () => {
       checkCurrent(account, combined);
       let previous = history.lookup(name, input, account.id);
@@ -459,7 +485,7 @@ export function createAccess(home, provider, definitions, {
         if (readOnly) throw failure(503, 'Unconfirmed Gemini query result');
         throw failure(503, 'Unconfirmed Gemini result requires reconciliation', 'unknown');
       }
-    });
+    }).finally(settled);
   }
 
   function moduleFor({ name, group, description, schemaFor }, operations) {
