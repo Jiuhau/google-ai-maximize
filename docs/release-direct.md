@@ -65,6 +65,8 @@
 6. 按下一节给其余客户端补登记。
 7. 按「冒烟清单」逐端验证。
 
+建提醒是可选项，不影响开通：账号要先关联 Google Tasks，由账号本人决定，命令是 `node src\accounts-cli.js tasks-connect <账号>`（授权范围见 [账号说明](accounts.md)）。`ultra` 已于 2026-12-22 关联，`personal` 未关联。
+
 ## 各 AI 客户端接入
 
 各客户端登记的都是同一个脚本 `%USERPROFILE%\.agents\mcp\google-ai-maximize\bridge.mjs`。它原来只读旧数据目录、只放行 `test_echo`，超时 2 秒。`switch-bridge.ps1 -Mode on` 把它换成调用本项目的 `src\stdio.js` 读正式数据目录（原文件备份为 `bridge.mjs.before-release`），已登记的客户端不用改配置。
