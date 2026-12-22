@@ -10,7 +10,7 @@
 
 ```powershell
 node src\main.js cleanup
-node src\main.js cleanup --account ultra --from 2026-12-22T21:00 --to 2026-12-22T22:58
+node src\main.js cleanup --account alpha --from 2026-12-22T21:00 --to 2026-12-22T22:58
 node src\main.js cleanup --ids c_1111,c_2222
 ```
 
@@ -18,7 +18,7 @@ node src\main.js cleanup --ids c_1111,c_2222
 
 ```powershell
 node src\main.js cleanup --ids c_1111,c_2222 --apply
-node src\main.js cleanup --account personal --from 2026-12-22T21:00 --to 2026-12-22T22:58 --apply
+node src\main.js cleanup --account alpha --from 2026-12-22T21:00 --to 2026-12-22T22:58 --apply
 ```
 
 - 时间按对话的创建时间（发起它的任务的时间），两端都包含。不带时区就是本机时间。按时间段删除必须同时给 `--account`、`--from`、`--to`，跨度最多 7 天。

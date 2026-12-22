@@ -1,5 +1,7 @@
 # Gemini Apps 后台浏览器适配
 
+本页只讲网页账号（BrowserSkill 操作网页）。订阅直连账号见[对应说明](direct-sdk.md)。
+
 适配器通过可选的 BrowserSkill CLI 和扩展访问已经登录的 Gemini Apps。服务使用 `bsk mcp` 的标准输入输出，启动独立 scope 和不抢焦点的 Agent Window，只创建自己的标签。请求内容不会放在进程命令行。只允许 Gemini 的用量页、新对话页及指定的会话路径。不会借用用户标签、读取 Cookie、自动登录、切换账号、购买、改设置或调用付费 API。
 
 ## 本地只读检查与绑定

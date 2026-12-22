@@ -1,6 +1,8 @@
 # Gemini direct transport
 
-`gemini-webapi` is a separate provider for authenticated Gemini chat. Browser and local
+Developer notes on the Node-side process adapter. Login, the worker protocol and billing checks are described in [direct-sdk.md](direct-sdk.md); unresolved submissions in [accounts.md](accounts.md#未决提交).
+
+`gemini-webapi` is a separate provider for every subscription-account tool. Browser and local
 transport selection is unchanged. There is no fallback between transports.
 
 The provider invokes project-root `direct/worker.py` with the fixed interpreter
@@ -15,8 +17,7 @@ lines via stdin and stdout. Stderr is discarded. Only account ID, task ID, the o
 expectedIdentity binding for chat and the required
 chat fields are forwarded. Prompts and local identity bindings never appear in process
 arguments or provider error messages. Unknown error codes and untrusted messages become a
-fixed error. The process has a 10-second OS startup timeout, a 60-second probe budget or
-360-second chat budget (including SDK initialization, preflight and generation), an output limit, and is
+fixed error. The process has a 10-second OS startup timeout and a total budget set in `src/gemini/direct.js` (75 seconds for a probe, 180 for reads, 420 for chat, search and analysis, 480 for other submissions, 600 for a storybook), an output limit, and is
 terminated on cancellation or provider close.
 
 The standalone provider can probe an unbound account for onboarding. Execution requires an
@@ -54,11 +55,7 @@ Offline tests use real subprocess stdin/stdout with a synthetic worker. The dire
 actual account login and subscription quota observation require the separate worker
 implementation and local authenticated integration verification.
 
-The pinned SDK has a 35-second authentication budget, a 90-second request budget and a
-100-second generation budget; the quota adapter has a 10-second read budget. Callers
-must allow sufficient time for legitimate SDK initialization and usage checks.
-The account CLI and provider use a 60-second probe deadline. The stdio call
-forwarding deadline is 75 seconds, while discovery still returns promptly.
+The stdio call forwarding deadline is 75 seconds, while discovery still returns promptly.
 
 Offline cross-worktree verification invoked the real Python 3.13 worker with an empty
 temporary application data root and the account CLI adapter. LOGIN_REQUIRED, missing

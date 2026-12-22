@@ -6,7 +6,7 @@
 
 | 工具 | 直连操作 | 交付物 |
 | --- | --- | --- |
-| `gemini.image` | `generate`、`edit`、`blend` | 图片文件（原图，取不到时用 2048 像素预览），附实际宽高 |
+| `gemini.image` | `generate`、`edit`、`blend`、`get` | 图片文件（原图，取不到时用 2048 像素预览），附实际宽高 |
 | `gemini.canvas` | `create`、`get` | 画布源码或文档（`.html`、`.md`、`.js` 等），结果 `content` 同时给出正文 |
 | `gemini.slides` | `create`、`get` | 画布里的演示文稿源码（`.html`、`.md` 或 `.json`）和页标题列表 |
 
@@ -48,18 +48,7 @@ node src/accounts-cli.js accept personal gemini.image generate --record <记录�
 
 ## 没有成品时的说明
 
-回复结束了却没有成品，任务以 `remoteState=completed` 失败。错误信息以错误码开头，带下一步建议和 Gemini 的原话。是不是失败只看结构（有没有成品、回复结束标记），原话只用来选错误码。
-
-| 错误码 | 什么情况 | 对账号的影响 |
-| --- | --- | --- |
-| `REFUSED` | Gemini 明说帮不了（「我只是一个语言模型…」） | 无。账号受限时 Gemini 对无害内容也会回这类套话 |
-| `TOOL_LIMIT` | 明说工具或次数到了上限 | 该账号的这个工具避开 24 小时 |
-| `CAPACITY_BUSY` | 需求激增、容量上限、系统繁忙 | 无 |
-| `NO_DELIVERABLE` | 其他情况，例如「我似乎无权访问该内容」 | 无 |
-| `INCOMPLETE_DELIVERABLE` | 成品写到一半 | 无，额度已用掉 |
-| `UNUSABLE_REPLY` | 学习工具：回了内容但整理不成要求的结构 | 无，额度已用掉 |
-
-原话压成一行，最多 200 字，链接、邮箱、本机路径、Google 编号和长串换成占位词。`get` 回读同样带原话和错误码，但不记上限。定时任务没建出来时仍是原来那句通用提示。分类在 `src/gemini/direct/limits.js`。
+回复结束了却没有成品，任务以 `remoteState=completed` 失败，按 Gemini 的原话报 `REFUSED`、`TOOL_LIMIT`、`CAPACITY_BUSY`、`NO_DELIVERABLE` 或 `INCOMPLETE_DELIVERABLE`，含义见[错误码](runtime.md#失败错误码)。是不是失败只看结构（有没有成品、回复结束标记），原话只用来选错误码。`get` 回读同样带原话和错误码，但不记上限。定时任务没建出来时是通用提示。分类在 `src/gemini/direct/limits.js`。
 
 ## 接入新工具
 

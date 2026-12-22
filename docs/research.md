@@ -1,5 +1,7 @@
 # Gemini Deep Research candidate adapter
 
+本页只讲网页账号（BrowserSkill 操作网页）。订阅直连账号见[对应说明](direct-research.md)。
+
 The adapter follows the native plan → review/revise → start → observe → retrieve sequence described in the project specifications and HanaokaYuzu/Gemini-API v2.0.0 public workflow description. No AGPL source was imported. The MIT reference YorkOrz/gemini-web2api identified in the selection report has no Deep Research implementation. This module is independently implemented against the existing BrowserSkill session and DOM inspection boundary.
 
 ## Operation and activation

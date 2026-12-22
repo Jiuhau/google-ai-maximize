@@ -1,6 +1,6 @@
 # 直连播客、计划任务与 Agent
 
-`gemini.podcast`、`gemini.schedule`、`gemini.agent` 在 `transport=gemini-webapi` 账号上走 SDK 现有的 `StreamGenerate` 和 `batchexecute`，不需要网页的 WebChannel 长连接（2026-12-22 用 personal 账号实测）。
+`gemini.podcast`、`gemini.schedule`、`gemini.agent` 在 `transport=gemini-webapi` 账号上走 SDK 现有的 `StreamGenerate` 和 `batchexecute`，不需要网页的 WebChannel 长连接（2026-12-22 用订阅账号实测）。
 
 ## 操作
 

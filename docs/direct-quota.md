@@ -1,5 +1,7 @@
 # Direct Gemini Apps quota
 
+Developer note from the initial implementation (2026-12-21). The service has since read real subscription quotas with this adapter; `.\direct-check.cmd --check` shows them.
+
 ## Interface and scope
 
 `await observe_usage(client)` accepts the application's own authenticated, running `gemini_webapi.GeminiClient` (including subclasses) and returns both Apps compute windows, in 5-hour then weekly order. `remainingPercent` is calculated from the server's fraction used. `resetAt`, when supplied, is UTC ISO 8601. The explicit overage AI credits preference is inverted into `paidFallbackDisabled`; absent or non-boolean values remain `null`. Timestamps are epoch milliseconds, with a 15-second validity period. There is no local usage estimate or cache fallback. The caller must confirm its own session during normal SDK authentication and keep it open during observation. An unavailable session, rejected request, unsupported version, or incomplete/malformed response raises `UsageUnavailable` with a fixed message.

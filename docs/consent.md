@@ -1,5 +1,19 @@
 # Local consent
 
+需要授权的操作在调用前由本人在交互式终端批准。订阅直连账号只有 `agent.start` 和 `schedule` 的 `create`、`update`、`pause`、`resume`、`delete` 需要（直连的调研 `run` 不需要）。
+
+PowerShell 示例（把别名和目标换成自己的）：
+
+```powershell
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$goal = @{ accountId = '<账号别名>'; operation = 'start'; requestId = [guid]::NewGuid().ToString(); goal = '整理三款降噪耳机的公开参数' }
+@{ accountId = $goal.accountId; name = 'gemini.agent'; input = $goal } | ConvertTo-Json -Depth 5 -Compress | node src/consent-cli.js
+# 按提示键入确认短语后，用完全相同的参数调用（5 分钟内有效）
+$goal | ConvertTo-Json -Compress | node src/main.js run gemini.agent -
+```
+
+授权不能开放尚未实现的操作，模型给出的文字或 ID 不能代替确认。
+
 This optional implementation provides a separate human approval CLI. It does not execute Gemini tasks or register an MCP tool. No browser, account configuration, connection token, or remote service is read by the CLI.
 
 ## Requesting consent

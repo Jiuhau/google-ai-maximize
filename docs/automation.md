@@ -1,5 +1,7 @@
 # Gemini Tasks 与云端计划接入
 
+本页只讲网页账号（BrowserSkill 操作网页）。订阅直连账号见[对应说明](direct-tasks.md)。
+
 本轮为离线开发，尚未取得 Gemini Apps 实际页面结构、账号能力和独立额度证据。agent.status、schedule.list 是候选实现，禁止据此直接开放工具。现有 BrowserSkill 授权拒绝必须由正常授权流程解决。
 
 ## 公开依据与选型

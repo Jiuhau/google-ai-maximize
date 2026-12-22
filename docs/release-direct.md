@@ -26,31 +26,21 @@
    Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object CommandLine -match 'main\.js.*serve' | Select-Object ProcessId,CreationDate,CommandLine
    ```
 
-2. 合入 `main` 并装依赖：
+2. 在 `<仓库>` 的 `main` 上装依赖：
 
    ```powershell
-   python "$env:USERPROFILE\.agents\skills\dev-branch-worktree\scripts\wt.py" -C <仓库> finish release/direct -m "直连服务正式开通"
    cd <仓库>
    npm ci
    uv sync --frozen --project direct --python 3.13
    ```
 
-3. 登记播客操作（服务停着时做）。播客自 2026-12-22 起暂时关闭（Google 端持续失败，当天 7 次都在约 30 分钟时失败），登记保留不影响关闭状态；重新打开用 `node src\main.js tool gemini.podcast on`（见[播客说明](direct-tasks.md#播客)）。每个账号两条，需要交互终端，每条由本人输入屏幕上的 `ACCEPT ……` 确认串。播客没有成功出过音频，登记依据是用户决定开通：
+3. 登录账号并逐个登记要开放的操作（服务停着时做，见 [README](../README.md#登录和开通)），然后只读核对：
 
    ```powershell
-   $env:GAM_HOME = Join-Path $env:LOCALAPPDATA 'Google AI Maximize Direct'
-   $env:GAM_PROXY = 'http://127.0.0.1:7897'
-   Remove-Item Env:HTTP_PROXY, Env:HTTPS_PROXY -ErrorAction SilentlyContinue
-   foreach ($account in 'personal', 'ultra') {
-     foreach ($operation in 'generate', 'get') {
-       node src\accounts-cli.js accept $account gemini.podcast $operation --record direct-podcast-20261222-$operation
-     }
-   }
-   node src\accounts-cli.js check personal
-   node src\accounts-cli.js check ultra
+   node src\accounts-cli.js check <账号别名>
    ```
 
-   `check` 只读，不发消息。两个账号的 `paidFallbackState` 都要是 `disabled`、`quotaState` 是 `available`。
+   `paidFallbackState` 要是 `disabled`、`quotaState` 是 `available`。播客[暂时关闭](direct-tasks.md#播客)，可以不登记。
 
 4. 注册自启并启动（先加 `-WhatIf` 看一遍也可以）：
 
@@ -59,15 +49,16 @@
    node src\main.js tools
    ```
 
-   `tools` 里两个账号都应有可用操作。`$env:GAM_HOME` 沿用第 3 步的值。
+   `tools` 里启用的账号应有可用操作，再用 `pool gemini on`、`tool <名称> on` 打开要用的工具。
 
-5. 切换客户端脚本：`.\scripts\autostart\switch-bridge.ps1 -Mode on`
-6. 按下一节给其余客户端补登记，账号总登记一并补上。
-7. 按「冒烟清单」逐端验证。
+5. 接入 AI 客户端：按 [README 的 MCP 配置](../README.md#用-mcp)登记 `src\stdio.js`。已经用共用中转脚本的机器见下一节。
+6. 按「冒烟清单」逐端验证。
 
-建提醒是可选项，不影响开通：账号要先关联 Google Tasks，由账号本人决定，命令是 `node src\accounts-cli.js tasks-connect <账号>`（授权范围见 [账号说明](accounts.md)）。`ultra` 已于 2026-12-22 关联，`personal` 未关联。
+建提醒是可选项，不影响开通：账号要先关联 Google Tasks，由账号本人决定，命令是 `node src\accounts-cli.js tasks-connect <账号>`（授权范围见[账号说明](accounts.md#首次使用前的准备)）。
 
-## 各 AI 客户端接入
+## 共用中转脚本（可选）
+
+只适用于用 `%USERPROFILE%\.agents` 统一管理多个 AI 客户端的机器；普通用户跳过本节，直接按 README 配置客户端。
 
 各客户端登记的都是同一个脚本 `%USERPROFILE%\.agents\mcp\google-ai-maximize\bridge.mjs`。它原来只读旧数据目录、只放行 `test_echo`，超时 2 秒。`switch-bridge.ps1 -Mode on` 把它换成调用本项目的 `src\stdio.js` 读正式数据目录（原文件备份为 `bridge.mjs.before-release`），已登记的客户端不用改配置。
 
@@ -117,7 +108,7 @@ python -B maintenance\ai-lint.py         # 应返回 0
 
 不冒烟播客（已暂时关闭）。
 
-服务侧一次（不发消息）：`node src\main.js tools`，两个账号 `quotaState` 为 `available`。额外扣费状态未知或已开启时账号整体不可用，开通第 3 步的 `check` 已逐号确认过。
+服务侧一次（不发消息）：`node src\main.js tools`，启用的账号 `quotaState` 为 `available`。额外扣费状态未知或已开启时账号整体不可用，开通第 3 步的 `check` 已逐号确认过。
 
 每个客户端各开一个新会话：
 
@@ -125,7 +116,7 @@ python -B maintenance\ai-lint.py         # 应返回 0
 2. 调 `test_echo` `{"text":"ping"}`，读结果为 `succeeded`。不耗额度。
 3. 调一次 `gemini_chat` `{"operation":"new","prompt":"只回复 OK","requestId":"smoke-<客户端>-1"}`，读结果为 `succeeded`。这是唯一的真实请求。结果不明时不要换 `requestId` 重发，先用 `get` 回读。
 
-全部做完再看一次 `tools` 的两个窗口余量，并在 Gemini 网页确认“额外用量”仍为关闭。
+全部做完再看一次 `tools` 的各账号两个窗口的余量，并在 Gemini 网页确认“额外用量”仍为关闭。
 
 ## 回退
 
