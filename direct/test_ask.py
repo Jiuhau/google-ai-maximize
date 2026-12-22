@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from curl_cffi.requests import AsyncSession
+from gemini_webapi import GeminiClient
 from gemini_webapi.constants import Endpoint
 
 import test_worker
@@ -30,6 +31,7 @@ class FindWire(Wire):
         self.upload_status = 200
         self.after_upload = None
         self.cited = True
+        self.web = False  # the shape Gemini Apps actually sent: fields 2 and 37
 
     async def request(self, method, url, **kwargs):
         if url == Endpoint.UPLOAD:
@@ -44,6 +46,11 @@ class FindWire(Wire):
         native = json.loads(json.loads(kwargs["data"]["f.req"])[1])
         self.sent.append(native[0])
         response = await super().request(method, url, **kwargs)
+        if self.mode == "limit":
+            frame = json.dumps([["wrb.fr", None, None, None, None, [None, None, [[None, [1037]]]]]])
+            return Response(f"{len(frame) + 1}\n{frame}")
+        if self.web:
+            return self.published(response)
         if not self.cited:
             return response
         rows = json.loads(response.text.split("\n", 1)[1])
@@ -54,6 +61,25 @@ class FindWire(Wire):
         native_candidate[1] = ["版本是 26H1。 [cite: 1]"]
         native_candidate[12] = rich
         body[4] = [native_candidate]
+        rows[0][2] = json.dumps(body)
+        frame = json.dumps(rows)
+        return Response(f"{len(frame) + 1}\n{frame}")
+
+
+    def published(self, response):
+        rows = json.loads(response.text.split("\n", 1)[1])
+        body = json.loads(rows[0][2])
+        reply = body[4][0] + [None] * 29
+        reply[1] = ["版本是 **26H2**。"]
+        page = ["https://a.example/1#:~:text=x", "版本信息", "https://icon.example/f", "摘要"]
+        unsafe = ["javascript:alert(1)", "坏链接"]
+        if self.cited:
+            reply[2] = [None, [[["版本是 **26H2**。", None, None, [[0, 20]]], [1], [page, unsafe]],
+                               [["不在回答里的话"], [1], [page]]]]
+        visited = [["https://icon.example/f", "https://b.example/2", None],
+                   ["https://icon.example/f", "https://u:p@c.example", "带口令"]]
+        reply[37] = [None, [[[], "已搜索网络", "Google Search", None, [], "", "", visited]]]
+        body[4] = [reply]
         rows[0][2] = json.dumps(body)
         frame = json.dumps(rows)
         return Response(f"{len(frame) + 1}\n{frame}")
@@ -105,6 +131,40 @@ class AskTests(unittest.TestCase):
         self.assertEqual(len(self.wire.posts), 1)
         self.assertFalse(self.wire.uploads)
 
+    def test_web_app_citations_tie_answer_text_to_pages(self):
+        self.wire.web = True
+        result = self.search()["result"]
+        self.assertEqual(result["sources"], [{"sourceId": "1", "url": "https://a.example/1#:~:text=x",
+                                              "title": "版本信息"}])
+        self.assertEqual(result["citations"], [{"sourceId": "1", "answerSpan": "版本是 **26H2**。"}])
+
+    def test_visited_pages_are_links_without_claims(self):
+        self.wire.web, self.wire.cited = True, False
+        result = self.search()["result"]
+        self.assertEqual(result["sources"], [{"sourceId": "1", "url": "https://b.example/2", "title": "b.example"}])
+        self.assertEqual(result["citations"], [])
+
+    def test_explicit_usage_limit_leaves_nothing_pending(self):
+        self.wire.mode = "limit"
+        error = self.search()["error"]
+        self.assertEqual((error["code"], error["remoteState"]), ("QUOTA_EXHAUSTED", "notStarted"))
+        self.assertIsNone(self.saved()["pending"])
+        self.wire.mode = "ok"
+        self.assertEqual(self.search()["error"]["code"], "DUPLICATE")
+
+    def test_waits_longer_than_the_sdk_watchdog(self):
+        seen = []
+        original = GeminiClient.generate_content
+
+        async def record(client, *args, **kwargs):
+            seen.append((client.timeout, client.watchdog_timeout, client.client.timeout))
+            return await original(client, *args, **kwargs)
+
+        with patch.object(GeminiClient, "generate_content", record):
+            self.search()
+            self.analyze("two")
+        self.assertEqual(seen[0], (180, 180, 180))
+
     def test_search_without_sources_still_answers(self):
         self.wire.cited = False
         result = self.search()["result"]
@@ -125,7 +185,8 @@ class AskTests(unittest.TestCase):
                 state.update(pending=None, requests={})
                 Vault("alpha").save(state)
                 self.wire.mode, before = "timeout", len(self.wire.posts)
-                self.assertEqual(action()["error"]["remoteState"], "unknown")
+                error = action()["error"]
+                self.assertEqual((error["code"], error["remoteState"]), ("REPLY_LOST", "unknown"))
                 self.wire.mode = "ok"
                 self.assertEqual(action("again")["error"]["code"], "PENDING")
                 self.assertEqual(len(self.wire.posts), before + 1)

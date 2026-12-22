@@ -95,6 +95,13 @@ class DirectClient(GeminiClient):
     generating = False
     research_cid = None  # own conversation whose confirmation is being sent
     observed_cid = None  # conversation the interrupted stream already named
+    candidates = None  # raw reply candidates of this request, for fields 2.1.1 drops
+
+    def _parse_candidate(self, candidate_data, cid, rid, rcid):
+        if self.candidates is None:
+            self.candidates = {}
+        self.candidates[rcid] = candidate_data
+        return super()._parse_candidate(candidate_data, cid, rid, rcid)
 
     async def init(self, **kwargs):
         if self.initialized_once:  # SDK decorators can reinitialize a closed session
@@ -235,8 +242,12 @@ def named_upload(name):
 
 
 async def send_once(client, chat, prompt, before_post, *, deep_research=False,
-                    attachment=None, timeout=100):
+                    attachment=None, timeout=100, idle=None):
     session = client.client
+    if idle:
+        # A web search can stay silent far longer than the SDK's 90 s stall watchdog,
+        # which would cut the reply off and leave its outcome unknown.
+        client.timeout = client.watchdog_timeout = session.timeout = idle
     session.before_post = before_post
     session.before_upload = before_post if attachment else None
     client.generating = True
@@ -251,8 +262,9 @@ async def send_once(client, chat, prompt, before_post, *, deep_research=False,
                     prompt, files=[attachment[1]] if attachment else None,
                     deep_research=deep_research, current_retry=0)
     except UsageLimitExceededError:
-        # An explicit refusal from Google. Only research treats it as definitive.
-        if deep_research:
+        # An explicit refusal from Google: nothing is running remotely. Plain chat keeps
+        # its older, more cautious handling.
+        if deep_research or idle:
             raise Failure("QUOTA_EXHAUSTED", "Gemini declined: usage limit reached.") from None
         raise
     except Exception:

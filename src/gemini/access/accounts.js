@@ -55,6 +55,7 @@ export function directProbeReason(error) {
     case 'NOT_AUTHORIZED': return 'Local verification not authorized';
     case 'DUPLICATE_SUBMISSION': return 'Previous verification or submission requires review';
     case 'TURN_MISMATCH': return 'SDK conversation turn changed';
+    case 'REPLY_LOST': return 'REPLY_LOST: Google 的回复超时或中断，远端结果未知，账号保持未决，不要重发。';
     case 'UPLOAD_FAILED': return 'UPLOAD_FAILED: 文件上传失败，未提交。';
     case 'INVALID_FILE': return 'INVALID_FILE: 只接受一个本机 TXT（≤64 KiB）、PDF 或 PNG（≤4 MiB）。';
     case 'INVALID_RESPONSE': return 'SDK probe returned invalid evidence';

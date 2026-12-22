@@ -18,7 +18,18 @@ node src/main.js tool gemini.analyze on
 '{"operation":"search","requestId":"search-001","query":"Windows 11 最新正式版版本号"}' | node src/main.js run gemini.search -
 ```
 
-结果字段与网页版一致：`text`、`model`、`externalConversationId`、`sources`、`citations`，另有 `turnId`。SDK 没有搜索开关，服务在问题前加一句联网搜索的要求。`sources` 只取 Google 在回复里给出的结构化来源，正文里的普通链接不算。来源缺失或无法对应到正文时仍返回回答，并标记 `groundingUnavailable: true`。`domains`、日期、`maxSources`、`language`、`sourceRefs` 与网页版一样不支持，直接拒绝。
+结果字段与网页版一致：`text`、`model`、`externalConversationId`、`sources`、`citations`，另有 `turnId`。SDK 没有搜索开关，服务在问题前加一句联网搜索的要求。
+
+来源只取 Google 在回复里给出的结构化数据，正文里的 Markdown 链接不算。SDK 2.1.1 不解析 Gemini Apps 实际使用的位置，服务自己读取原始回复（2026-12-22 观察到的结构）：
+
+- 正文引用：答案里的一段话对应一组网页，进 `sources` 和 `citations`。
+- 没有正文引用时，取搜索步骤浏览过的网页进 `sources`，`citations` 为空。这些链接不能对应到答案里的具体说法。
+
+来源缺失或无法对应到正文时仍返回回答，并标记 `groundingUnavailable: true`。`domains`、日期、`maxSources`、`language`、`sourceRefs` 与网页版一样不支持，直接拒绝。
+
+## 等待与中断
+
+联网搜索期间 Google 可能长时间不发数据（实测静默 34 秒）。SDK 默认 90 秒无数据就断开，搜索和分析放宽到 180 秒，整次生成最多 240 秒。仍被掐断时返回 `REPLY_LOST`，远端结果未知，账号保持未决，和聊天一样需要本人核对后处理。Google 明确回复额度用尽时返回 `QUOTA_EXHAUSTED`，不留未决。
 
 ## 文件分析
 
@@ -39,7 +50,3 @@ node src/main.js tool gemini.analyze on
 SDK 的上传地址是 `content-push.googleapis.com/upload`。会话白名单只在带文件的那次请求里放行一次，禁止重定向。上传前核对绑定和额度，上传后重新读取额度再发生成请求。上传失败返回 `UPLOAD_FAILED`，此时没有提交任何生成请求，可以用原 `requestId` 重试。本机加密状态只新增分析会话的文件摘要。
 
 离线测试为 `direct/test_ask.py` 和 `test/direct-find.test.js`。
-
-## 真实验收
-
-2026-12-22 用 Pro 订阅试了一次搜索：请求已发出，约 100 秒内没有收到任何回复内容，任务以远端状态未知结束，账号进入未决，没有重发。前后额度读数相同（5 小时 98%，每周 97.24%），这不能证明 Google 没有处理。失败原因未查明。文件分析因账号未决没有实测。两项目前只有离线验证。

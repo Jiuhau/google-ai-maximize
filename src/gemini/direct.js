@@ -35,6 +35,7 @@ const messages = {
   MODEL_UNAVAILABLE: 'Direct Gemini model unavailable.',
   NOT_INSTALLED: 'Direct Gemini worker or Python dependency not installed.',
   UPLOAD_FAILED: 'Direct Gemini file upload failed. Nothing was submitted.',
+  REPLY_LOST: 'Direct Gemini reply was cut off; outcome unknown. Do not resend.',
   INVALID_REQUEST: 'Invalid direct Gemini request.',
   INVALID_FILE: 'Only one TXT (64 KiB), PDF or PNG (4 MiB) local file is supported.',
   TURN_MISMATCH: 'Direct Gemini conversation turn changed.',
@@ -152,7 +153,8 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
   function run(request, callerSignal, beforeWrite) {
     // Reading a research conversation submits nothing, like a probe.
     const submits = request.action !== 'probe' && request.input.operation !== 'read';
-    const budget = timeoutMs ?? (submits ? 360000 : 180000);
+    // Search and analysis wait longer for a silent reply, see direct/ask.py.
+    const budget = timeoutMs ?? (['search', 'analyze'].includes(request.action) ? 420000 : submits ? 360000 : 180000);
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(budget),
       ...(callerSignal ? [callerSignal] : [])]);
     let sent = false;

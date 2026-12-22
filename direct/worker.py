@@ -140,7 +140,7 @@ async def dispatch_gate(client, vault, state, expected, key, mark=lambda: None):
 
 
 async def submit(client, vault, state, data, previous, models, expected,
-                 *, attachment=None, extra=None, timeout=100):
+                 *, attachment=None, extra=None, timeout=100, idle=None):
     from sdk_bridge import send_once
 
     model = data.get("model", "Auto")
@@ -150,7 +150,7 @@ async def submit(client, vault, state, data, previous, models, expected,
 
     try:
         output = await send_once(client, chat, data["prompt"], before_post,
-                                 attachment=attachment, timeout=timeout)
+                                 attachment=attachment, timeout=timeout, idle=idle)
         if not before_post.started:
             raise ValueError
         cid, rid, turn = chat.metadata[:3]
@@ -162,13 +162,20 @@ async def submit(client, vault, state, data, previous, models, expected,
         state["chats"][cid] = chat.metadata
         state["requests"][key] = True
         state["pending"] = None
-        more = extra(state, cid, output) if extra else {}
+        more = extra(state, cid, output, (client.candidates or {}).get(turn)) if extra else {}
         vault.save(state)
         return dict(text=output.text, externalConversationId=cid, turnId=turn, model=model, **more)
-    except (Exception, asyncio.CancelledError):
+    except (Exception, asyncio.CancelledError) as exc:
         if not before_post.started:
             raise
-        raise Failure("UNCERTAIN", "Generation outcome unknown. Do not resend.", "unknown") from None
+        if idle and isinstance(exc, Failure) and exc.error["code"] == "QUOTA_EXHAUSTED":
+            state["requests"][key] = True
+            state["pending"] = None
+            vault.save(state)
+            raise
+        # Search and analysis name the cause; the outcome is just as unknown.
+        code = "REPLY_LOST" if idle else "UNCERTAIN"
+        raise Failure(code, "Generation outcome unknown. Do not resend.", "unknown") from None
 
 
 async def run(request):
@@ -217,10 +224,10 @@ async def run(request):
                     lambda key, mark: dispatch_gate(client, vault, state, expected, key, mark), now)
             options = {}
             if request["action"] == "search":
-                options = dict(extra=ask.grounding, timeout=ask.TIMEOUT)
+                options = dict(extra=ask.grounding, timeout=ask.TIMEOUT, idle=ask.IDLE)
             elif request["action"] == "analyze":
                 options = dict(attachment=attachment[:2], extra=ask.remember(attachment[2]),
-                               timeout=ask.TIMEOUT)
+                               timeout=ask.TIMEOUT, idle=ask.IDLE)
             return await submit(client, vault, state, data, previous, models, expected, **options)
 
 

@@ -8,11 +8,13 @@ import base64
 import binascii
 import hashlib
 import re
+from urllib.parse import urlsplit
 
 from research import report
 from vault import Failure, valid
 
-TIMEOUT = 180
+IDLE = 180  # seconds without reply data before giving up
+TIMEOUT = 240
 LIMITS = {".txt": 64 * 1024, ".pdf": 4 * 1024 * 1024, ".png": 4 * 1024 * 1024}
 SIGNATURES = {".pdf": b"%PDF-", ".png": b"\x89PNG\r\n\x1a\n"}
 NAME = re.compile(r"[^\W_][\w .-]{0,110}(\.txt|\.pdf|\.png)", re.IGNORECASE)
@@ -61,17 +63,62 @@ def validate_analyze(data, state, validate_chat):
 
 
 def remember(digest):
-    def record(state, cid, output):
+    def record(state, cid, output, candidate):
         state.setdefault("analyses", {})[cid] = digest
         return {}
     return record
 
 
-def grounding(state, cid, output):
-    """Source links the reply itself published. An empty list is a normal reply."""
-    try:
-        found = report(dict(content=output.text, sources=[
+def at(node, *path):
+    for index in path:
+        if not isinstance(node, list) or len(node) <= index:
+            return None
+        node = node[index]
+    return node
+
+
+def listed(node):
+    return node if isinstance(node, list) else []
+
+
+def grounding(state, cid, output, candidate):
+    """Source links the reply itself published. An empty list is a normal reply.
+
+    Gemini Apps publishes them in places SDK 2.1.1 does not read (observed 2026-12-22):
+    candidate[2][1] ties a span of the answer to the pages backing it, and
+    candidate[37][1][n][7] lists the pages a search step visited.
+    """
+    sources, citations = {}, []
+
+    def source(url, title):
+        try:
+            parts = urlsplit(url)
+            if (parts.scheme not in ("http", "https") or not parts.hostname or parts.username
+                    or parts.password or len(url) > 4096):
+                return None
+        except (TypeError, ValueError, AttributeError):
+            return None
+        return sources.setdefault(url, dict(sourceId=str(len(sources) + 1), url=url,
+                                            title=title if valid(title) else parts.hostname))["sourceId"]
+
+    def cite(number, span):
+        item = dict(sourceId=number, answerSpan=span)
+        if number and valid(span) and span in output.text and item not in citations:
+            citations.append(item)
+
+    for entry in listed(at(candidate, 2, 1)):
+        for page in listed(at(entry, 2)):
+            cite(source(at(page, 0), at(page, 1)), at(entry, 0, 0))
+    try:  # the other observed form: [cite: N] markers
+        marked = report(dict(content=output.text, sources=[
             item.model_dump() for item in output.candidates[output.chosen].citations]))
     except Exception:
-        return dict(sources=[], citations=[])
-    return dict(sources=found["sources"], citations=found["citations"])
+        marked = dict(sources=[], citations=[])
+    numbers = {item["sourceId"]: source(item["url"], item["title"]) for item in marked["sources"]}
+    for item in marked["citations"]:
+        cite(numbers[item["sourceId"]], item["answerSpan"])
+    if not sources:  # visited pages only: links without any claim about the answer
+        for step in listed(at(candidate, 37, 1)):
+            for page in listed(at(step, 7)):
+                source(at(page, 1), at(page, 2))
+    return dict(sources=list(sources.values())[:50], citations=citations[:200])

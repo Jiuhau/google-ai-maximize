@@ -209,9 +209,10 @@ test('a failed upload frees the account while a lost reply keeps it blocked', as
   const f = fixture(t, { error: { code: 'UPLOAD_FAILED', remoteState: 'notStarted' } });
   const analyze = requestId => f.run('gemini.analyze', { operation: 'analyze', prompt: 'p', requestId, inputRefs: [f.shot] });
   assert.match((await analyze('u-1')).error, /did not start\. UPLOAD_FAILED/);
-  f.update({ error: { code: 'UNCERTAIN', remoteState: 'unknown' } });
+  f.update({ error: { code: 'REPLY_LOST', remoteState: 'unknown' } });
   const lost = await analyze('u-2');
   assert.deepEqual([lost.status, lost.remoteState], ['failed', 'unknown']);
+  assert.match(lost.error, /needs reconciliation\. REPLY_LOST/);
   f.update({ text: reply });
   await assert.rejects(analyze('u-3'));
   assert.equal(f.sends().length, 2);
