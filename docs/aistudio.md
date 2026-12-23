@@ -16,17 +16,28 @@
 
 ## 开通
 
-前提：账号已按 [README](../README.md#登录和开通) 登录、登记并启用，而且本人在专用浏览器里打开过 AI Studio、走完欢迎页。服务不会替你同意条款。
+前提：账号已按 [README](../README.md#登录和开通) 登录、登记并启用。然后由账号本人在本机终端里运行：
 
 ```powershell
 uv sync --frozen --project direct --python 3.13   # 旧环境要补装 comtypes
-node src/accounts-cli.js aistudio-on personal     # 指定用哪个账号，服务运行时也能执行
+node src/accounts-cli.js aistudio-setup personal  # 换成自己的账号别名，服务运行时也能执行
 node src/main.js tools --available                # 应看到 aistudio.generate 和 aistudio.speech
 ```
 
-`aistudio-off` 关闭。临时停用也可以用 `tool <工具名> off` 或 `pool aistudio off`。没有指定账号时工具不出现在可用清单里。
+`aistudio-setup` 在屏幕外打开这个账号的专用浏览器，看还缺哪一项，缺的才问：
 
-**要附文件，本人得先同意一次上传声明。** 第一次在 AI Studio 上传文件时，网页会弹出“Start creating with media in Google AI Studio”，内容是上传内容的版权责任，以及上传内容可能用于改进 Google 的产品。服务不会替你点。做法：运行 `.\direct-check.cmd --login`，在打开的专用浏览器里新开标签页进 AI Studio，用输入框旁边的上传按钮传一个任意小文件，看过后自己决定点不点同意，再关掉窗口回终端按回车。没同意时带 `files` 的请求报 `CONSENT_REQUIRED`，不发送；其他功能不受影响。
+1. **欢迎页条款。** 新账号才有。终端里列出网页原文，输入 YES 才替你勾上必选项、点“继续”。必选项要你确认自己年满 18 岁、出于专业或商业目的使用。**页面还写明会给账号建一把免费的 Gemini API 密钥**，这是 Google 的规则，跳不过；本工具不用这把密钥。
+2. **上传声明。** 内容是上传内容的版权责任，以及上传内容可能用于改进 Google 的产品。同样输入 YES 才点同意。不同意也能开通，只是带 `files` 的请求会报 `CONSENT_REQUIRED`，不发送；以后想用再跑一次这条命令。
+3. **验证。** 附一个几十字节的文本文件，发一条最小的消息，回复对得上才把这个账号设为 AI Studio 账号。这会用一次 AI Studio 额度，小文件会留在账号的 Google Drive 里。
+
+- 收优惠邮件、参加调研之类的可选勾选一律不勾，用途问卷直接跳过。
+- 不开也不关“保存到 Google Drive”。账号本来就开着的话，验证用的那条对话也会存进 Drive；没开就是临时对话。
+- 只有大写的 `YES` 算同意；不在交互终端里就不运行，所以别的程序不能用管道代答。
+- 已经开通过的账号再跑，直接报“已开通”并验证一次，不重复点。
+- **日常请求什么都不会替你同意。** 遇到条款或声明就报 `CONSENT_REQUIRED`，错误里写明要跑的命令。
+- Google 登录、密码和验证码始终由本人在专用浏览器里输入，见 README 的登录步骤。
+
+同一时间只有一个账号给 AI Studio 用，对另一个账号跑 `aistudio-setup` 会换过去。已经开通的账号之间切换用 `aistudio-on <账号别名>`，不打开网页，也不验证。`aistudio-off` 关闭；临时停用也可以用 `tool <工具名> off` 或 `pool aistudio off`。没有指定账号时工具不出现在可用清单里。
 
 ## 生成文字
 
@@ -117,7 +128,7 @@ MCP 里的工具名是 `aistudio_music`。字段见[字段表](cli-tools.md#aist
 
 | 错误码 | 含义 |
 | --- | --- |
-| `LOGIN_REQUIRED`、`CONSENT_REQUIRED`、`VERIFICATION_REQUIRED` | 要重新登录、有条款或弹窗要本人处理（包括上面的上传声明）、要人机验证 |
+| `LOGIN_REQUIRED`、`CONSENT_REQUIRED`、`VERIFICATION_REQUIRED` | 要重新登录、有条款或上传声明要本人同意（跑[开通命令](#开通)）、要人机验证 |
 | `PERMISSION_DENIED` | 页面提示权限不足（permission denied）。遇到过一次，隔几分钟自己恢复了 |
 | `MODEL_UNAVAILABLE`、`UNSUPPORTED_SETTING` | 页面上用不了这个模型，或模型没有这个设置、声音或 schema 写法 |
 | `ACCOUNT_BUSY` | 专用浏览器正被别的程序打开 |
@@ -165,6 +176,14 @@ MCP 里的工具名是 `aistudio_music`。字段见[字段表](cli-tools.md#aist
 
 `lyria-3-pro-preview` 和 `lyria-3-clip-preview` 只确认了能打开、输入区和 3.5 一样，没有真实生成过。额度用完和出错的样子没有遇到过，是从网页脚本里读出来的：用完时弹出“Quota limit reached, change access method to continue”，报 `STUDIO_QUOTA_EXHAUSTED`；其他错误多数时候页面只把描述退回输入框，不说原因，报 `STUDIO_EMPTY`。
 
+开通命令（2026-12-23）：
+
+| 账号 | 结果 |
+| --- | --- |
+| 已开通的 Pro 账号 | 成功，不提问，附小文件验证通过，总计 18.5 秒，生成 5.8 秒 |
+| 同一账号，已开启“保存到 Google Drive” | 成功，不提问，没有多出弹窗，总计 60.6 秒，生成 5.7 秒 |
+| 没开通过的 Ultra 账号 | 走到条款页，原文、必选和可选都认对，不同意就退出、没有点。同意之后的步骤没有在真实新账号上走过 |
+
 附本机文件只测到上传声明那一步：系统的选文件窗口能在后台填好并关上，之后要本人同意，所以没有真的传过文件。上传完成的判断是用网页自带的示例图片看出来的。八个文字模型都确认能打开、能选档位，真实生成只试过 `gemini-4-hydrogen`；`gemini-3.8-flash-lite-tts` 没有试过。
 
 ## 还没有的
@@ -173,6 +192,7 @@ MCP 里的工具名是 `aistudio_music`。字段见[字段表](cli-tools.md#aist
 
 ## 实现
 
+- `direct/aistudio_setup.py` 是开通命令，和日常请求共用打开、填写和生成的代码；点同意的代码只在这里。点之前重新读一遍页面，和本人看过的原文不一样就停下。上次浏览器被强行关掉时，Chrome 会多弹一个“要恢复页面吗？”小窗，开通命令打开前先清掉这个标记。
 - `direct/aistudio.py` 每个请求起一个进程，用 Windows 无障碍接口（UI Automation，库是 comtypes）操作网页。浏览器不开远程调试端口：2026-12-23 实测，用调试端口操作时生成一律被拒（403）。
 - 窗口开在屏幕外，不会抢前台，也不动鼠标、键盘和剪贴板。需要有人登录着的 Windows 桌面，不能在纯后台会话里跑。
 - 上传用系统的选文件窗口，文件名和“打开”都用窗口消息完成；用无障碍接口点它的按钮会把浏览器带到前台。这个窗口出现时会在屏幕上闪一下，随即移到屏幕外。

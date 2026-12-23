@@ -122,7 +122,7 @@ const reasons = {
   INVALID_PROXY: '代理地址无效，请检查 GAM_PROXY。',
   INVALID_REQUEST: '请求内容无效。',
   NOT_INSTALLED: '缺少 Python 环境，请运行 uv sync --frozen --project direct --python 3.13。',
-  CONSENT_REQUIRED: 'AI Studio 有需要账号本人处理的页面，请本人在专用浏览器里打开 AI Studio 处理。',
+  CONSENT_REQUIRED: 'AI Studio 有需要账号本人同意的内容。请本人在终端运行 node src/accounts-cli.js aistudio-setup <账号别名> 开通。',
   MODEL_UNAVAILABLE: '这个账号的页面上用不了这个模型。',
   UNSUPPORTED_SETTING: '这个模型不支持所选的设置。',
   PAID_KEY: '页面可能选了付费 API 密钥，为避免扣费没有发送。',
@@ -146,10 +146,10 @@ const states = {
 };
 
 export class StudioError extends Error {
-  constructor(code, remoteState, detail) {
+  constructor(code, remoteState, detail, account = '<账号别名>') {
     const known = Object.hasOwn(reasons, code) ? code : 'WORKER_ERROR';
     const words = typeof detail === 'string' && detail.trim() ? `页面情况：${detail.trim().slice(0, 300)} ` : '';
-    super(`${known}: ${reasons[known]}${words}${states[remoteState]}`);
+    super(`${known}: ${reasons[known].replace('<账号别名>', account)}${words}${states[remoteState]}`);
     this.code = known;
     this.remoteState = remoteState;
     this.statusCode = remoteState === 'unknown' ? 409 : 503;
@@ -203,7 +203,7 @@ function parseData(text) {
 function runWorker(home, request, accepts, signal, spawnProcess) {
   return new Promise((resolveResult, reject) => {
     let submitted = false;
-    const fail = (code, state = submitted ? 'unknown' : 'notStarted', detail) => reject(new StudioError(code, state, detail));
+    const fail = (code, state = submitted ? 'unknown' : 'notStarted', detail) => reject(new StudioError(code, state, detail, request.accountId));
     const python = process.env.GAM_DIRECT_PYTHON || join(root, 'direct', '.venv', 'Scripts', 'python.exe');
     if (spawnProcess === spawn && !existsSync(python)) return fail('NOT_INSTALLED');
     if (signal.aborted) return fail('WORKER_TIMEOUT');
@@ -245,7 +245,7 @@ function runWorker(home, request, accepts, signal, spawnProcess) {
 export function createStudioTools(home, gemini, { spawnProcess = spawn, timeoutMs } = {}) {
   function unavailable() {
     const id = studioAccount(home);
-    if (!id) return 'AI Studio 未开通：运行 node src/accounts-cli.js aistudio-on <账号别名>';
+    if (!id) return 'AI Studio 未开通：由账号本人在终端运行 node src/accounts-cli.js aistudio-setup <账号别名>';
     if (!gemini.dedicated(id)) return `AI Studio 指定的账号 ${id} 不存在、已停用或不是直连账号`;
   }
 

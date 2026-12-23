@@ -24,6 +24,7 @@ const script = `
     const error = (code, remoteState, message) => end({ ok: false, error: { code, remoteState, message, retryable: false } });
     if (has('EARLY')) return error('MODEL_UNAVAILABLE', 'notStarted', 'x');
     if (has('CRASH')) process.exit(1);
+    if (has('TERMS')) return error('CONSENT_REQUIRED', 'notStarted', 'x');
     process.stdout.write('{"event":"submitted"}\\n');
     if (has('HOLD')) while (!fs.existsSync(path.join(process.env.GAM_HOME, 'go'))) await new Promise(r => setTimeout(r, 15));
     if (has('LOST')) process.exit(1);
@@ -131,7 +132,7 @@ test('the pool stays hidden until an account is named for it', async t => {
   const f = fixture(t, { configured: false });
   const row = await f.row();
   assert.equal(row.effective, false);
-  assert.match(row.reason, /aistudio-on/);
+  assert.match(row.reason, /aistudio-setup/);
   assert.ok(!(await f.listed()).includes('aistudio.generate'));
   await assert.rejects(f.ask('写一句'), { statusCode: 404, message: /未开通/ });
   const cli = async (...args) => {
@@ -151,17 +152,37 @@ test('the pool stays hidden until an account is named for it', async t => {
   assert.equal(f.spawned.length, 0);
 });
 
+test('the guided opening names the account only once it works', async t => {
+  const f = fixture(t, { configured: false });
+  const ran = [];
+  const cli = async (works, ...args) => {
+    const lines = [];
+    const code = await runAccountsCli(args, { home: f.home, stdout: line => lines.push(line), stderr: line => lines.push(line),
+      setupStudio: async (home, id) => { ran.push([home, id]); return works; } });
+    return [code, lines.join('\n')];
+  };
+  for (const id of ['off', 'missing']) assert.equal((await cli(true, 'aistudio-setup', id))[0], 1);
+  assert.equal((await cli(true, 'aistudio-setup'))[0], 1);
+  assert.deepEqual(ran, []);
+  assert.equal((await cli(false, 'aistudio-setup', 'a'))[0], 1);
+  assert.equal(studioAccount(f.home), undefined);
+  assert.equal((await cli(true, 'aistudio-setup', 'a'))[0], 0);
+  assert.equal(studioAccount(f.home), 'a');
+  assert.deepEqual(ran, [[f.home, 'a'], [f.home, 'a']]);
+});
+
 test('failures say what happened and whether it was sent, and are not retried', async t => {
   const f = fixture(t);
   for (const [prompt, state, message] of [
     ['EARLY', 'notStarted', /^MODEL_UNAVAILABLE: .*没有发送/], ['CRASH', 'notStarted', /^WORKER_ERROR: /],
+    ['TERMS', 'notStarted', /^CONSENT_REQUIRED: .*accounts-cli\.js aistudio-setup a .*没有发送/],
     ['LOST', 'unknown', /^WORKER_ERROR: .*不会自动重发/], ['QUOTA', 'completed', /^STUDIO_QUOTA_EXHAUSTED: .*8 小时后重置/]]) {
     const task = await f.done(await f.ask(prompt));
     assert.equal(task.status, 'failed', prompt);
     assert.equal(task.remoteState, state, prompt);
     assert.match(task.error, message);
   }
-  assert.equal(f.spawned.length, 4);
+  assert.equal(f.spawned.length, 5);
 });
 
 test('the pool shares the queue of its account and cancelling ends the worker', async t => {
