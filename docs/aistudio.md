@@ -5,6 +5,7 @@
 | 工具 | 做什么 |
 | --- | --- |
 | `aistudio.generate` | 生成文字，可选模型和思考档位；可以附本机文件，可以要求按 JSON schema 回答 |
+| `aistudio.video` | 按文字生成 3–15 秒的 MP4 视频，可以附参考图 |
 | `aistudio.speech` | 把文字读成 WAV 音频，单人或两人对话 |
 
 - 每次都是新对话，不能接着聊。账号没有开启“保存到 Google Drive”时是临时对话，不留历史；本人开启过的话，对话会存进自己的 Drive。**附上的文件一定会存进 Drive**，这是网页的规则。
@@ -66,6 +67,29 @@ MCP 里的工具名是 `aistudio_generate`。字段见[字段表](cli-tools.md#a
 - 可以：最外层 `"type":"object"`，`properties`、`required`、`items`、`enum`、`nullable`、`description`、`propertyOrdering`、`minLength`、`pattern`、`format`、`minimum`。
 - 不行：`additionalProperties`、`$schema`、`$defs` 和 `$ref`、`anyOf`、`const`、类型数组（如 `["string","null"]`），以及最外层是数组。
 
+## 视频
+
+```powershell
+'{"requestId":"video-001","prompt":"清晨的池塘上漂着一只红色纸船，水声轻柔，一镜到底","durationSeconds":5,"aspectRatio":"16:9"}' | node src/main.js run aistudio.video - --wait
+'{"requestId":"video-002","prompt":"从附图开始，镜头慢慢推近，草在微风里摇","images":["C:\\work\\house.png"],"resolution":"720p"}' | node src/main.js run aistudio.video - --wait
+```
+
+MCP 里的工具名是 `aistudio_video`。字段见[字段表](cli-tools.md#aistudiovideo)。
+
+**本人得先开启“保存到 Google Drive”。** 网页规定，只有把对话存进 Drive 的账号才能做视频。没开启时报 `CONSENT_REQUIRED`，不发送，服务不会替你开。做法：和[上传声明](#开通)一样打开专用浏览器，进 AI Studio 的 Video 页，点输入框旁边的上传按钮，网页会弹出“Temporary Chat is not supported”，看过后自己决定点不点“Enable Google Drive”，点了还要在弹出的 Google 窗口里选账号。开启后，**这个账号在 AI Studio 的所有对话都会存进 Drive**，包括 `aistudio.generate` 的提问和回答。关闭它的地方没有找到：网页设置里的 General 和 Privacy 两栏都没有。
+
+| 设置 | 可选 | 不填 |
+| --- | --- | --- |
+| `durationSeconds` | 3–15 整秒 | 10 |
+| `aspectRatio` | `16:9`、`9:16` | 页面自动定（Auto） |
+| `resolution` | `360p`、`720p`、`1080p`、`4k` | `360p` |
+
+- 模型只有 `gemini-omni-1.2-flash`，帧率固定 24fps。页面上还有“编辑视频”“延长视频”等任务类型，工具没有做，一律用不指定（Unspecified），参考图是当第一帧还是只作参考，写在 `prompt` 里。
+- 结果在 `artifacts`，是带声音的 MP4；`durationMs`、`width`、`height`、`hasAudio` 从成品文件里读，读不出时是 `null`。
+- 最多等 10 分钟，到点报 `REPLY_TIMEOUT`，并说明页面有没有显示远端已经开始生成。1080p、4k 和 10 秒以上的没有试过。
+- 模型不肯做、只回了文字时报 `STUDIO_EMPTY`，附它的原话。额度用完的样子没有遇到过，按和文字生成一样的规则识别，弹窗里写的也认。
+- 做成的对话会进 AI Studio 的历史记录（存在 Drive 里），下载失败时本人可以从那里再下载；服务没有做这一步，也不删对话。等到超时的那两次，历史记录里没有。附图会留在 Drive 里。
+
 ## 语音合成
 
 ```powershell
@@ -98,7 +122,7 @@ MCP 里的工具名是 `aistudio_speech`。字段见[字段表](cli-tools.md#ais
 | `MODEL_UNAVAILABLE`、`UNSUPPORTED_SETTING` | 页面上用不了这个模型，或模型没有这个设置、声音或 schema 写法 |
 | `ACCOUNT_BUSY` | 专用浏览器正被别的程序打开 |
 | `UPLOAD_FAILED` | 文件没有传上去，没有发送 |
-| `DOWNLOAD_FAILED` | 音频生成了，但没能下载保存。额度已经用掉，服务没有办法再取 |
+| `DOWNLOAD_FAILED` | 音频或视频生成了，但没能下载保存。额度已经用掉，服务没有办法再取 |
 | `STUDIO_ERROR`、`STUDIO_EMPTY` | 页面报错，或停下来却没有结果 |
 | `STUDIO_UNCONFIRMED`、`REPLY_TIMEOUT` | 点了运行但没能确认结果，或 10 分钟没写完 |
 
@@ -122,6 +146,16 @@ MCP 里的工具名是 `aistudio_speech`。字段见[字段表](cli-tools.md#ais
 
 遇到上面第 4、5 次那类提示，隔几分钟用新的 `requestId` 再试。
 
+视频，账号当天 14:52 开启“保存到 Google Drive”：
+
+| 次序 | 内容 | 结果 |
+| --- | --- | --- |
+| 1 | 摸页面时手动触发，纯文字，默认 10 秒 360p | 成功，生成 24 秒，2 MB，640×360，10.0 秒，有声音 |
+| 2 | 附一张图，4 秒，720p，16:9 | 失败，页面收下了图和设置，8 秒后再没有动静（“No new activity”），10 分钟到点报 `REPLY_TIMEOUT` |
+| 3 | 和第 2 次一样 | 失败，和第 2 次一样，约 25 秒后没有动静，10 分钟到点 |
+
+**附图生成还没有成功过**，两次都是远端开始后不再回应。是图片、720p、4 秒里的哪一个引起的，还是 Google 那边当时出问题，没有查清。纯文字只在摸页面时成功过，正式的工具还没有从头到尾跑成一次；它的下载和存文件是用第 1 次留在历史记录里的对话验的，没有重新生成。
+
 语音合成（`gemini-3.8-flash-tts`）：
 
 | 次序 | 内容 | 结果 |
@@ -136,28 +170,13 @@ MCP 里的工具名是 `aistudio_speech`。字段见[字段表](cli-tools.md#ais
 
 **长音视频转写**卡在同一个上传声明：不同意就传不了文件，也就看不到结果页是什么样。网页上的设置已经确认能在后台操作：语言（可多选，默认自动识别）、逐词时间戳（默认开）、区分说话人（默认关）。官方写明的上限是音频 8 小时；区分说话人时 15 分钟、最多 8 个人。网页对文件大小的限制没有公布。
 
-**视频**（`gemini-omni-1.2-flash`）卡在账号设置，没有做成工具。2026-12-23 在一个 Pro 账号上试过：
-
-- 看不到付费限制：模型列表里它没有标 Paid，页面显示“No API key selected”，也没有升级提示。但还没有真的生成过，订阅额度够不够用不知道。
-- 点运行后弹窗，没有生成，页面原话：“Temporary Chat is not supported. Video features are only available when saving conversations to Google Drive. Enable Google Drive to continue.” 点“插入图片、视频或文件”也是同一个弹窗。要先开启“保存到 Google Drive”，这会改变账号以后的对话怎么保存，服务不替本人点。
-- 页面上的设置，除参考图外都看过，都能在后台读到：
-
-| 设置 | 取值 |
-| --- | --- |
-| 时长 | 3–15 秒，默认 10 秒 |
-| 比例 | Auto（默认）、16:9、9:16 |
-| 分辨率 | 360p（默认）、720p、1080p、4k |
-| 帧率 | 固定 24fps，不能改 |
-| 任务类型 | Unspecified（默认）、Text to Video、Image to Video、Reference to Video、Edit Video、Extend Video |
-
-- 还不知道：生成要多久、怎么下载、什么格式、失败和额度用完时页面怎么说。
-
 ## 实现
 
 - `direct/aistudio.py` 每个请求起一个进程，用 Windows 无障碍接口（UI Automation，库是 comtypes）操作网页。浏览器不开远程调试端口：2026-12-23 实测，用调试端口操作时生成一律被拒（403）。
 - 窗口开在屏幕外，不会抢前台，也不动鼠标、键盘和剪贴板。需要有人登录着的 Windows 桌面，不能在纯后台会话里跑。
 - 上传用系统的选文件窗口，文件名和“打开”都用窗口消息完成；用无障碍接口点它的按钮会把浏览器带到前台。这个窗口出现时会在屏幕上闪一下，随即移到屏幕外。
 - 下载前在专用浏览器的配置里设好保存目录、关掉询问和下载气泡，目录是账号专用浏览器目录旁边的 `downloads`，取走后即删。语音页会自动播放，所以静音启动。网页导出的 WAV 文件头里每秒字节数写错了一倍，保存时改正。
+- 视频在 `direct/aistudio_video.py`。时长要改滑块：后台改旁边的数字框，页面看着变了，生成时不认（2026-12-23 填 3 秒，出来 10 秒）。运行前再核对一遍全部设置，对不上就不发。
 - 和 Gemini Apps 工具共用专用浏览器目录、账号锁和账号队列，同一账号的任务排队执行。用完即关；进程中断时 Windows 一并结束它开的浏览器。
 - 已经同意过条款的账号，打开网页时偶尔还会看到欢迎和条款页（2026-12-23 打开 9 次出现 2 次），一直开着不会消失，重开就正常。服务不点它，发送前遇到就关掉重开，最多开 3 次，仍然出现才报 `CONSENT_REQUIRED`。
 - 回复写完后页面会问要不要存到 Google Drive，服务选“不存”。其他弹窗一律不点，直接报错。

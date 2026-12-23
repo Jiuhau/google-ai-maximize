@@ -104,9 +104,10 @@ args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
 | 工具 | 交付物和限制 |
 | --- | --- |
 | AI Studio 文字生成 `aistudio.generate` | Markdown 文本，可选模型、思考档位和联网搜索；可附本机文件、可按 JSON schema 回答 |
+| AI Studio 视频 `aistudio.video` | 3–15 秒带声音的 MP4，可附参考图，可选比例和分辨率；本人要先开启“保存到 Google Drive” |
 | AI Studio 语音合成 `aistudio.speech` | WAV 音频，单人或两人对话，可选声音和风格，一次最多约 11 分钟 |
 
-这两个工具用订阅在 AI Studio 网页的每日额度，查不到剩余；靠程序操作网页，有账号被限制的风险，默认不开。附文件前要本人在网页上同意一次上传声明。[说明和开通](docs/aistudio.md)
+这些工具用订阅在 AI Studio 网页的每日额度，查不到剩余；靠程序操作网页，有账号被限制的风险，默认不开。附文件前要本人在网页上同意一次上传声明。[说明和开通](docs/aistudio.md)
 
 另有一套网页账号（BrowserSkill 操作网页）实现，尚未通过真实账号验收，见[号池接入](docs/pool-connect.md)。
 

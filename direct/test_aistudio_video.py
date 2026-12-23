@@ -22,6 +22,9 @@ DRIVE = [root(), Node(TEXT, "Temporary Chat is not supported", cls="mat-mdc-dial
 CONSENT = [root(), Node(TEXT, "Start creating with media", cls="mat-mdc-dialog-title"), button("Agree", "ms-button-primary")]
 
 
+LIMIT = [root(), Node(TEXT, "Quota limit reached, change access method to continue", cls="mat-mdc-dialog-title")]
+
+
 class VideoWindow:
     """Plays the video page: its slider moves the number beside it, but not the other way round."""
 
@@ -45,6 +48,8 @@ class VideoWindow:
         shown, run = [], "Run Ctrl"
         if self.sent:
             step = self.steps.pop(0) if len(self.steps) > 1 else self.steps[0]
+            if step == "limit":
+                return LIMIT
             run = "Stop" if step == "Stop" else run
             shown = [[Node(TEXT, "Daily limit reached", cls="mode-title")], ASKED]
             if step == "done":
@@ -165,9 +170,10 @@ class VideoTests(WorkerCase):
     def test_errors_after_run_are_final(self):
         for step, code, state, words in [
                 ("You've reached your daily limit", "STUDIO_QUOTA_EXHAUSTED", "completed", "daily limit"),
+                ("limit", "STUDIO_QUOTA_EXHAUSTED", "completed", "Quota limit reached"),
                 ("I can't make this video", "STUDIO_EMPTY", "completed", "I can't make"),
                 ("ignored", "STUDIO_UNCONFIRMED", "unknown", ""), ("Stop", "REPLY_TIMEOUT", "unknown", "已经开始生成。No new activity")]:
-            with self.subTest(code):
+            with self.subTest(step):
                 self.assertIn(words, self.fails(VideoWindow(self.downloads, steps=[step]), code, state, 1))
 
     def test_a_video_that_shows_up_a_little_late_is_still_taken(self):

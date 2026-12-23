@@ -124,7 +124,7 @@ const guides = {
     ids: '视频文件路径在 result.artifacts，实际时长和尺寸在 result.durationMs、result.width、result.height。返回的 id 是任务号，不能凭它再取一次视频。',
     fields: {
       prompt: '视频内容，最多 1 万字符。镜头、声音、参考图怎么用都写在这里',
-      images: '参考图，本机 PNG、JPEG 或 WebP 的绝对路径，单个最多 100 MB；会存进账号的 Google Drive。本人要先在网页上同意一次上传声明',
+      images: '参考图（2026-12-23 试过两次都等到超时，没有出片），本机 PNG、JPEG 或 WebP 的绝对路径，单个最多 100 MB；会存进账号的 Google Drive。本人要先在网页上同意一次上传声明',
       durationSeconds: '时长（秒），默认 10',
       aspectRatio: '宽:高，不填由页面自动定',
       resolution: '分辨率，默认 360p',
