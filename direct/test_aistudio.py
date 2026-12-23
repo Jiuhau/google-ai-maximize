@@ -38,6 +38,8 @@ LAID_OUT = Node(26, "", cls="markdown-wrapper v4")
 DIALOG = [root(), Node(TEXT, "Save your conversations in Google Drive (Recommended)", cls="mat-mdc-dialog-title x"),
           button("Decline", "ms-button-borderless"), button("Enable", "ms-button-primary")]
 
+WELCOME = [root(), Node(TEXT, "欢迎使用 AI Studio", cls="g1-welcome-title"), button("关闭对话框", "ms-button-primary")]
+
 
 def composer(run="Run Ctrl", enabled=True, model=MODEL, key="No API key selected"):
     return [Node(26, "", cls="prompt-box-container"), Node(EDIT, "Enter a prompt", cls="cdk-textarea-autosize textarea"),
@@ -96,8 +98,7 @@ class PageTests(unittest.TestCase):
                               ("https://www.google.com/sorry/index?q=1", "VERIFICATION_REQUIRED"),
                               ("https://aistudio.google.com/welcome", "CONSENT_REQUIRED")]:
             self.assertEqual(studio.blocked([root(value=address)]).error["code"], code)
-        welcome = [root(), Node(TEXT, "欢迎使用 AI Studio", cls="g1-welcome-title"), button("关闭对话框", "ms-button-primary")]
-        self.assertEqual(studio.blocked(welcome).error["code"], "CONSENT_REQUIRED")
+        self.assertEqual(studio.blocked(WELCOME).error["code"], "CONSENT_REQUIRED")
         self.assertIsNone(studio.blocked(page()))
         self.assertIsNone(studio.blocked([]))
 
@@ -177,7 +178,7 @@ class WorkerCase(unittest.TestCase):
         vault.path.parent.mkdir(parents=True)
         vault.path.write_bytes(b"x")
         self.enterContext(patch.object(studio.browser, "browser_profile", return_value=(Path("chrome.exe"), Path("data"))))
-        self.announced = 0
+        self.announced = self.opened = self.welcomes = 0
 
     def file(self, name):
         path = Path(os.environ["GAM_HOME"]) / name
@@ -190,10 +191,15 @@ class WorkerCase(unittest.TestCase):
     def ask(self, window, **fields):
         @contextmanager
         def opened(exe, profile, url, downloads=None):
-            yield window
+            self.opened += 1
+            yield window if self.opened > self.welcomes else welcoming
+
+        welcoming = FakeWindow()
+        welcoming.nodes = lambda: WELCOME
 
         def announce():
             self.assertEqual(window.sent, 0)
+            self.assertEqual(welcoming.pressed, [])
             self.announced += 1
         with patch.object(studio, "opened", opened):
             return studio.process(dict(dict(action="generate", accountId="personal", prompt="问\r\n题", model=MODEL), **fields), announce)
@@ -209,6 +215,21 @@ class FlowTests(WorkerCase):
         self.assertEqual((window.level, window.search, window.text, window.raw), ("Low", False, "问\n题", False))
         self.assertEqual((window.sent, self.announced), (1, 1))
         self.assertNotIn("Enable", window.pressed)
+
+    def test_the_stray_welcome_page_is_left_by_opening_again_and_never_agreed_to(self):
+        self.welcomes = 2
+        window = FakeWindow(["answered"])
+        self.assertTrue(self.ask(window)["ok"])
+        self.assertEqual((self.opened, window.sent, self.announced), (3, 1, 1))
+        self.opened, self.welcomes = 0, 3
+        window = FakeWindow(["answered"])
+        error = self.ask(window)["error"]
+        self.assertEqual((error["code"], error["remoteState"], self.opened, window.sent), ("CONSENT_REQUIRED", "notStarted", 3, 0))
+
+    def test_the_welcome_page_after_run_is_not_a_reason_to_open_again(self):
+        window = FakeWindow([WELCOME])
+        error = self.ask(window)["error"]
+        self.assertEqual((error["remoteState"], self.opened, window.sent), ("unknown", 1, 1))
 
     def test_search_left_off_by_an_earlier_call_is_turned_on_again(self):
         window = FakeWindow(["answered"], search=False)
