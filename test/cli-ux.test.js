@@ -12,7 +12,7 @@ import { definitions } from '../src/gemini/contracts.js';
 import { createStore } from '../src/store.js';
 import { createTasks } from '../src/tasks.js';
 import { echoTool } from '../src/tools/echo.js';
-import { createStudioTool } from '../src/aistudio.js';
+import { createStudioTools } from '../src/aistudio.js';
 
 const main = fileURLToPath(new URL('../src/main.js', import.meta.url));
 const token = 'test-secret-credential';
@@ -198,7 +198,7 @@ test('every example fits its contract, and the field page is current', async () 
       const input = exampleInput(name, item.name);
       assert.equal(Boolean(input), item.supported, name + ' ' + item.name);
       if (!input) continue;
-      const schema = name === echoTool.name ? echoTool.inputSchema : name === 'aistudio.generate' ? createStudioTool().inputSchema
+      const schema = name === echoTool.name ? echoTool.inputSchema : name.startsWith('aistudio.') ? createStudioTools().find(tool => tool.name === name).inputSchema
         : definitions.find(def => def.name === name).schemaFor([item.name], { direct: [item.name] });
       const parsed = schema.safeParse(input);
       assert.ok(parsed.success, name + ' ' + item.name + ' ' + parsed.error?.message);

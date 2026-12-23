@@ -1,12 +1,14 @@
-// The AI Studio web pool: text generation on the subscription's own AI Studio allowance, through
-// the page in the account's dedicated browser. See docs/aistudio.md and direct/aistudio.py.
+// The AI Studio web pool: text generation and speech on the subscription's own AI Studio allowance,
+// through the page in the account's dedicated browser. See docs/aistudio.md and direct/aistudio.py.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { environmentKeys, recordTiming } from './gemini/direct.js';
+import { stagedBytes, withStage } from './gemini/direct/media.js';
+import { inspectMedia, maxMediaBytes } from './gemini/features/media-bytes.js';
 import { refusal } from './refusals.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -15,21 +17,101 @@ const outputLimit = 8 * 1024 * 1024;
 // The worker's own limits: 45 s for the page, 600 s for the reply, and the steps around them.
 // It reports what it knows when one is reached; this only ends a worker that hangs.
 const budgetMs = 12 * 60_000;
+// Uploading may take another 5 minutes, and speech has settings to make and a file to download.
+const longBudgetMs = 18 * 60_000;
 
 // Text models the page offers to a Pro account without an API key (2026-12-23).
 export const studioModels = ['gemini-4-hydrogen', 'gemini-helium', 'gemini-4-neon', 'gemini-3.8-flash',
   'gemini-3.5-flash-lite', 'gemini-3.1-pro-preview', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview'];
 
-const inputSchema = z.strictObject({
+const speechModels = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'];
+const styles = ['whisper', 'friendly', 'narration', 'promote', 'podcast'];
+
+const filled = value => value.trim().length > 0;
+const requestId = z.string().min(1).max(128).refine(filled, '不能为空白')
+  .describe('全局唯一，只有重试同一请求时沿用');
+const accountId = z.string().min(1).optional();
+
+const generateSchema = z.strictObject({
   prompt: z.string().min(1).max(100_000).refine(value => value.trim().length > 0, '不能为空白'),
   model: z.enum(studioModels).default(studioModels[0]),
   thinking: z.enum(['minimal', 'low', 'medium', 'high', 'extraHigh']).optional()
     .describe('不填用模型自己的默认档；各模型支持的档位不同，不支持时报 UNSUPPORTED_SETTING，不发送'),
   webSearch: z.boolean().optional().describe('联网搜索，不填就是开'),
-  accountId: z.string().min(1).optional(),
-  requestId: z.string().min(1).max(128).refine(value => value.trim().length > 0, '不能为空白')
-    .describe('全局唯一，只有重试同一请求时沿用'),
+  files: z.array(z.string().max(250).regex(/^[A-Za-z]:[\\/][^"\r\n]+$/)).min(1).max(10).optional()
+    .describe('要分析的本机文件，绝对路径；会存进账号的 Google Drive'),
+  outputSchema: z.record(z.string(), z.unknown()).optional()
+    .refine(value => value === undefined || (value.type === 'object' && JSON.stringify(value).length <= 50_000), '最外层须是 {"type":"object"}，不超过 5 万字符')
+    .describe('要求按这个 JSON schema 回答，解析好的结果在 result.data'),
+  accountId,
+  requestId,
 });
+
+const line = z.string().min(1).max(8000).refine(filled, '不能为空白');
+const voice = z.string().regex(/^[A-Za-z]{2,40}$/).optional().describe('声音名，如 Kore、Puck');
+const style = z.enum(styles).optional().describe('说话风格');
+// The model reads at most 8,192 tokens at once.
+const speechLimit = 8000;
+
+const speechSchema = z.strictObject({
+  text: line.optional().describe('一个人读的文字；对话用 speakers 和 turns'),
+  voice,
+  style,
+  speakers: z.array(z.strictObject({ name: z.string().min(1).max(40), voice, style })).length(2).optional()
+    .describe('对话的两个说话人'),
+  turns: z.array(z.strictObject({ speaker: z.string().min(1).max(40), text: line, style })).min(2).max(60).optional()
+    .describe('对话的每一句，speaker 填 speakers 里的 name'),
+  model: z.enum(speechModels).default(speechModels[0]),
+  accountId,
+  requestId,
+}).superRefine((input, context) => {
+  const issue = (path, message) => context.addIssue({ code: 'custom', path: [path], message });
+  const { text, turns, speakers } = input;
+  if ((text === undefined) === (turns === undefined)) return issue('text', '和 turns 必须且只能填一个');
+  if (text !== undefined) return speakers && issue('speakers', '只用于对话，要和 turns 一起填');
+  if (!speakers) return issue('speakers', '对话必须写明两个说话人');
+  if (input.voice || input.style) return issue(input.voice ? 'voice' : 'style', '对话里要写在 speakers 或 turns 里');
+  if (speakers[0].name === speakers[1].name) return issue('speakers', '两个说话人不能同名');
+  if (turns.reduce((total, turn) => total + turn.text.length, 0) > speechLimit) issue('turns', `合计不能超过 ${speechLimit} 字符`);
+  for (const { name } of speakers) if (!turns.some(turn => turn.speaker === name)) issue('turns', `没有 ${name} 的台词`);
+  turns.forEach((turn, index) => {
+    if (!speakers.some(({ name }) => name === turn.speaker)) return issue('turns', `第 ${index + 1} 句的 speaker 不在 speakers 里`);
+    const before = turns[index - 1];
+    // The page hands its blocks to the two speakers in turn, so these become one block.
+    if (before?.speaker === turn.speaker && styleOf(speakers, before) !== styleOf(speakers, turn)) {
+      issue('turns', `第 ${index} 和 ${index + 1} 句是同一个人连着说，风格必须一样`);
+    }
+  });
+});
+
+const styleOf = (speakers, turn) => turn.style ?? speakers.find(({ name }) => name === turn.speaker)?.style;
+
+// The page's own form: blocks spoken by its first and second speaker alternately.
+export function speechBlocks({ text, voice, style, speakers, turns }) {
+  if (text !== undefined) return { blocks: [{ text, ...(style && { style }) }], voices: [voice ?? null], names: [] };
+  const blocks = [];
+  let last;
+  for (const turn of turns) {
+    if (turn.speaker === last) { blocks.at(-1).text += '\n' + turn.text; continue; }
+    const chosen = styleOf(speakers, turn);
+    blocks.push({ text: turn.text, ...(chosen && { style: chosen }) });
+    last = turn.speaker;
+  }
+  const names = [turns[0].speaker, speakers.find(({ name }) => name !== turns[0].speaker).name];
+  return { blocks, voices: names.map(name => speakers.find(speaker => speaker.name === name).voice ?? null), names };
+}
+
+// Refused before anything is queued. The page has limits of its own, which are not published.
+const megabyte = 1024 * 1024;
+function checkFiles(files = []) {
+  for (const file of files) {
+    const stat = statSync(file, { throwIfNoEntry: false });
+    const problem = !stat ? '找不到' : !stat.isFile() ? '不是文件' : !stat.size ? '是空文件'
+      : extname(file).toLowerCase() === '.pdf' && stat.size > 50 * megabyte ? '超过 PDF 的 50 MB 上限'
+        : stat.size > 100 * megabyte ? '超过 100 MB 上限' : undefined;
+    if (problem) throw refusal(400, `files：${file} ${problem}`);
+  }
+}
 
 const reasons = {
   LOGIN_REQUIRED: '专用浏览器里的登录已失效，请运行 direct-check.cmd --login 重新登录。',
@@ -51,6 +133,8 @@ const reasons = {
   STUDIO_EMPTY: 'AI Studio 停下来了，但没有给出回复。',
   STUDIO_UNCONFIRMED: '已按运行，但没能确认结果。',
   REPLY_TIMEOUT: '已发出，等了 10 分钟还没有生成完。',
+  UPLOAD_FAILED: '文件没有传上去。',
+  DOWNLOAD_FAILED: '音频已经生成，但没能下载保存。',
   WORKER_TIMEOUT: '操作网页的进程中断或超时。',
   WORKER_ERROR: '操作网页的进程出错。',
 };
@@ -92,16 +176,30 @@ export function setStudioAccount(home, accountId) {
   } finally { rmSync(temporary, { force: true }); }
 }
 
-function parseReply(line) {
+const isAnswer = result => typeof result?.text === 'string' && Boolean(result.text.trim())
+  && ['markdown', 'plain'].includes(result.format) && Array.isArray(result.sources);
+const isSpeech = result => Boolean(result?.file) && Array.isArray(result.voices);
+
+function parseReply(line, accepts) {
   const reply = JSON.parse(line);
-  if (reply.ok === true && typeof reply.result?.text === 'string' && reply.result.text.trim()
-      && ['markdown', 'plain'].includes(reply.result.format) && Array.isArray(reply.result.sources)) return reply;
+  if (reply.ok === true && accepts(reply.result)) return reply;
   if (reply.ok === false && Object.hasOwn(states, reply.error?.remoteState)) return reply;
   throw new Error();
 }
 
-// One prompt, one process. Killing it also ends its browser.
-function runWorker(home, request, signal, spawnProcess) {
+// The page's files state twice their real bytes per second (seen 2026-12-23), which makes some
+// players halve the length. Everything else in the header is right.
+function repairRate(bytes) {
+  if (bytes.length >= 44 && bytes.toString('latin1', 12, 16) === 'fmt ') bytes.writeUInt32LE(bytes.readUInt32LE(24) * bytes.readUInt16LE(32), 28);
+}
+
+// The reply as JSON. Undefined when it is not, as when it was cut short: the text is still there.
+function parseData(text) {
+  try { return JSON.parse(text.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n?```$/, '$1')); } catch { return undefined; }
+}
+
+// One request, one process. Killing it also ends its browser.
+function runWorker(home, request, accepts, signal, spawnProcess) {
   return new Promise((resolveResult, reject) => {
     let submitted = false;
     const fail = (code, state = submitted ? 'unknown' : 'notStarted', detail) => reject(new StudioError(code, state, detail));
@@ -134,7 +232,7 @@ function runWorker(home, request, signal, spawnProcess) {
       signal.removeEventListener('abort', abort);
       if (stopped) return fail(stopped);
       let reply;
-      try { reply = parseReply(Buffer.concat(chunks).toString('utf8').trimEnd().split('\n').at(-1)); }
+      try { reply = parseReply(Buffer.concat(chunks).toString('utf8').trimEnd().split('\n').at(-1), accepts); }
       catch { return fail('WORKER_ERROR'); }
       if (reply.ok) resolveResult(reply.result);
       else fail(reply.error.code, reply.error.remoteState, reply.error.message);
@@ -143,55 +241,88 @@ function runWorker(home, request, signal, spawnProcess) {
   });
 }
 
-export function createStudioTool(home, gemini, { spawnProcess = spawn, timeoutMs = budgetMs } = {}) {
+export function createStudioTools(home, gemini, { spawnProcess = spawn, timeoutMs } = {}) {
   function unavailable() {
     const id = studioAccount(home);
     if (!id) return 'AI Studio 未开通：运行 node src/accounts-cli.js aistudio-on <账号别名>';
     if (!gemini.dedicated(id)) return `AI Studio 指定的账号 ${id} 不存在、已停用或不是直连账号`;
   }
 
-  return {
+  // The account the task belongs to, so that it queues with everything else done with it.
+  function bind(input) {
+    const reason = unavailable();
+    if (reason) throw refusal(404, reason);
+    const id = studioAccount(home);
+    if (input.accountId !== undefined && input.accountId !== id) {
+      throw refusal(404, `AI Studio 只开通了账号 ${id}`);
+    }
+    checkFiles(input.files);
+    return id;
+  }
+
+  async function work(request, accepts, { signal, accountId, assertEnabled }, action, budget) {
+    const startedAt = Date.now();
+    let worker;
+    try {
+      return await gemini.occupy(accountId, () => {
+        assertEnabled?.();
+        // It may have waited for hours: the pool can be off or on another account by now.
+        if (unavailable() || studioAccount(home) !== accountId) {
+          throw Object.assign(new Error('AI Studio 已关闭或换了账号，没有发送。'), { statusCode: 409 });
+        }
+        worker = runWorker(home, { accountId, ...request }, accepts,
+          AbortSignal.any([AbortSignal.timeout(timeoutMs ?? budget), ...(signal ? [signal] : [])]), spawnProcess);
+        return worker;
+      });
+    } catch (error) {
+      // Without a worker nothing can have been sent.
+      throw worker ? error : Object.assign(error, { remoteState: 'notStarted' });
+    } finally {
+      if (worker) recordTiming(home, { at: new Date(startedAt).toISOString(), accountId, action, model: request.model,
+        totalMs: Date.now() - startedAt });
+    }
+  }
+
+  const common = { pool: 'aistudio', unavailable, bind };
+  return [{
+    ...common,
     name: 'aistudio.generate',
-    pool: 'aistudio',
     group: '对话调研',
-    description: '用订阅在 AI Studio 网页的每日额度生成文字，可选模型和思考档位；和 Gemini Apps 的额度分开算，每次都是新对话。',
-    inputSchema,
-    unavailable,
-
-    // The account the task belongs to, so that it queues with everything else done with it.
-    bind(input) {
-      const reason = unavailable();
-      if (reason) throw refusal(404, reason);
-      const id = studioAccount(home);
-      if (input.accountId !== undefined && input.accountId !== id) {
-        throw refusal(404, `AI Studio 只开通了账号 ${id}`);
-      }
-      return id;
+    description: '用订阅在 AI Studio 网页的每日额度生成文字，可选模型和思考档位，可附本机文件、可要求按 JSON schema 回答；和 Gemini Apps 的额度分开算，每次都是新对话。',
+    inputSchema: generateSchema,
+    async execute({ prompt, model, thinking, webSearch, files, outputSchema }, context) {
+      const result = await work({ action: 'generate', prompt, model, ...(thinking && { thinking }),
+        ...(webSearch !== undefined && { webSearch }), ...(files && { files: files.map(file => resolve(file)) }),
+        ...(outputSchema && { schema: JSON.stringify(outputSchema) }) },
+      isAnswer, context, 'aistudio', files ? longBudgetMs : budgetMs);
+      return outputSchema ? { ...result, data: parseData(result.text) ?? null } : result;
     },
-
-    async execute(input, { signal, accountId, assertEnabled }) {
-      const { prompt, model, thinking, webSearch } = input;
-      const startedAt = Date.now();
-      let worker;
-      try {
-        return await gemini.occupy(accountId, () => {
-          assertEnabled?.();
-          // It may have waited for hours: the pool can be off or on another account by now.
-          if (unavailable() || studioAccount(home) !== accountId) {
-            throw Object.assign(new Error('AI Studio 已关闭或换了账号，没有发送。'), { statusCode: 409 });
-          }
-          worker = runWorker(home, { accountId, prompt, model, ...(thinking && { thinking }),
-            ...(webSearch !== undefined && { webSearch }) },
-          AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]), spawnProcess);
-          return worker;
-        });
-      } catch (error) {
-        // Without a worker nothing can have been sent.
-        throw worker ? error : Object.assign(error, { remoteState: 'notStarted' });
-      } finally {
-        if (worker) recordTiming(home, { at: new Date(startedAt).toISOString(), accountId, action: 'aistudio', model,
-          totalMs: Date.now() - startedAt });
-      }
+  }, {
+    ...common,
+    name: 'aistudio.speech',
+    group: '创作',
+    description: '用订阅在 AI Studio 网页的每日额度把文字读成 WAV 音频，单人或两人对话，可选声音和风格。',
+    inputSchema: speechSchema,
+    execute(input, context) {
+      const { blocks, voices, names } = speechBlocks(input);
+      return withStage(home, async stage => {
+        const { file, ...result } = await work({ action: 'speech', model: input.model, blocks, voices, stagingDir: stage },
+          isSpeech, context, 'aistudio-speech', longBudgetMs);
+        const failed = () => new StudioError('DOWNLOAD_FAILED', 'completed');
+        const bytes = stagedBytes(stage, file, maxMediaBytes);
+        if (!bytes) throw failed();
+        repairRate(bytes);
+        let path;
+        try { path = context.writeArtifact('speech.wav', bytes); } catch { throw failed(); }
+        // Paid for and saved: a header that cannot be read costs only the length.
+        let durationMs = null;
+        try { ({ durationMs } = inspectMedia(bytes, 'audio')); } catch { /* Left unknown. */ }
+        return { ...result, voices: result.voices.map((voice, index) => names[index] ? { speaker: names[index], voice } : { voice }),
+          format: 'wav', durationMs,
+          // One call makes at most 16,384 tokens of sound, 25 a second; what does not fit is left out without a word.
+          ...(durationMs >= 640_000 && { maybeCutOff: true }),
+          artifacts: [{ path, filename: 'speech.wav', mimeType: 'audio/wav', sizeBytes: bytes.length }] };
+      });
     },
-  };
+  }];
 }

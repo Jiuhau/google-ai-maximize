@@ -1,10 +1,14 @@
-"""AI Studio web page worker: one prompt per process, driven through Windows UI Automation.
+"""AI Studio web page worker: one request per process, driven through Windows UI Automation.
+
+A request is a prompt for a text model, with local files and a JSON schema if wanted, or a text
+to be read aloud.
 
 The account's dedicated browser profile is opened in an ordinary Chrome window outside the
 screen, without a debugging port, and closed again afterwards. One JSON line in; out come an
 optional {"event":"submitted"} line, written just before Run is pressed, and one reply line.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -25,11 +29,14 @@ from vault import Failure, Vault, valid
 HOST = "aistudio.google.com"
 PAGE = f"https://{HOST}/prompts/new_chat?model="
 THINKING = {"minimal": "Minimal", "low": "Low", "medium": "Medium", "high": "High", "extraHigh": "Extra High"}
+# The ready-made styles of the speech page. Its free text field only takes a real Enter key.
+STYLES = {name.lower(): name for name in ("Whisper", "Friendly", "Narration", "Promote", "Podcast")}
 READY_SECONDS = 45
 START_SECONDS = 20
 REPLY_SECONDS = 600
+UPLOAD_SECONDS = 300  # for all files of a request together
 # UI Automation control types, minus 50000.
-BUTTON, COMBO, EDIT, LINK, OPTION, LIST, MENU_ITEM, TEXT, TOOLBAR = 0, 3, 4, 5, 7, 8, 11, 20, 21
+BUTTON, COMBO, EDIT, LINK, OPTION, LIST, MENU_ITEM, TAB, TEXT, TOOLBAR = 0, 3, 4, 5, 7, 8, 11, 19, 20, 21
 
 
 class Node(NamedTuple):
@@ -187,18 +194,94 @@ def blocked(nodes):
         return Failure("VERIFICATION_REQUIRED", "Google 要求人机验证。")
     if address.hostname == HOST and address.path.startswith("/welcome"):
         return Failure("CONSENT_REQUIRED", "账号还没走完 AI Studio 的欢迎页。")
+    # Seen once on an account that had long passed it, and gone the next time.
+    if find(nodes, TEXT, cls="g1-welcome-title"):
+        return Failure("CONSENT_REQUIRED", "AI Studio 又显示了欢迎和条款页，再试一次仍然出现就要本人处理。")
     return None
 
 
-def ready(nodes, model):
+def shows(nodes, model):
     card = find(nodes, BUTTON, cls="model-selector-card")
-    return bool(prompt_box(nodes) and run_button(nodes) and card
-                and model in card.name.split())
+    return bool(card) and model in card.name.split()
 
 
 def unpaid(nodes):
     """Only the subscription may be used: a selected API key would be billed."""
     return find(nodes, BUTTON, "No API key selected", "paid-api-key-button") is not None
+
+
+# Files and the JSON schema.
+
+def attach_menu(nodes):
+    return next((n for n in nodes if n.type == BUTTON and has(n, "mat-mdc-menu-trigger")
+                 and has(n, "ms-button-filter-chip")), None)
+
+
+def upload_item(nodes):
+    return find(nodes, MENU_ITEM, cls="upload-file-menu-item")
+
+
+def attachments(nodes):
+    """(how many files stand in the prompt box, whether all are taken in)"""
+    start = next((i for i, n in enumerate(nodes) if has(n, "prompt-box-container")), len(nodes))
+    end = next((i for i in range(start, len(nodes)) if has(nodes[i], "ctrl-enter-submits")), len(nodes))
+    box = nodes[start:end]
+    return (sum(n.type == BUTTON and has(n, "action-button") and n.name.startswith(("Remove", "移除", "删除")) for n in box),
+            not any(n.type == TEXT and n.name.startswith(("Loading", "Uploading", "正在")) for n in box))
+
+
+def schema_switch(nodes):
+    return find(nodes, BUTTON, "Structured outputs", "mdc-switch")
+
+
+def schema_tab(nodes):
+    return find(nodes, TAB, "Code Editor")
+
+
+def schema_box(nodes):
+    return find(nodes, EDIT, "Enter a JSON schema")
+
+
+def schema_save(nodes):
+    return find(nodes, BUTTON, "Save", "ms-button-primary")
+
+
+# The speech page.
+
+def new_speech(nodes):
+    return find(nodes, BUTTON, cls="create-dialog-card")
+
+
+def add_block(nodes):
+    return find(nodes, BUTTON, cls="add-speech-block-button")
+
+
+def blocks(nodes, type, cls=None):
+    """That part of every speech block, in order."""
+    return [n for n in nodes if n.type == type and (has(n, cls) if cls else n.name == "Speech block text")]
+
+
+def nth(index, *part):
+    """What picks that part of one speech block."""
+    return lambda nodes: next(iter(blocks(nodes, *part)[index:index + 1]), None)
+
+
+def voice_search(nodes):
+    return find(nodes, EDIT, "Search voices")
+
+
+def voice_card(name):
+    """The current voice has a remark behind its name."""
+    return lambda nodes: next((n for n in nodes if n.type == BUTTON and has(n, "voice-card-content")
+                               and n.name.split(" (")[0].casefold() == name.casefold()), None)
+
+
+def close_panel(nodes):
+    return next((n for n in nodes if n.type == BUTTON and n.name in ("Close panel", "关闭面板")), None)
+
+
+def download_button(nodes):
+    return find(nodes, BUTTON, cls="download-button")
 
 
 # ---- The window. ----
@@ -226,7 +309,7 @@ class Window:
         win32gui.EnumWindows(visit, None)
         return found
 
-    def launch(self, url, job):
+    def launch(self, url, job, *args):
         """Shown without activation, and never activated by what is done in it later.
 
         Started by the system rather than by this process: a child would inherit a terminal's
@@ -240,7 +323,7 @@ class Window:
             "--disable-sync", *browser.proxy_args(), "--force-renderer-accessibility",
             # Off the screen; a window reported as covered would stop drawing.
             "--window-position=-2400,100", "--window-size=1500,1000",
-            "--disable-features=CalculateNativeWinOcclusion", url])
+            "--disable-features=CalculateNativeWinOcclusion", *args, url])
         system = win32com.client.GetObject("winmgmts:")
         startup = system.Get("Win32_ProcessStartup").SpawnInstance_()
         startup.ShowWindow = win32con.SW_SHOWNOACTIVATE
@@ -336,34 +419,109 @@ class Window:
             return False
         for number, interface, action in ((10000, "IUIAutomationInvokePattern", "Invoke"),
                                           (10015, "IUIAutomationTogglePattern", "Toggle"),
-                                          (10005, "IUIAutomationExpandCollapsePattern", "Expand")):
+                                          (10005, "IUIAutomationExpandCollapsePattern", "Expand"),
+                                          (10010, "IUIAutomationSelectionItemPattern", "Select")):
             pattern = self._pattern(element, number, interface)
             if pattern:
                 getattr(pattern, action)()
                 return True
         return False
 
-    def fill(self, text):
-        element = self.element(prompt_box)
+    def fill(self, text, box=prompt_box):
+        element = self.element(box)
         pattern = element and self._pattern(element, 10002, "IUIAutomationValuePattern")
         if pattern:
             pattern.SetValue(text)
 
-    def filled(self):
-        """All of the prompt box. Its value would be cut at 10,000 bytes, its text is not."""
-        element = self.element(prompt_box)
+    def filled(self, box=prompt_box):
+        """All of a text box. Its value would be cut at 10,000 bytes, its text is not."""
+        element = self.element(box)
         pattern = element and self._pattern(element, 10014, "IUIAutomationTextPattern")
         return pattern.DocumentRange.GetText(-1) if pattern else ""
 
+    def _file_dialogs(self):
+        import win32con
+        import win32gui
+        found = []
+
+        def visit(handle, _):
+            if (win32gui.GetClassName(handle) == "#32770" and win32gui.IsWindowVisible(handle)
+                    and win32gui.GetWindow(handle, win32con.GW_OWNER) == self.handle):
+                found.append(handle)
+        win32gui.EnumWindows(visit, None)
+        return found
+
+    def pick_file(self, choose, path):
+        """Press what opens the system's file dialog and open `path` in it. False if that fails.
+
+        By window messages: pressing its button through UI Automation, or giving anything the
+        focus, would bring the browser to the foreground.
+        """
+        import win32con
+        import win32gui
+        if not self.press(choose):
+            return False
+        opened = wait_for(self._file_dialogs, 8, every=.01)
+        if not opened:
+            return False
+        dialog = opened[0]
+        # It opens on the screen, whatever the place of its owner.
+        win32gui.SetWindowPos(dialog, 0, -2400, 100, 0, 0,
+                              win32con.SWP_NOSIZE | win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE)
+
+        def name_box():
+            boxes = []
+
+            def visit(child, _):
+                if win32gui.GetClassName(child) == "Edit" and win32gui.GetDlgCtrlID(child) == 1148:
+                    boxes.append(child)
+            with suppress(win32gui.error):
+                win32gui.EnumChildWindows(dialog, visit, None)
+            return boxes
+        boxes = wait_for(name_box, 5, every=.1)
+        if boxes:
+            time.sleep(.3)  # the dialog still fills itself in
+            win32gui.SendMessage(boxes[0], win32con.WM_SETTEXT, 0, path)
+            win32gui.PostMessage(dialog, win32con.WM_COMMAND, win32con.IDOK, win32gui.GetDlgItem(dialog, win32con.IDOK))
+            if wait_for(lambda: not win32gui.IsWindow(dialog), 8, every=.1):
+                return True
+        with suppress(win32gui.error):
+            win32gui.PostMessage(dialog, win32con.WM_COMMAND, win32con.IDCANCEL, 0)
+        return False
+
+
+def save_downloads_to(profile, folder):
+    """Have this browser save files there without asking, and without a bubble on the screen.
+
+    Only while it is closed: it writes its settings back when it ends.
+    """
+    file = profile / "Default" / "Preferences"
+    try:
+        settings = json.loads(file.read_text(encoding="utf-8"))
+        wanted = dict(download=dict(default_directory=str(folder), prompt_for_download=False),
+                      download_bubble=dict(partial_view_enabled=False))
+        if all(settings.get(group, {}).get(key) == value for group, values in wanted.items() for key, value in values.items()):
+            return
+        for group, values in wanted.items():
+            settings.setdefault(group, {}).update(values)
+        temporary = file.with_name("Preferences.gam")
+        temporary.write_text(json.dumps(settings, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        os.replace(temporary, file)
+    except (OSError, ValueError, AttributeError):
+        raise Failure("INVALID_PROFILE", "没能设置专用浏览器的下载目录。") from None
+
 
 @contextmanager
-def opened(exe, profile, url):
+def opened(exe, profile, url, downloads=None):
     browser.require_closed(exe, profile)
+    if downloads:
+        save_downloads_to(profile, downloads)
     # Windows ends the browser with this process, however it ends.
     job = browser.browser_job()
     window = Window(exe, profile)
     try:
-        window.launch(url, job)
+        # The speech page plays what it made.
+        window.launch(url, job, *(["--mute-audio"] if downloads else []))
         window.protect(job)
         yield window
     finally:
@@ -384,16 +542,14 @@ def wait_for(check, seconds, every=.4):
         time.sleep(every)
 
 
-def prepare(window, request):
-    """Open page -> settings as asked and the prompt filled in. Nothing is sent here."""
-    model = request["model"]
-
+def load(window, model, arrived):
+    """Wait for the page and return its nodes once `arrived` accepts them."""
     def loaded():
         nodes = window.nodes()
         problem = blocked(nodes)
         if problem:
             raise problem
-        return ready(nodes, model) and nodes
+        return arrived(nodes) and shows(nodes, model) and nodes
     nodes = wait_for(loaded, READY_SECONDS)
     if not nodes:
         nodes = window.nodes()
@@ -402,26 +558,45 @@ def prepare(window, request):
             raise Failure(seen[0], seen[1])
         if dialog(nodes):
             raise Failure("CONSENT_REQUIRED", "AI Studio 弹出了需要本人处理的窗口：" + clean(dialog(nodes).name))
-        if prompt_box(nodes):
+        if arrived(nodes):
             raise Failure("MODEL_UNAVAILABLE", f"AI Studio 没有切到模型 {model}。")
         raise Failure("PAGE_CHANGED", "AI Studio 页面没有出现输入框。")
     time.sleep(1)  # the settings panel still settles after the prompt box appears
-    if request.get("thinking"):
-        choose_thinking(window, THINKING[request["thinking"]])
-    # The page keeps this switch from one visit to the next, so it is set every time.
-    choose_search(window, request.get("webSearch"))
-    prompt = re.sub(r"\r\n?", "\n", request["prompt"])  # as the text box keeps it
-    window.fill(prompt)
-    if not wait_for(lambda: window.filled().rstrip() == prompt.rstrip(), 8):
-        raise Failure("PAGE_CHANGED", "提示词没有完整填进输入框。")
+
+
+def ready_to_run(window, model):
+    """The page just before Run, or the reason why it must not be pressed."""
     nodes = wait_for(lambda: (n := window.nodes()) and (b := run_button(n)) and b.enabled and n, 5)
     if not nodes:
         raise Failure("PAGE_CHANGED", "运行按钮一直不可用。")
-    if not ready(nodes, model):
+    if not shows(nodes, model):
         raise Failure("MODEL_UNAVAILABLE", f"AI Studio 没有切到模型 {model}。")
     if not unpaid(nodes):
         raise Failure("PAID_KEY", "页面没有显示“No API key selected”，可能会用付费密钥，未发送。")
     return nodes
+
+
+def enter(window, text, *box):
+    text = re.sub(r"\r\n?", "\n", text)  # as the text box keeps it
+    window.fill(text, *box)
+    if not wait_for(lambda: window.filled(*box).rstrip() == text.rstrip(), 8):
+        raise Failure("PAGE_CHANGED", "提示词没有完整填进输入框。")
+
+
+def prepare(window, request):
+    """Open page -> settings as asked and the prompt filled in. Nothing is sent here."""
+    model = request["model"]
+    load(window, model, lambda nodes: prompt_box(nodes) and run_button(nodes))
+    if request.get("thinking"):
+        choose_thinking(window, THINKING[request["thinking"]])
+    choose_schema(window, request.get("schema"))
+    # The page keeps this switch from one visit to the next, so it is set every time.
+    choose_search(window, request.get("webSearch"))
+    enter(window, request["prompt"])
+    # Last, as the page stores them in the account's Drive at once.
+    if request.get("files"):
+        attach(window, request["files"])
+    return ready_to_run(window, model)
 
 
 def choose_thinking(window, label):
@@ -459,8 +634,135 @@ def choose_search(window, wanted):
         raise Failure("PAGE_CHANGED", "联网搜索开关没有切换成功。")
 
 
-def generate(window, before):
-    """Press Run once and wait for the end of the reply. Never presses it again."""
+def choose_schema(window, schema):
+    """Have the reply follow this JSON schema, or none. The page checks the schema itself."""
+    switch = schema_switch(window.nodes())
+    if has(switch, "mdc-switch--selected") if switch else False:
+        window.press(schema_switch)
+        if not wait_for(lambda: (n := schema_switch(window.nodes())) and not has(n, "mdc-switch--selected"), 5):
+            raise Failure("PAGE_CHANGED", "结构化输出没有关掉。")
+    if schema is None:
+        return
+    if not switch or not switch.enabled:
+        raise Failure("UNSUPPORTED_SETTING", "这个模型不支持结构化输出。")
+    # Turning it on opens the editor.
+    window.press(schema_switch)
+    if not wait_for(lambda: schema_tab(window.nodes()), 5):
+        raise Failure("PAGE_CHANGED", "结构化输出的编辑框没有打开。")
+    window.press(schema_tab)
+    if not wait_for(lambda: schema_box(window.nodes()), 5):
+        raise Failure("PAGE_CHANGED", "结构化输出的编辑框没有打开。")
+    enter(window, schema, schema_box)
+    time.sleep(.8)  # the page checks it as it changes
+    nodes = window.nodes()
+    save = schema_save(nodes)
+    if not save or not save.enabled:
+        start = next((i for i, n in enumerate(nodes) if schema_box(nodes) is n), len(nodes))
+        words = " ".join(n.name for n in nodes[start:] if n.type == TEXT)
+        raise Failure("UNSUPPORTED_SETTING", "页面不接受这个 schema：" + clean(words))
+    window.press(schema_save)
+    if not wait_for(lambda: (n := schema_switch(window.nodes())) and has(n, "mdc-switch--selected"), 5):
+        raise Failure("PAGE_CHANGED", "结构化输出没有打开。")
+
+
+def attach(window, files):
+    """Upload the files one after another and wait until the page has read them all."""
+    end = time.monotonic() + UPLOAD_SECONDS
+    known = frozenset(n.name for n in window.nodes())
+
+    def look():
+        nodes = window.nodes()
+        problem = blocked(nodes)
+        if problem:
+            raise problem
+        if dialog(nodes):
+            raise Failure("CONSENT_REQUIRED", "上传文件前 AI Studio 要本人确认：" + clean(dialog(nodes).name))
+        return nodes
+
+    def failed(number):
+        seen = notice(window.nodes(), known)
+        return Failure("UPLOAD_FAILED", f"第 {number} 个文件没有传上去。" + (seen[1] if seen else ""))
+    for number, path in enumerate(files, 1):
+        window.press(attach_menu)
+        if not wait_for(lambda: upload_item(window.nodes()), 5):
+            raise Failure("PAGE_CHANGED", "没有找到上传文件的菜单。")
+        if not window.pick_file(upload_item, path):
+            raise failed(number)
+        if not wait_for(lambda: attachments(look())[0] == number, 30):
+            raise failed(number)
+        steady = 0
+        while steady < 3:  # its label may come a moment after the file itself
+            time.sleep(.5)
+            count, done = attachments(look())
+            steady = steady + 1 if done and count == number else 0
+            if count < number or time.monotonic() > end:
+                raise failed(number)
+
+
+def prepare_speech(window, request):
+    """Open page -> every block with its text, voice and style. Nothing is sent here."""
+    model, parts, voices = request["model"], request["blocks"], request["voices"]
+    load(window, model, new_speech)
+    window.press(new_speech)
+    if not wait_for(lambda: blocks(window.nodes(), EDIT), 10):
+        raise Failure("PAGE_CHANGED", "语音页面没有出现文本框。")
+    for count in range(1, len(parts)):
+        window.press(add_block)
+        # The page gives the blocks to its two speakers in turn.
+        if not wait_for(lambda: len(blocks(window.nodes(), EDIT)) == count + 1, 5):
+            raise Failure("PAGE_CHANGED", "没能加上下一段台词。")
+    for index, voice in enumerate(voices):
+        if voice:
+            choose_voice(window, index, voice)
+    for index, part in enumerate(parts):
+        enter(window, part["text"], nth(index, EDIT))
+        if part.get("style"):
+            choose_style(window, index, STYLES[part["style"]])
+    nodes = ready_to_run(window, model)
+    chips = [n.name for n in blocks(nodes, BUTTON, "voice-chip")]
+    named = [chip.partition(" - ") for chip in chips]
+    if len(chips) != len(parts) or any(
+            speaker != f"Speaker {i % 2 + 1}" or voices[i % 2] and voice.casefold() != voices[i % 2].casefold()
+            for i, (speaker, _, voice) in enumerate(named)):
+        raise Failure("PAGE_CHANGED", "页面上的说话人和声音对不上：" + clean("、".join(chips)))
+    return nodes, [voice for _, _, voice in named[:len(voices)]]
+
+
+def choose_voice(window, index, voice):
+    window.press(nth(index, BUTTON, "voice-chip"))
+    if not wait_for(lambda: voice_search(window.nodes()), 8):
+        raise Failure("PAGE_CHANGED", "选声音的面板没有打开。")
+    window.fill(voice, voice_search)
+    card = voice_card(voice)
+    if not wait_for(lambda: card(window.nodes()), 6):
+        raise Failure("UNSUPPORTED_SETTING", f"页面上没有叫 {voice} 的声音。")
+    time.sleep(.5)  # the list is still being narrowed down
+    window.press(card)
+    if not wait_for(lambda: (n := card(window.nodes())) and "(" in n.name, 5):
+        raise Failure("PAGE_CHANGED", "声音没有切换成功。")
+    window.press(close_panel)
+    if not wait_for(lambda: (n := window.nodes()) and not voice_search(n) and blocks(n, EDIT), 5):
+        raise Failure("PAGE_CHANGED", "选声音的面板没有关上。")
+
+
+def choose_style(window, index, label):
+    chip = nth(index, BUTTON, "attribute-chip")
+    item = lambda nodes: next((n for n in nodes if n.type == MENU_ITEM and has(n, "attribute-menu-item")
+                               and n.name.split(" ")[0] == label), None)
+    window.press(chip)
+    if not wait_for(lambda: item(window.nodes()), 5):
+        raise Failure("UNSUPPORTED_SETTING", f"页面上没有 {label} 这种风格。")
+    window.press(item)
+    if not wait_for(lambda: (nodes := window.nodes()) and not item(nodes) and (n := chip(nodes)) and has(n, "has-style"), 5):
+        raise Failure("PAGE_CHANGED", "说话风格没有切换成功。")
+
+
+def follow(window, before, look, settled):
+    """Press Run once and wait for the end. Never presses it again.
+
+    `look(nodes, known)` is what must hold still for two seconds once the page has stopped;
+    `settled(state, nodes, elapsed)` is then true when all is done, or raises.
+    """
     known = frozenset(n.name for n in before)
     if not window.press(run_button):
         raise Failure("STUDIO_UNCONFIRMED", "没有确认运行按钮是否按下。", "unknown")
@@ -481,27 +783,88 @@ def generate(window, before):
         elif dialog(nodes):
             raise Failure("STUDIO_UNCONFIRMED", "页面弹出了不认识的窗口：" + clean(dialog(nodes).name), "unknown")
         elif run_button(nodes) and not running(nodes):
-            reply = answer(nodes)
-            text, laid_out = text_of(reply), rendered(reply)
-            state = (text, laid_out, notice(nodes, known, replied=bool(text and laid_out)))
+            state = look(nodes, known)
             quiet, last = quiet + 1 if state == last else 0, state
             finished = finished or elapsed
             # Settled for two seconds: the Drive offer comes about a second after the reply.
-            if quiet >= 4:
-                text, laid_out, seen = state
-                if text and laid_out and not seen:
-                    return finished
-                # Raw mode left on by an earlier visit: only a real reply gets laid out again.
-                if text and not laid_out and switch_raw(window, False):
-                    return finished
-                if seen:
-                    raise Failure(seen[0], seen[1], "completed")
-                if elapsed > START_SECONDS:
-                    if not turns(nodes, "user"):
-                        raise Failure("STUDIO_UNCONFIRMED", "按下运行后页面没有出现这条消息。", "unknown")
-                    raise Failure("STUDIO_EMPTY", "AI Studio 停下来了，但没有给出回复，也没有说明原因。", "completed")
+            if quiet >= 4 and settled(state, nodes, elapsed):
+                return finished
             continue
         last, quiet, finished = None, 0, 0
+
+
+def generate(window, before):
+    def look(nodes, known):
+        reply = answer(nodes)
+        text, laid_out = text_of(reply), rendered(reply)
+        return text, laid_out, notice(nodes, known, replied=bool(text and laid_out))
+
+    def settled(state, nodes, elapsed):
+        text, laid_out, seen = state
+        if text and laid_out and not seen:
+            return True
+        # Raw mode left on by an earlier visit: only a real reply gets laid out again.
+        if text and not laid_out and switch_raw(window, False):
+            return True
+        if seen:
+            raise Failure(seen[0], seen[1], "completed")
+        if elapsed > START_SECONDS:
+            if not turns(nodes, "user"):
+                raise Failure("STUDIO_UNCONFIRMED", "按下运行后页面没有出现这条消息。", "unknown")
+            raise Failure("STUDIO_EMPTY", "AI Studio 停下来了，但没有给出回复，也没有说明原因。", "completed")
+        return False
+    return follow(window, before, look, settled)
+
+
+def speak(window, before):
+    def look(nodes, known):
+        button = download_button(nodes)
+        return bool(button and button.enabled), notice(nodes, known)
+
+    def settled(state, nodes, elapsed):
+        done, seen = state
+        if seen:
+            raise Failure(seen[0], seen[1], "completed")
+        # The player appears as soon as the page takes the request.
+        if not download_button(nodes) and elapsed > START_SECONDS:
+            raise Failure("STUDIO_UNCONFIRMED", "按下运行后页面没有反应。", "unknown")
+        if not done and elapsed > START_SECONDS:
+            raise Failure("STUDIO_EMPTY", "AI Studio 停下来了，但没有给出音频，也没有说明原因。", "completed")
+        return done
+    return follow(window, before, look, settled)
+
+
+def save_audio(window, downloads, stage):
+    """Download the finished audio and hand it over in `stage`. Asking twice generates nothing."""
+    before = set(downloads.iterdir())
+
+    def arrived():
+        for file in set(downloads.iterdir()) - before:
+            if file.suffix.lower() == ".wav":
+                data = file.read_bytes()
+                # The header says how long the whole file is.
+                if data[:4] == b"RIFF" and len(data) >= int.from_bytes(data[4:8], "little") + 8:
+                    return data
+        return None
+
+    try:
+        for _ in range(2):
+            attempt(window, download_button)
+            data = wait_for(lambda: quietly(arrived), 20)
+            if data:
+                (stage / "speech.wav").write_bytes(data)
+                return dict(name="speech.wav", sizeBytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+        raise Failure("DOWNLOAD_FAILED", "", "completed")
+    finally:
+        for file in set(downloads.iterdir()) - before:
+            with suppress(OSError):
+                file.unlink()
+
+
+def quietly(check):
+    with suppress(OSError):  # still being written or renamed
+        return check()
+    return None
 
 
 def attempt(window, choose):
@@ -537,20 +900,48 @@ def read_reply(window):
     return result
 
 
+def text_request(request):
+    files, schema = request.get("files"), request.get("schema")
+    return (valid(request.get("prompt")) and request.get("thinking") in (None, *THINKING)
+            and request.get("webSearch") in (None, True, False) and (schema is None or valid(schema))
+            and (files is None or isinstance(files, list) and all(valid(f) and Path(f).is_absolute() for f in files)))
+
+
+def speech_request(request):
+    parts, voices = request.get("blocks"), request.get("voices")
+    return (isinstance(parts, list) and isinstance(voices, list) and len(parts) > 0
+            and len(voices) == min(len(parts), 2) and all(v is None or valid(v) for v in voices)
+            and all(isinstance(p, dict) and valid(p.get("text")) and p.get("style") in (None, *STYLES) for p in parts)
+            and valid(request.get("stagingDir")) and Path(request["stagingDir"]).is_dir())
+
+
 def handle(request, announce):
-    if (not isinstance(request, dict) or not valid(request.get("prompt")) or not valid(request.get("model"))
+    if (not isinstance(request, dict) or not valid(request.get("model"))
             or not re.fullmatch(r"[a-z0-9.-]{1,64}", request["model"])
-            or request.get("thinking") not in (None, *THINKING) or request.get("webSearch") not in (None, True, False)):
+            or not {"generate": text_request, "speech": speech_request}.get(request.get("action"), lambda _: False)(request)):
         raise Failure("INVALID_REQUEST", "Invalid AI Studio request.")
+    speech = request["action"] == "speech"
+    # They were there when the request was accepted, but it may have waited for hours since.
+    if not all(Path(file).is_file() for file in request.get("files") or []):
+        raise Failure("UPLOAD_FAILED", "要附的文件已经不在原处。")
     vault = Vault(request.get("accountId"))
     with vault.locked():
         exe, profile = browser.browser_profile(vault)
-        with opened(exe, profile, PAGE + quote(request["model"], safe="")) as window:
-            before = prepare(window, request)
+        downloads = profile.parent / "downloads" if speech else None
+        if downloads:
+            downloads.mkdir(exist_ok=True)
+        with opened(exe, profile, PAGE + quote(request["model"], safe=""), downloads) as window:
+            if speech:
+                before, voices = prepare_speech(window, request)
+            else:
+                before = prepare(window, request)
             announce()
             try:
-                seconds = generate(window, before)
-                return dict(model=request["model"], generationSeconds=round(seconds, 1), **read_reply(window))
+                seconds = (speak if speech else generate)(window, before)
+                result = dict(model=request["model"], generationSeconds=round(seconds, 1))
+                if speech:
+                    return dict(result, voices=voices, file=save_audio(window, downloads, Path(request["stagingDir"])))
+                return dict(result, **read_reply(window))
             except Failure:
                 raise
             except Exception:

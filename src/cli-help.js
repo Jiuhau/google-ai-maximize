@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import { directOperations } from './gemini/access/accounts.js';
 import { definitions } from './gemini/contracts.js';
-import { createStudioTool } from './aistudio.js';
+import { createStudioTools } from './aistudio.js';
 import { echoTool } from './tools/echo.js';
 
 const unsupported = '本机订阅直连账号不支持（只有网页账号实现过），现在调用会被拒';
@@ -96,10 +96,10 @@ const meanings = {
 };
 
 // Tools with a single action take their fields directly, without `operation`.
-const studioTool = createStudioTool();
+const studioTools = createStudioTools();
 const single = new Map([
   [echoTool.name, { tool: echoTool, operation: 'echo', description: '回显文字，用来验证服务和命令行。' }],
-  [studioTool.name, { tool: studioTool, operation: 'generate', description: studioTool.description }],
+  ...studioTools.map(tool => [tool.name, { tool, operation: tool.name.split('.')[1], description: tool.description }]),
 ]);
 
 const fileMeaning = '一个本机 TXT（≤64 KiB）、PDF 或 PNG（≤4 MiB）的绝对路径，或素材引用';
@@ -114,8 +114,23 @@ const guides = {
   'aistudio.generate': {
     time: '简单问题约 15 秒（开网页占大半），思考档位高或联网搜索时可能 1–2 分钟，最多等 10 分钟。',
     ids: '每次都是新对话，不能接着聊；返回的 id 是任务号。',
-    fields: { prompt: '要 AI Studio 做什么，最多 10 万字符', model: '模型，默认 gemini-4-hydrogen' },
+    fields: { prompt: '要 AI Studio 做什么，最多 10 万字符', model: '模型，默认 gemini-4-hydrogen',
+      files: '要分析的本机文件，绝对路径。单个最多 100 MB，PDF 最多 50 MB；会存进账号的 Google Drive。本人要先在网页上同意一次上传声明',
+      outputSchema: '要求按这个 JSON schema 回答，最外层必须是 object；解析好的结果在 result.data，解析不了时是 null，原文仍在 result.text' },
     examples: { generate: { requestId: 'studio-001', prompt: '用三句话解释什么是二分查找', thinking: 'low' } },
+  },
+  'aistudio.speech': {
+    time: '短句约 20 秒，开网页占大半；声音和台词越多越久，最多等 10 分钟。',
+    ids: '音频文件路径在 result.artifacts，时长在 result.durationMs。返回的 id 是任务号。',
+    fields: {
+      text: '一个人读的文字，最多 8000 字符。一次最多出约 11 分钟音频，中文约 3000 字。可以在文字里插英文标记，如 `<sigh>`',
+      voice: '声音名，如 Kore、Puck，不填用页面默认的；名单见 docs/aistudio.md',
+      style: '说话风格，只能从这五种里选',
+      speakers: '对话的两个说话人，每项 {"name","voice","style"}，后两个可不填；和 turns 一起用',
+      turns: '对话的每一句，每项 {"speaker","text","style"}，speaker 填 speakers 里的 name，合计最多 8000 字符',
+      model: '模型，默认 gemini-3.8-flash-tts',
+    },
+    examples: { speech: { requestId: 'speech-001', text: '你好，欢迎收听今天的节目。', voice: 'Kore', style: 'friendly' } },
   },
   'gemini.chat': {
     time: '10–60 秒。',
@@ -238,7 +253,7 @@ const guides = {
   },
 };
 
-export const toolNames = [echoTool.name, ...definitions.map(item => item.name), studioTool.name];
+export const toolNames = [echoTool.name, ...definitions.map(item => item.name), ...studioTools.map(tool => tool.name)];
 
 function distance(a, b) {
   let row = Array.from({ length: b.length + 1 }, (_, i) => i);
