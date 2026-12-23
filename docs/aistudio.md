@@ -58,7 +58,7 @@ node src/main.js tools                               # 同样的内容在 pools 
 | 记下的事 | 什么时候记 | 记多久 |
 | --- | --- | --- |
 | 额度用完 | 页面说额度用完（`STUDIO_QUOTA_EXHAUSTED`） | 到页面写的重置时间；没写就到下一个太平洋时间零点 |
-| 用不了某个模型 | 打开后页面没有切到这个模型（`MODEL_UNAVAILABLE`） | 7 天，之后再试一次 |
+| 用不了某个模型 | 页面说套餐里没有这个模型，或者没有切到这个模型（`MODEL_UNAVAILABLE`） | 页面明说的 7 天，否则 1 天，之后再试一次 |
 | 不能做视频 | 页面提示 Temporary Chat is not supported，也就是没开“保存到 Google Drive” | 7 天，之后再试一次 |
 
 记录在数据目录的 `aistudio-notes.json`，重启后还在。账号做成一次，相应的记录就取消。想马上重新试（比如刚升级了订阅、刚开了 Drive），再跑一次 `aistudio-on`，清单里各账号的记录全部清掉。

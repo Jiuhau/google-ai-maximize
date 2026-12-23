@@ -24,6 +24,7 @@ const script = `
     const end = reply => process.stdout.write(JSON.stringify(reply) + '\\n');
     const error = (code, remoteState, message, more) => end({ ok: false, error: { code, remoteState, message, retryable: false, ...more } });
     if (how === 'MODEL') return error('MODEL_UNAVAILABLE', 'notStarted', 'x');
+    if (how === 'PLAN') return error('MODEL_UNAVAILABLE', 'notStarted', '这个账号的套餐没有这个模型：Only with Ultra');
     if (how === 'BUSY') return error('ACCOUNT_BUSY', 'notStarted', 'x');
     if (how === 'TERMS') return error('CONSENT_REQUIRED', 'notStarted', 'x');
     if (how === 'DRIVE') return error('CONSENT_REQUIRED', 'notStarted', '视频要先开启（页面提示 Temporary Chat is not supported）。');
@@ -173,7 +174,7 @@ test('no other failure is sent again with another account', async t => {
 test('a model goes to the account that has it, and is refused when none does', async t => {
   const f = fixture(t);
   const carbon = { model: 'gemini-4-carbon' };
-  const task = await f.done(await f.ask('a=MODEL', carbon));
+  const task = await f.done(await f.ask('a=PLAN', carbon));
   assert.deepEqual([task.accountId, task.result.switchedFrom], ['b', [{ accountId: 'a', code: 'MODEL_UNAVAILABLE' }]]);
   assert.deepEqual(f.status()[0].cannot.map(({ what }) => what), ['gemini-4-carbon']);
   assert.equal((await f.done(await f.ask('写一句', carbon))).accountId, 'b');
@@ -182,6 +183,8 @@ test('a model goes to the account that has it, and is refused when none does', a
   assert.equal((await f.done(await f.ask('写一句'))).accountId, 'a');
   const none = await f.done(await f.ask('b=MODEL', carbon));
   assert.deepEqual([none.status, none.remoteState], ['failed', 'notStarted']);
+  const days = f.status().map(({ cannot: [{ since, retryAfter }] }) => Math.round((new Date(retryAfter) - new Date(since)) / 86_400_000));
+  assert.deepEqual(days, [7, 1]);
   await assert.rejects(f.ask('写一句', carbon), { message: /^MODEL_UNAVAILABLE: .*a 用不了 gemini-4-carbon；b 用不了/ });
   // Named again, they are tried again.
   await f.cli('aistudio-on', 'a', 'b');

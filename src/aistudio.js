@@ -170,6 +170,8 @@ export const setStudioAccount = (home, accountId) => setStudioAccounts(home, acc
 // The page of an account that does not save its chats, when it is asked for a video.
 const videoTool = 'aistudio.video';
 const driveOff = /Temporary Chat is not supported/;
+// The page said so itself, rather than just not showing the model.
+const notInPlan = /^这个账号的套餐没有这个模型/;
 
 // Certain that nothing was generated, and that it lies in the account: only then may the same
 // request go to another one.
@@ -324,7 +326,7 @@ export function createStudioTools(home, gemini, { spawnProcess = spawn, timeoutM
         const closed = isClosed(error, needs.video);
         if (!known) {
           if (limit) noteQuota(home, accountId, error.detail);
-          else if (closed && error.code === 'MODEL_UNAVAILABLE') noteModel(home, accountId, needs.model, error.detail);
+          else if (closed && error.code === 'MODEL_UNAVAILABLE') noteModel(home, accountId, needs.model, error.detail, notInPlan.test(error.detail));
           else if (closed) noteVideo(home, accountId, error.detail);
         }
         const gone = [...left.map(item => item.accountId), accountId];

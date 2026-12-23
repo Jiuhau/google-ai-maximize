@@ -248,6 +248,16 @@ def shows(nodes, model):
     return bool(card) and model in card.name.split()
 
 
+def locked(nodes):
+    """The failure for a model this account's plan does not have, or None. The page opens it all
+    the same, with an offer to upgrade above a Run button that works (Carbon with Pro, 2026-12-23)."""
+    offer = find(nodes, BUTTON, cls="unlock__action")
+    if offer:
+        words = next((n.name for n in reversed(nodes[:nodes.index(offer)]) if n.type == TEXT and n.name.strip()), offer.name)
+        return Failure("MODEL_UNAVAILABLE", "这个账号的套餐没有这个模型：" + clean(words))
+    return None
+
+
 def unpaid(nodes):
     """Only the subscription may be used: a selected API key would be billed."""
     return find(nodes, BUTTON, "No API key selected", "paid-api-key-button") is not None
@@ -612,7 +622,8 @@ def load(window, model, arrived):
         raise Failure("PAGE_CHANGED", "AI Studio 页面没有出现输入框。")
     time.sleep(1)  # the settings panel still settles after the prompt box appears
     # A new account sees this page for almost a second before it is sent to its first pages.
-    problem = blocked(window.nodes())
+    nodes = window.nodes()
+    problem = blocked(nodes) or locked(nodes)
     if problem:
         raise problem
 
@@ -624,6 +635,8 @@ def ready_to_run(window, model):
         raise Failure("PAGE_CHANGED", "运行按钮一直不可用。")
     if not shows(nodes, model):
         raise Failure("MODEL_UNAVAILABLE", f"AI Studio 没有切到模型 {model}。")
+    if locked(nodes):
+        raise locked(nodes)
     if not unpaid(nodes):
         raise Failure("PAID_KEY", "页面没有显示“No API key selected”，可能会用付费密钥，未发送。")
     return nodes

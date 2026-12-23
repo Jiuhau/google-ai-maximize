@@ -6,8 +6,9 @@ import { join } from 'node:path';
 
 const settingsFile = home => join(home, 'aistudio.json');
 const notesFile = home => join(home, 'aistudio-notes.json');
-// A model or videos may be opened to an account later on, so they are tried again after a while.
-const closedMs = 7 * 24 * 60 * 60_000;
+// A model or videos may be opened to an account later on, so they are tried again after a while,
+// and soon when the page gave no reason.
+const day = 24 * 60 * 60_000;
 
 function replace(file, content) {
   const temporary = `${file}-${randomBytes(6).toString('hex')}.tmp`;
@@ -64,11 +65,11 @@ const zoned = (time, zone) => {
 
 // The next moment the clocks there show this time, in minutes since midnight.
 function nextClock(now, minutes, zone) {
-  const day = 24 * 60;
-  const wait = (minutes - zoned(now, zone) + day) % day || day;
+  const whole = 24 * 60;
+  const wait = (minutes - zoned(now, zone) + whole) % whole || whole;
   const found = now + wait * 60_000;
   // Clocks were changed in between.
-  const off = (zoned(found, zone) - minutes + day + day / 2) % day - day / 2;
+  const off = (zoned(found, zone) - minutes + whole + whole / 2) % whole - whole / 2;
   return Math.round((found - off * 60_000) / 1000) * 1000;
 }
 
@@ -98,7 +99,7 @@ export function resetTime(words, now = Date.now()) {
 
 export const localTime = time => new Date(time).toLocaleString('sv-SE');
 
-const fresh = (note, now) => Boolean(note) && Date.parse(note.at) + closedMs > now;
+const fresh = (note, now) => Date.parse(note?.until) > now;
 
 // Why this account cannot do it now, going by the notes: what lasts comes before the allowance.
 export function closedTo(home, id, { model, video }, now = Date.now()) {
@@ -115,11 +116,12 @@ export function closedTo(home, id, { model, video }, now = Date.now()) {
 export const noteQuota = (home, id, said = '', now = Date.now()) => writeNote(home, id, note => {
   note.quota = { at: new Date(now).toISOString(), until: new Date(resetTime(said, now)).toISOString(), said };
 });
-export const noteModel = (home, id, model, said = '') => writeNote(home, id, note => {
-  note.models = { ...note.models, [model]: { at: new Date().toISOString(), said } };
+const closed = (days, said) => ({ at: new Date().toISOString(), until: new Date(Date.now() + days * day).toISOString(), said });
+export const noteModel = (home, id, model, said = '', certain = true) => writeNote(home, id, note => {
+  note.models = { ...note.models, [model]: closed(certain ? 7 : 1, said) };
 });
 export const noteVideo = (home, id, said = '') => writeNote(home, id, note => {
-  note.video = { at: new Date().toISOString(), said };
+  note.video = closed(7, said);
 });
 
 // It just worked, whatever the notes said.
@@ -146,10 +148,10 @@ export function studioStatus(home, enabled, now = Date.now()) {
   const notes = readNotes(home);
   return studioAccounts(home).map(id => {
     const { quota, models = {}, video } = notes[id] ?? {};
-    const closed = [...Object.entries(models), ['aistudio.video', video]].filter(([, note]) => fresh(note, now))
-      .map(([what, { at, said }]) => ({ what, since: localTime(at), retryAfter: localTime(Date.parse(at) + closedMs), ...(said && { said }) }));
+    const cannot = [...Object.entries(models), ['aistudio.video', video]].filter(([, note]) => fresh(note, now))
+      .map(([what, { at, until, said }]) => ({ what, since: localTime(at), retryAfter: localTime(until), ...(said && { said }) }));
     return { id, enabled: enabled(id),
       ...(Date.parse(quota?.until) > now && { quotaExhausted: { until: localTime(quota.until), ...(quota.said && { said: quota.said }) } }),
-      ...(closed.length && { cannot: closed }) };
+      ...(cannot.length && { cannot }) };
   });
 }

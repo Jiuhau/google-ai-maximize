@@ -102,6 +102,13 @@ class PageTests(unittest.TestCase):
         self.assertIsNone(studio.blocked(page()))
         self.assertIsNone(studio.blocked([]))
 
+    def test_a_model_the_plan_lacks_is_told_by_the_offer_to_upgrade(self):
+        offer = [Node(TEXT, "Gemini Carbon is only available with a Google AI Ultra plan."), Node(TEXT, " "), button("Upgrade", "unlock__action")]
+        error = studio.locked(page(offer)).error
+        self.assertEqual((error["code"], error["remoteState"]), ("MODEL_UNAVAILABLE", "notStarted"))
+        self.assertIn("Google AI Ultra plan", error["message"])
+        self.assertIsNone(studio.locked(page()))
+
     def test_model_and_key_must_be_shown(self):
         self.assertTrue(studio.shows(page(), MODEL))
         self.assertFalse(studio.shows(page(model=MODEL + "-lite"), MODEL))
@@ -278,6 +285,15 @@ class FlowTests(WorkerCase):
                 error = self.ask(window, **fields)["error"]
                 self.assertEqual((error["code"], error["remoteState"], window.sent), (code, "notStarted", 0))
         self.assertEqual(self.announced, 0)
+
+    def test_a_locked_model_is_never_run(self):
+        offer = [Node(TEXT, "Only with Ultra"), button("Upgrade", "unlock__action")]
+        for when in ("at once", "late"):
+            window = FakeWindow(["answered"])
+            nodes = window.nodes
+            window.nodes = lambda: nodes() + (offer if when == "at once" or window.text else [])
+            error = self.ask(window)["error"]
+            self.assertEqual((error["code"], error["remoteState"], window.sent, self.announced), ("MODEL_UNAVAILABLE", "notStarted", 0, 0))
 
     def test_the_account_lock_is_respected(self):
         with Vault("personal").locked():
