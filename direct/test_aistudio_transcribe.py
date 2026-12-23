@@ -26,8 +26,9 @@ class TranscribeWindow:
     """Plays the page. `steps` is what it shows after the button was pressed."""
 
     def __init__(self, steps=("busy", "done"), tokens="796 tokens", upload="done", key="No API key selected",
-                 on=("Speaker labels", "Smart transcription"), words=True, names=True, model=MODEL):
+                 on=("Speaker labels", "Smart transcription"), words=True, names=True, model=MODEL, cut=False):
         self.steps, self.tokens, self.upload, self.key, self.words, self.names, self.model = list(steps), tokens, upload, key, words, names, model
+        self.cut = cut
         self.on, self.chosen, self.listed, self.file, self.reads = set(on), {"Detect"}, False, None, 0
         self.sent, self.pressed, self.opened = 0, [], []
 
@@ -54,7 +55,8 @@ class TranscribeWindow:
                                                        *(Node(TEXT, part) for pair in SPOKEN[i][2] for part in pair))]
             inside = [n for clock, name, words in SPOKEN
                       for n in (times(clock), *([Node(TEXT, name)] if self.names else []), Node(TEXT, "".join(w for _, w in words)))]
-            return [root(), *bubble, Node(TEXT, "cookies"), *asked, *reply(*inside)]
+            return [root(), *bubble, Node(TEXT, "cookies"), *asked,
+                    *reply(*inside, *([Node(TEXT, "转写内容已被截断：已达到音频时长上限/输出 token 数量上限。")] if self.cut else []))]
         if self.file and self.upload == "consent":
             return [root(), Node(TEXT, "Start creating with media", cls="mat-mdc-dialog-title"), button("Agree", "ms-button-primary")]
         chip = []
@@ -157,6 +159,20 @@ class TranscribeTests(WorkerCase):
                 self.assertEqual((error["code"], error["remoteState"], window.sent), (code, "notStarted", 0))
                 self.assertNotIn("Agree", window.pressed)
         self.assertEqual(self.announced, 0)
+
+    def test_a_transcript_cut_off_by_the_page_says_so(self):
+        result = self.hear(TranscribeWindow(cut=True))["result"]
+        self.assertEqual((result["cutOff"], result["transcribedSeconds"]), (True, 3607))
+        self.assertNotIn("segmentsWithoutWords", result)
+        self.assertEqual(self.saved()["text"], "你好。\n用了 3 daily limit。")
+        # The same without the words of the page: 5 hours of audio, transcribed for one.
+        self.assertTrue(self.hear(TranscribeWindow(tokens="576,000 tokens"), speakers=False)["result"]["cutOff"])
+
+    def test_left_to_choose_long_audio_goes_without_word_times(self):
+        for tokens, timed in [("19,000 tokens", True), ("20,000 tokens", False)]:
+            window = TranscribeWindow(tokens=tokens)
+            result = self.hear(window, wordTimestamps=None)["result"]
+            self.assertEqual((result["wordTimestamps"], "Word timestamps" in window.on, window.sent), (timed, timed, 1))
 
     def test_fifteen_minutes_with_speakers_and_eight_hours_without_are_taken(self):
         self.assertTrue(self.hear(TranscribeWindow(tokens="28,810 tokens"))["ok"])

@@ -22,7 +22,7 @@ const inputSchema = (requestId, accountId) => z.strictObject({
   languages: z.array(z.string().min(2).max(40)).min(1).max(10).optional()
     .describe('音频里的语言，用页面上的英文名，如 Chinese (Simplified)、English；不填自动识别'),
   speakers: z.boolean().default(false).describe('区分说话人，最长 15 分钟、最多 8 人'),
-  wordTimestamps: z.boolean().default(true).describe('逐词时间戳'),
+  wordTimestamps: z.boolean().optional().describe('逐词时间戳；不填时音频 10 分钟以内才开，更长的开了容易转不完'),
   model: z.enum(models).default(models[0]),
   accountId,
   requestId,
@@ -58,8 +58,8 @@ export function createTranscribeTool(home, { common, work, requestId, accountId,
     inputSchema: inputSchema(requestId, accountId),
     execute({ file, languages, speakers, wordTimestamps, model }, context) {
       return withStage(home, async stage => {
-        const { file: staged, ...result } = await work({ action: 'transcribe', model, file: resolve(file), speakers, wordTimestamps,
-          ...(languages && { languages }), stagingDir: stage },
+        const { file: staged, ...result } = await work({ action: 'transcribe', model, file: resolve(file), speakers,
+          ...(wordTimestamps !== undefined && { wordTimestamps }), ...(languages && { languages }), stagingDir: stage },
         reply => Boolean(reply?.file), context, 'aistudio-transcribe', budgetMs, worker);
         const failed = () => new StudioError('WORKER_ERROR', 'completed');
         let data;

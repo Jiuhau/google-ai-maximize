@@ -39,7 +39,7 @@ const script = `
     }
     if (request.action === 'transcribe') {
       const segments = [{ start: 0.1, end: 4, text: '你好。', speaker: 'Speaker 0' }, { start: 3725, end: 3730.5, text: '再见。', speaker: 'Speaker 1' }];
-      const words = request.wordTimestamps ? [{ start: 0.1, end: 4, text: '你好。', speaker: 'Speaker 0' }] : [];
+      const words = request.wordTimestamps !== false ? [{ start: 0.1, end: 4, text: '你好。', speaker: 'Speaker 0' }] : [];
       const data = Buffer.from(JSON.stringify({ text: '你好。\\n再见。', segments: has('EMPTY') ? [] : segments, words }));
       fs.writeFileSync(path.join(request.stagingDir, 'transcript.json'), data);
       return end({ ok: true, result: { model: request.model, generationSeconds: 1, audioSeconds: 3731,
@@ -276,7 +276,7 @@ test('a transcript comes back as text, segments and two files', async t => {
   assert.deepEqual(JSON.parse(readFileSync(words.path, 'utf8')), [{ start: 0.1, end: 4, text: '你好。', speaker: 'Speaker 0' }]);
   const { stagingDir, ...request } = f.requests()[0];
   assert.deepEqual(request, { accountId: 'a', action: 'transcribe', model: 'gemini-3.5-transcribe', file, speakers: true,
-    wordTimestamps: true, languages: ['English'] });
+    languages: ['English'] });
   assert.ok(!existsSync(stagingDir));
   assert.match(f.spawned[0][1], /direct[\\/]aistudio_transcribe\.py$/);
   const plain = await f.done(await f.hear({ file, wordTimestamps: false }));

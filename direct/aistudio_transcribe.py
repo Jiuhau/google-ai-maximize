@@ -28,6 +28,11 @@ LONGEST_WITH_SPEAKERS = 15 * 60
 UPLOAD_SECONDS = 1200
 WORDS_SECONDS = 600  # for the word times of all segments together
 SENTENCE_SECONDS = 30
+# Word times fill the model's output: with them, 17 minutes of dense Chinese speech were cut off
+# after 11:39 (seen 2026-12-23). Left to choose, the worker asks for them up to this length.
+WORDS_UP_TO = 10 * 60
+# What the page writes behind a transcript that ran into that limit.
+CUT_OFF = re.compile(r"\W*(?:转写内容已被截断|Transcri\w+ (?:\w+ ){0,3}(?:truncated|cut off))[^\n]*", re.I)
 RANGE = re.compile(r"\s*([\d:.]+)\s*[-–]\s*([\d:.]+)\s*")
 
 
@@ -92,6 +97,8 @@ def segments(nodes):
         if times:
             found.append(dict(start=times[0], end=times[1], text=""))
         elif node.type == TEXT and node.name.strip():
+            if CUT_OFF.fullmatch(node.name):
+                continue
             if not found:  # words without times
                 found.append(dict(start=None, end=None, text=""))
             last = found[-1]
@@ -102,6 +109,12 @@ def segments(nodes):
     for segment in found:
         segment["text"] = segment["text"].strip()
     return [segment for segment in found if segment["text"]]
+
+
+def cut_off(nodes, found, length):
+    """The page says so, or the last words come long before the end, which silence can also cause."""
+    end = found[-1]["end"]
+    return end is not None and length - end > max(60, length / 10) or any(node.type == TEXT and CUT_OFF.fullmatch(node.name) for node in studio.answer(nodes))
 
 
 def replied(nodes):
@@ -228,12 +241,13 @@ def upload(window, path, longest):
 
 def prepare(window, request):
     """Settings as asked and the file taken in. Nothing is sent here."""
-    speakers = request["speakers"]
+    speakers, words = request["speakers"], request.get("wordTimestamps")
     flip(window, "Smart transcription", False)  # it rules out the other two
-    flip(window, "Word timestamps", request["wordTimestamps"])
     flip(window, "Speaker labels", speakers)
     choose_languages(window, request.get("languages"))
     length = upload(window, request["file"], LONGEST_WITH_SPEAKERS if speakers else LONGEST)
+    words = length <= WORDS_UP_TO if words is None else words
+    flip(window, "Word timestamps", words)
     nodes = look(window)
     if not audio_tokens(nodes):
         raise Failure("PAGE_CHANGED", "转写按钮不可用。")
@@ -241,11 +255,11 @@ def prepare(window, request):
         raise Failure("MODEL_UNAVAILABLE", f"AI Studio 没有切到模型 {request['model']}。")
     if not studio.unpaid(nodes):
         raise Failure("PAID_KEY", "页面没有显示“No API key selected”，可能会用付费密钥，未发送。")
-    for name, wanted in (("Smart transcription", False), ("Word timestamps", request["wordTimestamps"]), ("Speaker labels", speakers)):
+    for name, wanted in (("Smart transcription", False), ("Word timestamps", words), ("Speaker labels", speakers)):
         now = switch(name)(nodes)
         if (has(now, "mdc-switch--selected") if now else False) != wanted:
             raise Failure("PAGE_CHANGED", f"{name} 开关自己变了，没有发送。")
-    return nodes, length
+    return nodes, length, words
 
 
 def transcribe(window, before, length):
@@ -284,7 +298,7 @@ def transcribe(window, before, length):
             if seen:
                 raise Failure(seen[0], seen[1], "completed")
             if found:
-                return found, finished
+                return found, finished, cut_off(nodes, found, length)
             if elapsed > studio.START_SECONDS:
                 raise Failure("STUDIO_EMPTY", "没有转写出文字，音频里可能没有人说话。", "completed")
         if elapsed > studio.START_SECONDS and not studio.turns(nodes, "user") and start_button(nodes):
@@ -330,7 +344,8 @@ def accepted(request):
     names = request.get("languages")
     return (isinstance(request, dict) and request.get("action") == "transcribe" and valid(request.get("model"))
             and re.fullmatch(r"[a-z0-9.-]{1,64}", request["model"]) and valid(request.get("file")) and Path(request["file"]).is_absolute()
-            and all(isinstance(request.get(key), bool) for key in ("speakers", "wordTimestamps"))
+            and isinstance(request.get("speakers"), bool)
+            and request.get("wordTimestamps") in (None, True, False)
             and (names is None or isinstance(names, list) and names and all(valid(name) for name in names))
             and valid(request.get("stagingDir")) and Path(request["stagingDir"]).is_dir())
 
@@ -358,21 +373,22 @@ def handle(request, announce):
 
 
 def answered(window, request, announce):
-    before, length = prepare(window, request)
+    before, length, timed = prepare(window, request)
     announce()
     try:
-        found, taken = transcribe(window, before, length)
+        found, taken, cut = transcribe(window, before, length)
         # From here on it is paid for: missing word times must not lose it.
         words = [None] * len(found)
-        if request["wordTimestamps"]:
+        if timed:
             try:
                 words = read_words(window, found)
             except Exception:
                 pass
         data = json.dumps(transcript(found, words, request["speakers"]), ensure_ascii=False).encode()
         (Path(request["stagingDir"]) / "transcript.json").write_bytes(data)
-        return dict(model=request["model"], generationSeconds=round(taken, 1), audioSeconds=round(length, 1),
-                    **(dict(segmentsWithoutWords=words.count(None)) if request["wordTimestamps"] and None in words else {}),
+        return dict(model=request["model"], generationSeconds=round(taken, 1), audioSeconds=round(length, 1), wordTimestamps=timed,
+                    **(dict(segmentsWithoutWords=words.count(None)) if timed and None in words else {}),
+                    **(dict(cutOff=True, transcribedSeconds=found[-1]["end"]) if cut else {}),
                     file=dict(name="transcript.json", sizeBytes=len(data), sha256=hashlib.sha256(data).hexdigest()))
     except Failure:
         raise
