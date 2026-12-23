@@ -73,6 +73,9 @@ class PageTests(unittest.TestCase):
         nodes[0] = root("Daily limit | Google AI Studio")
         nodes.append(Node(BUTTON, "daily limit...", id="scrollbar-item-1"))
         self.assertIsNone(studio.notice(nodes))
+        title = [Node(TEXT, "Quota explained", cls="mode-title")]
+        self.assertIsNone(studio.notice(page(title, ASKED)))
+        self.assertEqual(studio.notice(page(title, ASKED, reply(Node(TEXT, "权限遭拒"))))[0], "PERMISSION_DENIED")
 
     def test_a_finished_reply_is_only_doubted_by_what_stands_beside_it(self):
         inner = Node(TOOLBAR, "Code actions", cls="code-toolbar")
@@ -102,6 +105,13 @@ class PageTests(unittest.TestCase):
         self.assertIsNone(studio.blocked(page()))
         self.assertIsNone(studio.blocked([]))
 
+    def test_a_model_the_plan_lacks_is_told_by_the_offer_to_upgrade(self):
+        offer = [Node(TEXT, "Gemini Carbon is only available with a Google AI Ultra plan."), Node(TEXT, " "), button("Upgrade", "unlock__action")]
+        error = studio.locked(page(offer)).error
+        self.assertEqual((error["code"], error["remoteState"]), ("MODEL_UNAVAILABLE", "notStarted"))
+        self.assertIn("Google AI Ultra plan", error["message"])
+        self.assertIsNone(studio.locked(page()))
+
     def test_model_and_key_must_be_shown(self):
         self.assertTrue(studio.shows(page(), MODEL))
         self.assertFalse(studio.shows(page(model=MODEL + "-lite"), MODEL))
@@ -117,8 +127,9 @@ class PageTests(unittest.TestCase):
 class FakeWindow:
     """Plays a page: settings answer like the real one, and Run starts the given steps."""
 
-    def __init__(self, steps=(), levels=("Low", "High"), search=True, raw=False, **box):
+    def __init__(self, steps=(), levels=("Low", "High"), search=True, raw=False, stuck=False, **box):
         self.steps, self.levels, self.search, self.raw, self.box = list(steps), levels, search, raw, box
+        self.stuck = stuck  # the page's menu does not open
         self.level, self.open, self.menu, self.text, self.sent, self.pressed = "High", False, False, "", 0, []
 
     def nodes(self):
@@ -130,7 +141,7 @@ class FakeWindow:
             if step == "answered":
                 shown = reply(Node(TEXT, SOURCE)) if self.raw else ANSWERED
                 return page(ASKED, shown) + ([Node(MENU_ITEM, "Raw Mode")] if self.menu else [])
-            return step
+            return self.with_menu(step)
         extra = []
         if self.levels:
             extra += [Node(COMBO, "Thinking Level"), Node(TEXT, self.level)]
@@ -139,8 +150,11 @@ class FakeWindow:
             extra.append(button("Grounding with Google Search", "mdc-switch" + (" mdc-switch--selected" if self.search else "")))
         return page(**{"enabled": bool(self.text), **self.box}) + extra
 
+    def with_menu(self, step):
+        return step + ([Node(MENU_ITEM, "Raw Mode")] if self.menu and studio.run_button(step) else [])
+
     def press(self, choose):
-        node = choose(self.nodes() if not self.sent or self.steps[0] == "answered" else self.steps[0])
+        node = choose(self.nodes() if not self.sent or self.steps[0] == "answered" else self.with_menu(self.steps[0]))
         if not node:
             return False
         self.pressed.append(node.name)
@@ -153,7 +167,7 @@ class FakeWindow:
         elif node.name.startswith("Run"):
             self.sent += 1
         elif node.name == "More":
-            self.menu = True
+            self.menu = not self.stuck
         elif node.name == "Raw Mode":
             self.raw, self.menu = not self.raw, False
         elif node.name == "Decline":
@@ -251,6 +265,34 @@ class FlowTests(WorkerCase):
                 error = self.ask(window)["error"]
                 self.assertEqual((error["code"], error["remoteState"], window.sent), (code, state, 1))
 
+    def test_only_a_limit_that_left_nothing_behind_is_no_part_of_a_reply(self):
+        limit = [root(), Node(TEXT, "Quota limit reached, change access method to continue", cls="mat-mdc-dialog-title"),
+                 Node(TEXT, "Resets in 3 hours"), button("Close", "ms-button-primary")]
+        other = [root(), Node(TEXT, "Something new", cls="mat-mdc-dialog-title")]
+        begun = page(ASKED, turn("model", Node(TEXT, "标")), run="Stop")
+        busy, used_up = page(ASKED, run="Stop"), Node(TEXT, "You've reached your daily limit")
+        refused, half = page(ASKED, reply(used_up)), reply(Node(TEXT, "写了一半"))
+        thoughts = turn("model", button("Thought", "steps-header"))
+        known, gone, sure = "STUDIO_QUOTA_EXHAUSTED", "STUDIO_UNCONFIRMED", "completed"
+        cases = [("a dialog", [limit], known, sure, None), ("a dialog a moment later", [busy, limit], known, sure, None),
+                 ("a dialog over a reply", [begun, limit], gone, "unknown", None), ("another dialog", [other], gone, "unknown", None),
+                 ("a message in place of a reply", [refused], known, sure, None), ("a moment later", [busy] * 4 + [refused], known, sure, None),
+                 ("after long work", [busy] * 60 + [refused], known, sure, True), ("a dialog after long work", [busy] * 60 + [limit], gone, "unknown", None),
+                 ("after thoughts", [page(ASKED, thoughts, reply(used_up))], known, sure, True),
+                 ("after words that are gone", [begun, refused], known, sure, True),
+                 ("half a reply", [page(ASKED, [*reply(LAID_OUT, Node(TEXT, "写了一半")), used_up])], known, sure, True),
+                 ("half a reply in raw mode", [page(ASKED, [*half, used_up])], known, sure, True)]
+        for name, steps, code, state, partial in cases:
+            with self.subTest(name):
+                window = FakeWindow(steps)
+                error = self.ask(window)["error"]
+                self.assertEqual((error["code"], error["remoteState"], error.get("partial"), window.sent), (code, state, partial, 1))
+        # Raw mode cannot be turned over: whatever the words, they may be a reply.
+        for step in (refused, page(ASKED, [*half, used_up])):
+            error = self.ask(FakeWindow([step], stuck=True))["error"]
+            self.assertEqual((error["code"], error["partial"]), (known, True))
+        self.assertIn("Resets in 3 hours", self.ask(FakeWindow([limit]))["error"]["message"])
+
     def test_nothing_is_sent_when_the_page_is_not_as_asked(self):
         cases = [(dict(key="My key"), {}, "PAID_KEY"), (dict(model="gemini-helium"), {}, "MODEL_UNAVAILABLE"),
                  (dict(levels=("Low",)), dict(thinking="extraHigh"), "UNSUPPORTED_SETTING"),
@@ -262,6 +304,15 @@ class FlowTests(WorkerCase):
                 error = self.ask(window, **fields)["error"]
                 self.assertEqual((error["code"], error["remoteState"], window.sent), (code, "notStarted", 0))
         self.assertEqual(self.announced, 0)
+
+    def test_a_locked_model_is_never_run(self):
+        offer = [Node(TEXT, "Only with Ultra"), button("Upgrade", "unlock__action")]
+        for when in ("at once", "late"):
+            window = FakeWindow(["answered"])
+            nodes = window.nodes
+            window.nodes = lambda: nodes() + (offer if when == "at once" or window.text else [])
+            error = self.ask(window)["error"]
+            self.assertEqual((error["code"], error["remoteState"], window.sent, self.announced), ("MODEL_UNAVAILABLE", "notStarted", 0, 0))
 
     def test_the_account_lock_is_respected(self):
         with Vault("personal").locked():
@@ -609,6 +660,15 @@ class SpeechTests(WorkerCase):
             window = SpeechWindow(self.downloads, steps=[step])
             error = self.say(window, [dict(text="quota 说明")], [None])["error"]
             self.assertEqual((error["code"], error["remoteState"], window.sent), (code, state, 1))
+
+    def test_a_limit_beside_a_player_is_not_sent_to_another_account(self):
+        used_up = Node(TEXT, "You've reached your daily limit")
+        for steps, player in [(["done"], True), (["Stop", "done"], True), (["quiet"], True), (["ignored"], None)]:
+            window = SpeechWindow(self.downloads, steps=steps)
+            nodes = window.nodes
+            window.nodes = lambda: nodes() + ([used_up] if window.sent else [])
+            error = self.say(window, [dict(text="甲")], [None])["error"]
+            self.assertEqual((error["code"], error.get("partial"), window.sent), ("STUDIO_QUOTA_EXHAUSTED", player, 1), steps)
 
     def test_unknown_voices_and_models_send_nothing(self):
         for window, code in [(SpeechWindow(self.downloads), "UNSUPPORTED_SETTING"),

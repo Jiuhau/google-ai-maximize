@@ -126,11 +126,12 @@ def compose(window, before, prompt):
     try:
         studio.follow(window, before, look, settled)
     except Failure as exc:
-        # A limit is told in a dialog, which `follow` does not know.
+        # A limit told in a dialog when something had begun, or by the words below its title:
+        # `follow` takes neither for sure.
         nodes = window.nodes() if exc.error["code"] == "STUDIO_UNCONFIRMED" else []
         seen = studio.dialog(nodes) and complaint(nodes, known, prompt)
         if seen:
-            raise Failure(seen[0], seen[1], "completed") from None
+            raise studio.told(seen, partial=True) from None
         raise
     return done - pressed
 

@@ -99,7 +99,8 @@ function fixture(t, { configured = true } = {}) {
     rmSync(home, { recursive: true, force: true });
   });
   const requests = () => existsSync(join(home, 'requests.jsonl'))
-    ? readFileSync(join(home, 'requests.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+    // Only whole lines: the worker may be writing one right now.
+    ? readFileSync(join(home, 'requests.jsonl'), 'utf8').split('\n').slice(0, -1).map(line => JSON.parse(line)) : [];
   async function until(check) {
     for (const deadline = Date.now() + 15_000; Date.now() < deadline; await delay(10)) {
       const value = check();
@@ -222,7 +223,7 @@ test('a queued prompt is not sent once the pool is turned off', async t => {
 
 test('unknown fields and models are refused before anything runs', async t => {
   const f = fixture(t);
-  for (const fields of [{ model: 'gemini-4-carbon' }, { thinking: 'max' }, { operation: 'new' }, { requestId: '' }]) {
+  for (const fields of [{ model: 'gemini-4-argon' }, { thinking: 'max' }, { operation: 'new' }, { requestId: '' }]) {
     await assert.rejects(f.ask('写一句', fields), { statusCode: 400 });
   }
   await assert.rejects(f.ask(' '), { statusCode: 400 });

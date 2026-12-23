@@ -112,6 +112,11 @@ export function createTasks(store, home, gemini) {
       row.operations = row.effective ? detail.operations : [];
       if (!row.effective) row.reason ??= detail?.reason || 'Gemini unavailable';
     }
+    for (const pool of catalog.pools) {
+      const ask = catalog.tools.filter(row => row.pool === pool.id).map(row => store.getTool(row.id).poolAccounts).find(Boolean);
+      const accounts = ask?.();
+      if (accounts?.length) pool.accounts = accounts;
+    }
     catalog.accounts = state?.accounts ?? [];
     catalog.registryVersion = createHash('sha256').update(JSON.stringify(catalog)).digest('hex');
     return catalog;
@@ -143,14 +148,16 @@ export function createTasks(store, home, gemini) {
   }
 
   async function run(entry) {
-    const { id, accountId } = entry.task;
+    const { id } = entry.task;
     if (closed || active.get(id) !== entry) return;
+    // A task that could go to several accounts has it from its turn.
+    const accountId = entry.turn?.accountId ?? entry.task.accountId;
     if (!store.isToolEnabled(entry.tool)) {
       transition(entry.task, 'failed', { error: 'Tool unavailable', remoteState: 'notStarted' });
       active.delete(id);
       return;
     }
-    entry.task = transition(entry.task, 'running');
+    entry.task = transition(entry.task, 'running', accountId !== undefined ? { accountId } : {});
 
     let status;
     let fields;
@@ -168,9 +175,12 @@ export function createTasks(store, home, gemini) {
           if (!closed && active.get(id) === entry) entry.task = transition(entry.task, 'running', { progress });
         },
         releaseAccount() {
-          if (entry.place) entry.place.waiting = false;
-          entry.released.resolve();
+          for (const place of entry.places.values()) place.waiting = false;
+          entry.turn?.over.resolve();
         },
+        // Lets go of the account and goes on with the first of these to come free. Only for tools
+        // that name several, and not when the caller chose the account.
+        ...(entry.tool.accounts && entry.task.input.accountId === undefined && { changeAccount: ids => changeAccount(entry, ids) }),
         writeArtifact(name, data) {
           entry.controller.signal.throwIfAborted();
           if (closed || active.get(id) !== entry) throw new Error('Task is no longer active');
@@ -200,23 +210,70 @@ export function createTasks(store, home, gemini) {
   // A task that only waits for a remote result may let the next one start.
   // So does a lookup the provider can answer beside the account's other work.
   function schedule(entry) {
-    const { accountId } = entry.task;
-    if (!accountId || entry.concurrent) return run(entry);
-    const tail = accountQueues.get(accountId) ?? Promise.resolve();
-    const next = tail.then(() => {
-      holders.set(accountId, entry);
-      const work = run(entry).finally(() => leave(accountId, entry.place));
-      return Promise.race([work, entry.released.promise]);
-    }).finally(() => {
-      if (holders.get(accountId) === entry) holders.delete(accountId);
-      if (accountQueues.get(accountId) === next) accountQueues.delete(accountId);
-    });
-    accountQueues.set(accountId, next);
+    if (!entry.task.accountId || entry.concurrent) return run(entry);
+    takeTurn(entry).then(() => run(entry)).finally(() => endTurn(entry));
+  }
+
+  // Waits in the queue of every account the entry has a place on, and takes the first turn that
+  // comes. The other queues pass it over, so a free account is never left idle for a busy one.
+  function takeTurn(entry) {
+    const taken = Promise.withResolvers();
+    const ids = [...entry.places.keys()];
+    let left = ids.length;
+    let done = false;
+    for (const accountId of ids) {
+      const tail = accountQueues.get(accountId) ?? Promise.resolve();
+      const next = tail.then(() => {
+        left--;
+        // Another queue was first. The place here was given up then; one that is there now belongs
+        // to a later turn, after a change of account.
+        if (done) return;
+        // By now the account may have run out. The last one is left to the tool to refuse.
+        if (left && !entry.tool.accounts(entry.task.input).includes(accountId)) {
+          dropPlace(entry, accountId);
+          return countOne(entry);
+        }
+        done = true;
+        for (const other of ids) if (other !== accountId) dropPlace(entry, other);
+        countOne(entry);
+        entry.turn = { accountId, over: Promise.withResolvers() };
+        holders.set(accountId, entry);
+        taken.resolve();
+        return entry.turn.over.promise;
+      }).finally(() => {
+        if (holders.get(accountId) === entry) holders.delete(accountId);
+        if (accountQueues.get(accountId) === next) accountQueues.delete(accountId);
+      });
+      accountQueues.set(accountId, next);
+    }
+    return taken.promise;
+  }
+
+  function endTurn(entry) {
+    for (const accountId of [...entry.places.keys()]) dropPlace(entry, accountId);
+    entry.turn?.over.resolve();
+  }
+
+  // Queued again meanwhile: nothing is under way, which a cancel or a restart must be able to tell.
+  async function changeAccount(entry, ids) {
+    const check = () => {
+      entry.controller.signal.throwIfAborted();
+      if (closed || active.get(entry.task.id) !== entry) throw new Error('Task is no longer active');
+    };
+    check();
+    endTurn(entry);
+    const accountId = quietest(ids);
+    for (const id of ids) entry.places.set(id, { waiting: true });
+    countOne(entry);
+    entry.task = transition(entry.task, 'queued', { accountId });
+    await takeTurn(entry);
+    check();
+    entry.task = transition(entry.task, 'running', { accountId: entry.turn.accountId });
+    return entry.turn.accountId;
   }
 
   // Take a place on an account. `waiting` turns false once the task no longer keeps others waiting.
-  function join(accountId) {
-    const place = { waiting: true };
+  function join(accountId, place = { waiting: true }) {
     if (!loads.has(accountId)) loads.set(accountId, new Set());
     loads.get(accountId).add(place);
     return place;
@@ -228,10 +285,29 @@ export function createTasks(store, home, gemini) {
     if (places && !places.size) loads.delete(accountId);
   }
 
+  function dropPlace(entry, accountId) {
+    leave(accountId, entry.places.get(accountId));
+    entry.places.delete(accountId);
+  }
+
+  // One task is one load, whatever queues it stands in: it counts for the first of its accounts, as
+  // it would if that were the only one, and for the one it got once it has its turn. Counted for
+  // all, it would make every account of its pool look busy to the choice for Gemini requests.
+  function countOne({ places }) {
+    const [first] = places;
+    if (first) join(...first);
+  }
+
   function load(accountId) {
     const places = [...loads.get(accountId) ?? []];
     const waiting = places.filter(place => place.waiting).length;
     return { waiting, background: places.length - waiting };
+  }
+
+  // The first of the accounts with the shortest queue.
+  function quietest(ids) {
+    const inLine = id => [...active.values()].filter(entry => entry.places.get(id)?.waiting).length;
+    return ids.reduce((best, id) => inLine(id) < inLine(best) ? id : best);
   }
 
   function checkEnabled(tool) {
@@ -242,16 +318,16 @@ export function createTasks(store, home, gemini) {
   }
 
   async function admit(tool, input) {
-    const claimed = {};
+    const places = new Map();
     try {
-      return await enter(tool, input, claimed);
+      return await enter(tool, input, places);
     } catch (error) {
-      if (claimed.place) leave(claimed.accountId, claimed.place);
+      for (const [accountId, place] of places) leave(accountId, place);
       throw error;
     }
   }
 
-  async function enter(tool, input, claimed) {
+  async function enter(tool, input, places) {
     checkEnabled(tool);
     const { name } = tool;
     const { requestId } = input;
@@ -279,7 +355,7 @@ export function createTasks(store, home, gemini) {
       let binding;
       try {
         binding = await gemini.prepare(name, structuredClone(input), { load, claim(id) {
-          Object.assign(claimed, { accountId: id, place: join(id) });
+          places.set(id, join(id));
         } });
       } catch (error) {
         throw error?.statusCode === 404 ? missingTarget(name, input) : error;
@@ -291,10 +367,19 @@ export function createTasks(store, home, gemini) {
         throw requestError('Invalid account binding', 409);
       }
       checkEnabled(tool);
-    } else if (tool.bind) accountId = tool.bind(input);
+    } else if (tool.bind) {
+      accountId = tool.bind(input);
+      // Any of several accounts will do: which one it gets shows when the first is free.
+      const ids = tool.accounts?.(input) ?? [];
+      if (ids.length > 1) {
+        accountId = quietest(ids);
+        for (const id of ids) places.set(id, { waiting: true });
+        countOne({ places });
+      }
+    }
 
     // An account chosen without claim() still counts as occupied from here on.
-    if (accountId !== undefined && !claimed.place && !concurrent) Object.assign(claimed, { accountId, place: join(accountId) });
+    if (accountId !== undefined && !places.size && !concurrent) places.set(accountId, join(accountId));
     const now = new Date().toISOString();
     const task = {
       id: randomUUID(),
@@ -307,8 +392,7 @@ export function createTasks(store, home, gemini) {
       updatedAt: now,
     };
     store.save(task);
-    const entry = { task, tool, controller: new AbortController(), released: Promise.withResolvers(),
-      place: claimed.place, concurrent };
+    const entry = { task, tool, controller: new AbortController(), places, concurrent };
     active.set(task.id, entry);
     entry.immediate = setImmediate(() => schedule(entry));
     return structuredClone(task);
@@ -379,22 +463,26 @@ export function createTasks(store, home, gemini) {
     }
     // Only account work ever waits for another task; local tools start at once.
     if (task?.status !== 'queued' || !task.accountId || active.get(task.id)?.concurrent) return task;
-    const { accountId } = task;
+    const ids = [...active.get(task.id)?.places.keys() ?? []];
+    const reasons = (ids.length ? ids : [task.accountId]).map(id => waitingFor(task, id));
+    // One of its accounts is free: it is about to start.
+    if (!reasons.every(Boolean)) return task;
+    return { ...task, queueReason: reasons.join('') + (reasons.length > 1 ? '哪个账号先空出来就用哪个。' : '') };
+  }
+
+  function waitingFor(task, accountId) {
     const holder = holders.get(accountId);
     let ahead = 0;
     for (const entry of active.values()) {
       if (entry.task.id === task.id) break;
-      if (entry !== holder && entry.place?.waiting && entry.task.accountId === accountId) ahead++;
+      if (entry !== holder && entry.places.get(accountId)?.waiting) ahead++;
     }
-    let reason;
     if (holder && holder.task.id !== task.id) {
       const doing = active.get(holder.task.id) === holder ? '正在执行任务' : '正在结束已取消的任务';
-      reason = `账号 ${accountId} ${doing} ${holder.task.id}（${holder.task.tool}）`
+      return `账号 ${accountId} ${doing} ${holder.task.id}（${holder.task.tool}）`
         + (ahead ? `，它后面还有 ${ahead} 个任务排在本任务前面` : '') + '。';
-    } else if (ahead) {
-      reason = `账号 ${accountId} 前面还有 ${ahead} 个任务在排队。`;
-    } else return task;
-    return { ...task, queueReason: reason };
+    }
+    if (ahead) return `账号 ${accountId} 前面还有 ${ahead} 个任务在排队。`;
   }
 
   function getTask(id) {
@@ -416,7 +504,7 @@ export function createTasks(store, home, gemini) {
       active.delete(id);
       clearImmediate(entry.immediate);
       // Never started: nothing else would give its place back.
-      if (task.status === 'queued') leave(task.accountId, entry.place);
+      if (task.status === 'queued') for (const accountId of [...entry.places.keys()]) dropPlace(entry, accountId);
       entry.controller.abort();
     }
     return stopped;

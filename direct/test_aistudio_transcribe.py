@@ -186,6 +186,18 @@ class TranscribeTests(WorkerCase):
             window = TranscribeWindow(steps=[step])
             error = self.hear(window)["error"]
             self.assertEqual((error["code"], error["remoteState"], window.sent), (code, state, 1))
+            self.assertNotIn("partial", error)
+
+    def test_a_limit_after_the_transcript_began_is_not_sent_to_another_account(self):
+        used_up = "You've reached your daily limit"
+        asked = turn("user", Node(TEXT, "a.wav"))
+        half = [root(), *asked, *reply(Node(TEXT, "你好。")), Node(TEXT, used_up)]
+        limit = [root(), Node(TEXT, "Quota limit reached", cls="mat-mdc-dialog-title")]
+        for steps, code, partial in [([used_up], "STUDIO_QUOTA_EXHAUSTED", None), (["busy", limit], "STUDIO_QUOTA_EXHAUSTED", None),
+                                     ([half], "STUDIO_QUOTA_EXHAUSTED", True), (["busy"] * 60 + [used_up], "STUDIO_QUOTA_EXHAUSTED", True),
+                                     ([half, limit], "STUDIO_UNCONFIRMED", None)]:
+            error = self.hear(TranscribeWindow(steps=steps))["error"]
+            self.assertEqual((error["code"], error.get("partial")), (code, partial))
 
     def test_bad_requests_open_no_browser(self):
         for change in (dict(file="a.wav"), dict(speakers="yes"), dict(languages=[]), dict(stagingDir="x"), dict(action="generate")):

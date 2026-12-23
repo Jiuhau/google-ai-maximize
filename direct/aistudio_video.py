@@ -23,7 +23,9 @@ from vault import Failure, Vault, valid
 SLIDER, NUMBER = 15, 16
 ASPECTS = ("Auto", "16:9", "9:16")
 RESOLUTIONS = ("360p", "720p", "1080p", "4k")
-SHORTEST, LONGEST = 3, 15
+# The length the page starts out with, and the only one asked for: on 2026-12-23 every run after
+# its slider had been moved stopped sending within seconds and never gave a video.
+SECONDS = 10
 # How long the page may stand still after a run before the lack of a video counts.
 SETTLE_SECONDS = 8
 DOWNLOAD_SECONDS = 180
@@ -94,17 +96,6 @@ def lasts(window, seconds):
     return all((pattern := number(window, kind)) and round(pattern.CurrentValue) == seconds for kind in (SLIDER, NUMBER))
 
 
-def choose_duration(window, seconds):
-    """By the slider: the page ignores what is put into the number field this way."""
-    if lasts(window, seconds):
-        return
-    slider = number(window, SLIDER)
-    if slider:
-        slider.SetValue(seconds)
-    if not wait_for(lambda: lasts(window, seconds), 5):
-        raise Failure("PAGE_CHANGED", "视频时长没有设置成功。")
-
-
 def prepare(window, request):
     """Settings as asked, the prompt and the pictures. Nothing is sent here."""
     wanted = {"Aspect ratio": request["aspectRatio"], "Video Resolution": request["resolution"]}
@@ -113,12 +104,13 @@ def prepare(window, request):
         wanted["Video Task"] = "Unspecified"
     for name, label in wanted.items():
         choose(window, name, label)
-    choose_duration(window, request["durationSeconds"])
+    if not wait_for(lambda: lasts(window, SECONDS), 5):
+        raise Failure("PAGE_CHANGED", f"页面上的视频时长不是 {SECONDS} 秒，没有发送。")
     studio.enter(window, request["prompt"])
     if request.get("files"):
         studio.attach(window, request["files"])
     nodes = studio.ready_to_run(window, request["model"])
-    if any(shown(nodes, name) != label for name, label in wanted.items()) or not lasts(window, request["durationSeconds"]):
+    if any(shown(nodes, name) != label for name, label in wanted.items()) or not lasts(window, SECONDS):
         raise Failure("PAGE_CHANGED", "视频设置自己变了，没有发送。")
     return nodes
 
@@ -165,9 +157,10 @@ def generate(window, before):
     except Failure as exc:
         nodes = window.nodes()
         seen = complaint(nodes, frozenset(n.name for n in before))
-        # A limit is told in a dialog, which `follow` does not know.
+        # A limit told in a dialog when something had begun, or by the words below its title:
+        # `follow` takes neither for sure.
         if exc.error["code"] == "STUDIO_UNCONFIRMED" and studio.dialog(nodes) and seen:
-            raise Failure(seen[0], seen[1], "completed") from None
+            raise studio.told(seen, partial=True) from None
         if exc.error["code"] == "REPLY_TIMEOUT":
             began = "页面显示远端已经开始生成。" if window.started else "页面没有显示远端开始生成。"
             raise Failure("REPLY_TIMEOUT", began + (seen[1] if seen else stalled(nodes)), "unknown") from None
@@ -207,11 +200,11 @@ def save_video(window, downloads, stage):
 
 
 def accepted(request):
-    files, seconds = request.get("files"), request.get("durationSeconds")
+    files = request.get("files")
     return (request.get("action") == "video" and valid(request.get("model"))
             and re.fullmatch(r"[a-z0-9.-]{1,64}", request["model"]) and valid(request.get("prompt"))
             and request.get("aspectRatio") in ASPECTS and request.get("resolution") in RESOLUTIONS
-            and type(seconds) is int and SHORTEST <= seconds <= LONGEST
+            and type(request.get("durationSeconds")) is int and request["durationSeconds"] == SECONDS
             and (files is None or isinstance(files, list) and all(valid(f) and Path(f).is_absolute() for f in files))
             and valid(request.get("stagingDir")) and Path(request["stagingDir"]).is_dir())
 

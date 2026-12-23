@@ -5,7 +5,7 @@
 | 工具 | 做什么 |
 | --- | --- |
 | `aistudio.generate` | 生成文字，可选模型和思考档位；可以附本机文件，可以要求按 JSON schema 回答 |
-| `aistudio.video` | 按文字生成 3–15 秒的 MP4 视频，可以附参考图 |
+| `aistudio.video` | 按文字生成 10 秒的 MP4 视频，可以附参考图 |
 | `aistudio.speech` | 把文字读成 WAV 音频，单人或两人对话 |
 | `aistudio.music` | 按文字描述生成一首歌或纯音乐，存成 MP3 |
 | `aistudio.transcribe` | 把长音频转成带时间戳的文字，可区分说话人 |
@@ -39,7 +39,44 @@ node src/main.js tools --available                # 应看到 aistudio.generate�
 - **日常请求什么都不会替你同意。** 遇到条款或声明就报 `CONSENT_REQUIRED`，错误里写明要跑的命令。
 - Google 登录、密码和验证码始终由本人在专用浏览器里输入，见 README 的登录步骤。
 
-同一时间只有一个账号给 AI Studio 用，对另一个账号跑 `aistudio-setup` 会换过去。已经开通的账号之间切换用 `aistudio-on <账号别名>`，不打开网页，也不验证。`aistudio-off` 关闭；临时停用也可以用 `tool <工具名> off` 或 `pool aistudio off`。没有指定账号时工具不出现在可用清单里。
+开通成功的账号加进 AI Studio 的账号清单，排在已有账号后面。`aistudio-off` 关闭整个池（清空清单）；临时停用也可以用 `tool <工具名> off` 或 `pool aistudio off`。清单空着时工具不出现在可用清单里。
+
+## 多个账号
+
+```powershell
+node src/accounts-cli.js aistudio-on personal ultra  # 整份清单，按这个顺序；只写一个就只用一个
+node src/accounts-cli.js aistudio-status             # 各账号现在能不能用，不用开服务
+node src/main.js tools                               # 同样的内容在 pools 里 aistudio 的 accounts
+```
+
+`aistudio-on` 不打开网页，也不验证，服务运行时就能改，马上生效。
+
+**挑哪个账号：** 按清单顺序找能做这件事的，有空闲的优先；都在忙就两边排队，谁先空出来用谁。所以两个账号能同时各跑一个请求，同一个账号仍然一个一个来。排队时 `queueReason` 写着在等哪些账号。
+
+**不挑哪个账号**，按服务记下的情况：
+
+| 记下的事 | 什么时候记 | 记多久 |
+| --- | --- | --- |
+| 额度用完 | 页面说额度用完（`STUDIO_QUOTA_EXHAUSTED`） | 到页面写的重置时间；没写就到下一个太平洋时间零点 |
+| 用不了某个模型 | 页面说套餐里没有这个模型，或者没有切到这个模型（`MODEL_UNAVAILABLE`） | 页面明说的 7 天，否则 1 天，之后再试一次 |
+| 不能做视频 | 页面提示 Temporary Chat is not supported，也就是没开“保存到 Google Drive” | 7 天，之后再试一次 |
+
+记录在数据目录的 `aistudio-notes.json`，重启后还在。账号做成一次，相应的记录就取消。想马上重新试（比如刚升级了订阅、刚开了 Drive），再跑一次 `aistudio-on`，清单里各账号的记录全部清掉。
+
+**换号重发只有这几种情况**，每个账号最多一次：
+
+- 页面明确说额度用完，而且没有开始生成的迹象。出现过下面任何一样就算开始了，只报错、不换号：回复的文字或思考过程、播放器、图片、歌名、下载按钮，或者运行超过 20 秒。运行按钮变成 Stop 不算，因为一点运行它就会变。
+- 还没发送就确定这个账号做不了：用不了这个模型，或者不能做视频。
+
+其他失败一律不换号、不重发，包括结果不明（`unknown`）、超时、`PERMISSION_DENIED`、service is unavailable、账号正忙和要本人同意的条款。换号后要排另一个账号的队，这时任务回到 `queued`，取消的话就没有发送。
+
+清单里有两个以上账号时，结果多两个字段：`accountId` 是最后用的账号；`switchedFrom` 只在换过号时有，按顺序列出放弃的账号和原因。失败时错误里也写明换过哪些号。所有账号都不行时直接拒绝，不建任务，错误里逐个写原因。
+
+- **指定了 `accountId` 就只用它**：不看上面的记录，也不换号。
+- 清单只有一个账号时也不看记录，每次都照常打开网页试，结果字段和以前一样。和以前不同的只有：`tools` 里多了账号状态，数据目录里会写记录文件；套餐没有这个模型时，发送前就报 `MODEL_UNAVAILABLE`；点运行后弹出额度窗口时报 `STUDIO_QUOTA_EXHAUSTED`，不再报不认识的窗口；对话标题里的字不再当成报错。
+- 语音页一收下请求就会出现播放器，所以语音多半只在一点运行就弹出额度窗口时才换号。这次没换的，账号照样记成用完，下一个请求会直接用别的账号。
+- 排队等几个账号的任务，在 Gemini Apps 工具选账号时只算在第一个账号头上，轮到后算在实际用的账号头上。
+- 额度是按账号记的，不分工具。网页会不会给视频、图片单独设上限，没有查到；真有的话，用完一项会让整个账号歇到重置，可以指定 `accountId` 照常用其他工具。
 
 ## 生成文字
 
@@ -53,11 +90,12 @@ MCP 里的工具名是 `aistudio_generate`。字段见[字段表](cli-tools.md#a
 | 模型 | 可选思考档位 |
 | --- | --- |
 | `gemini-4-hydrogen`（默认）、`gemini-4-neon` | `low`、`medium`、`high`、`extraHigh` |
+| `gemini-4-carbon`（要 Ultra 账号） | `low`、`medium`、`high` |
 | `gemini-helium` | `minimal`、`low`、`medium`、`high`、`extraHigh` |
 | `gemini-3.8-flash`、`gemini-3.1-pro-preview` | `low`、`medium`、`high` |
 | `gemini-3.5-flash-lite`、`gemini-3.1-flash-lite`、`gemini-3-flash-preview` | `minimal`、`low`、`medium`、`high` |
 
-档位是 2026-12-23 在 Pro 账号的页面上看到的。不填 `thinking` 用模型自己的默认档。`webSearch` 不填就是开：页面会记住上次的开关，所以服务每次都重新设一遍。
+档位是 2026-12-23 在 Pro 账号的页面上看到的，Carbon 是在 Ultra 账号上看到的。不填 `thinking` 用模型自己的默认档。`webSearch` 不填就是开：页面会记住上次的开关，所以服务每次都重新设一遍。
 
 ### 系统指令和温度
 
@@ -90,8 +128,8 @@ MCP 里的工具名是 `aistudio_generate`。字段见[字段表](cli-tools.md#a
 ## 视频
 
 ```powershell
-'{"requestId":"video-001","prompt":"清晨的池塘上漂着一只红色纸船，水声轻柔，一镜到底","durationSeconds":5,"aspectRatio":"16:9"}' | node src/main.js run aistudio.video - --wait
-'{"requestId":"video-002","prompt":"从附图开始，镜头慢慢推近，草在微风里摇","images":["C:\\work\\house.png"],"resolution":"720p"}' | node src/main.js run aistudio.video - --wait
+'{"requestId":"video-001","prompt":"清晨的池塘上漂着一只红色纸船，水声轻柔，一镜到底"}' | node src/main.js run aistudio.video - --wait
+'{"requestId":"video-002","prompt":"从附图开始，镜头慢慢推近，草在微风里摇","images":["C:\\work\\house.png"]}' | node src/main.js run aistudio.video - --wait
 ```
 
 MCP 里的工具名是 `aistudio_video`。字段见[字段表](cli-tools.md#aistudiovideo)。
@@ -100,15 +138,18 @@ MCP 里的工具名是 `aistudio_video`。字段见[字段表](cli-tools.md#aist
 
 | 设置 | 可选 | 不填 |
 | --- | --- | --- |
-| `durationSeconds` | 3–15 整秒 | 10 |
+| `durationSeconds` | 只能是 10 | 10 |
 | `aspectRatio` | `16:9`、`9:16` | 页面自动定（Auto） |
 | `resolution` | `360p`、`720p`、`1080p`、`4k` | `360p` |
 
+- **时长只收 10 秒。** 网页和官方文档都写 3–15 秒，但 2026-12-23 凡是动过网页时长滑块的都没有出片，见[实测记录](#实测记录)。别的时长在提交时就拒绝；页面打开时不是 10 秒就报 `PAGE_CHANGED`，不发送，服务不去改它。
+- **附图还没有成功过。** 试过的 3 次都同时动过滑块，所以不知道是不是图的问题。
+- **每天的次数很少。** 实测那天 Pro 账号发出 8 次后，第 9 次被拒，报 `STUDIO_QUOTA_EXHAUSTED`，页面写明多久后重置。卡住没出片的看来也算次数。
 - 模型只有 `gemini-omni-1.2-flash`，帧率固定 24fps。页面上还有“编辑视频”“延长视频”等任务类型，工具没有做，一律用不指定（Unspecified），参考图是当第一帧还是只作参考，写在 `prompt` 里。
 - 结果在 `artifacts`，是带声音的 MP4；`durationMs`、`width`、`height`、`hasAudio` 从成品文件里读，读不出时是 `null`。
-- 最多等 10 分钟，到点报 `REPLY_TIMEOUT`，并说明页面有没有显示远端已经开始生成。1080p、4k 和 10 秒以上的没有试过。
-- 模型不肯做、只回了文字时报 `STUDIO_EMPTY`，附它的原话。额度用完的样子没有遇到过，按和文字生成一样的规则识别，弹窗里写的也认。
-- 做成的对话会进 AI Studio 的历史记录（存在 Drive 里），下载失败时本人可以从那里再下载；服务没有做这一步，也不删对话。等到超时的那两次，历史记录里没有。附图会留在 Drive 里。
+- 最多等 10 分钟，到点报 `REPLY_TIMEOUT`，并说明页面有没有显示远端已经开始生成。到点没出片的取不回来，历史记录里也没有。试成过的只有 360p、比例自动。
+- 模型不肯做、只回了文字时报 `STUDIO_EMPTY`，附它的原话。
+- 做成的对话会进 AI Studio 的历史记录（存在 Drive 里），下载失败时本人可以从那里再下载；服务没有做这一步，也不删对话。附图会留在 Drive 里。
 
 ## 语音合成
 
@@ -211,12 +252,12 @@ MCP 里的工具名是 `aistudio_image`。字段见[字段表](cli-tools.md#aist
 ## 额度和扣费
 
 - **查不到剩余额度。** AI Studio 只在用完时提示，所以这个池不要求额度数字，这是和其他工具不同的例外。`tools` 里各账号的余量是 Gemini Apps 的，和这里无关。
-- 用完或被限速时任务失败，错误码 `STUDIO_QUOTA_EXHAUSTED`，附页面原话。
+- 用完或被限速时报 `STUDIO_QUOTA_EXHAUSTED`，附页面原话。登记了几个账号时先自动换号，见[多个账号](#多个账号)。
 - 页面显示“No API key selected”才会发送。选了付费 API 密钥就报 `PAID_KEY`，不发送。
 
 ## 失败时
 
-每个请求最多点一次运行，失败后不自动重发。`remoteState` 说明发没发出去：`notStarted` 没有发；`completed` 发了，页面给出了明确的失败；`unknown` 发了但没拿到结果。`unknown` 的结果服务没有办法取回，要不要用新的 `requestId` 再问由你决定。
+每个请求在一个账号上最多点一次运行，失败后不自动重发，唯一的例外是登记了几个账号时的[换号](#多个账号)。`remoteState` 说明发没发出去：`notStarted` 没有发；`completed` 发了，页面给出了明确的失败；`unknown` 发了但没拿到结果。`unknown` 的结果服务没有办法取回，要不要用新的 `requestId` 再问由你决定。
 
 | 错误码 | 含义 |
 | --- | --- |
@@ -260,10 +301,28 @@ MCP 里的工具名是 `aistudio_image`。字段见[字段表](cli-tools.md#aist
 | 次序 | 内容 | 结果 |
 | --- | --- | --- |
 | 1 | 摸页面时手动触发，纯文字，默认 10 秒 360p | 成功，生成 24 秒，2 MB，640×360，10.0 秒，有声音 |
-| 2 | 附一张图，4 秒，720p，16:9 | 失败，页面收下了图和设置，8 秒后再没有动静（“No new activity”），10 分钟到点报 `REPLY_TIMEOUT` |
-| 3 | 和第 2 次一样 | 失败，和第 2 次一样，约 25 秒后没有动静，10 分钟到点 |
+| 2、3 | 附一张图，4 秒，720p，16:9 | 都失败，页面收下了图和设置，8 秒、25 秒后再没有动静（“No new activity”），10 分钟到点报 `REPLY_TIMEOUT` |
+| 4 | 正式服务，纯文字，5 秒，360p | 失败，约 15 秒后没有动静，10 分钟到点 |
+| 5 | 开发时自测，纯文字，3 秒 | 失败，约 10 秒后没有动静，10 分钟到点 |
+| 6 | 开发时自测，纯文字，10 秒，360p，没动滑块 | 成功，生成 27.1 秒，2.5 MB，640×360，10.0 秒，有声音 |
+| 7 | 第 6 次之后 1 分钟，同一句话，只改成 5 秒 | 失败，7 秒后没有动静，看到 4 分多钟时停掉 |
+| 8 | 附一张图，360p，滑块拨到 5 秒再拨回 10 秒 | 失败，10 秒后没有动静，看到约 1 分半时停掉 |
+| 9 | 附一张图，360p，没动滑块 | 没有生成：当天次数用完，页面写约 23 小时后重置 |
 
-**附图生成还没有成功过**，两次都是远端开始后不再回应。是图片、720p、4 秒里的哪一个引起的，还是 Google 那边当时出问题，没有查清。纯文字只在摸页面时成功过，正式的工具还没有从头到尾跑成一次；它的下载和存文件是用第 1 次留在历史记录里的对话验的，没有重新生成。
+- 没动过时长滑块的 2 次都出片，动过的 6 次都没有。第 6、7 次用同一套代码、同一句话，只差时长。
+- 网页的 Get code 里能看到要发的内容：滑块拨到 5 秒时写的是 `'duration': '5s'`，和官方文档的写法一致，拨回 10 秒后和没动过时一样。所以设置没有填错，像是 Google 那边的问题，但没有证实。
+- 样本少，而且当天这个账号本来就不稳：文字生成也多次报 service is unavailable，有一次用了 139 秒，同一时刻另一个 Ultra 账号正常。不能排除有几次是碰巧卡住的。Ultra 没有开启保存到 Drive，不能用来对照。
+- 正式工具还没有从头到尾一次跑成过：第 6 次是用脚本调它的填写和生成代码；下载、存文件和读时长尺寸，是用第 6 次留在历史记录里的对话验的。
+
+多个账号（2026-12-23 下午，清单是一个 Pro 账号加一个 Ultra 账号，开发代码）：
+
+| 内容 | 结果 |
+| --- | --- |
+| 两条 `aistudio.generate` 同时发，做了三次 | 两个账号同时开网页，点运行的时刻相差不到 0.3 秒。Ultra 三次都成功，生成 3.7–6.1 秒；Pro 前两次是 service is unavailable，没有换号，第三次（隔了约 20 分钟）成功，生成 139 秒 |
+| `gemini-4-carbon`，Pro 排在前面 | Pro 的页面打得开这个模型，但写着要 Ultra 套餐，约 6 秒后没有发送就换到 Ultra，成功，总计 25.5 秒，生成 9 秒 |
+| `aistudio.video`，3 秒，Ultra 排在前面 | Ultra 没开 Drive，页面拒绝，没有发送，7 秒后换到 Pro 点了运行。Pro 那边开始生成后再没有动静，10 分钟到点报 `REPLY_TIMEOUT`，没有再换号 |
+
+那段时间 Pro 账号的文字生成连着 4 次 service is unavailable（正式服务也一样），同一时刻 Ultra 正常，后来自己恢复，但明显变慢；原因没有查。额度用完换号没有真实遇到过，只有离线测试；重置时间的写法也是照网页脚本里的提示认的。
 
 语音合成（`gemini-3.8-flash-tts`）：
 
@@ -318,7 +377,7 @@ MCP 里的工具名是 `aistudio_image`。字段见[字段表](cli-tools.md#aist
 
 只上传、没有转写的：8 种格式的短音频，以及一个 7 小时 59 分、172 MB 的 mp3，80 秒传完，页面算出的时长正确。`gemini-transcribe-1` 只看过页面，没有试过。
 
-八个文字模型都确认能打开、能选档位，真实生成只试过 `gemini-4-hydrogen` 和 `gemini-3-flash-preview`；`gemini-3.8-flash-lite-tts` 没有试过。
+除 Carbon 外的八个文字模型都确认能打开、能选档位，真实生成只试过 `gemini-4-hydrogen`、`gemini-4-carbon` 和 `gemini-3-flash-preview`；`gemini-3.8-flash-lite-tts` 没有试过。
 
 ## 实现
 
@@ -332,7 +391,9 @@ MCP 里的工具名是 `aistudio_image`。字段见[字段表](cli-tools.md#aist
 - 音乐页在 `direct/aistudio_music.py` 和 `src/aistudio-music.js`，打开、运行、下载设置和其他功能共用。旧模型的页面要先点标题才出现输入框，生成中的按钮叫 Stop composing。
 - 下载前在专用浏览器的配置里设好保存目录、关掉询问和下载气泡，目录是账号专用浏览器目录旁边的 `downloads`，取走后即删。语音页会自动播放，所以静音启动。网页导出的 WAV 文件头里每秒字节数写错了一倍，保存时改正。
 - 转写页的设置会从上次留下来，所以语言和三个开关每次都重新设，发送前再核一遍。逐词时间要在结果里一段一段点开才有，点一下读一段。
-- 视频在 `direct/aistudio_video.py`。时长要改滑块：后台改旁边的数字框，页面看着变了，生成时不认（2026-12-23 填 3 秒，出来 10 秒）。运行前再核对一遍全部设置，对不上就不发。
-- 和 Gemini Apps 工具共用专用浏览器目录、账号锁和账号队列，同一账号的任务排队执行。用完即关；进程中断时 Windows 一并结束它开的浏览器。
+- 视频在 `direct/aistudio_video.py`。时长不去动，只核对滑块和旁边的数字框都是 10 秒。以后要放开别的时长，得改滑块：后台改数字框，页面看着变了，生成时不认（2026-12-23 填 3 秒，出来 10 秒）。运行前再核对一遍全部设置，对不上就不发。
+- 账号清单、记录和重置时间在 `src/aistudio-accounts.js`，选号和换号在 `src/aistudio.js` 包在每个工具外面，新工具不用自己处理。换号时任务让出原账号，回到 `queued` 排新账号的队。
+- 账号的套餐没有某个模型时，网页照样能填字、能点运行，只多一个升级按钮。发送前认这个按钮（`unlock__action`），不靠文字。
+- 和 Gemini Apps 工具共用专用浏览器目录、账号锁和账号队列，同一账号的任务排队执行。清单里每加一个账号，它的 Gemini Apps 任务也要和 AI Studio 的任务互相等。用完即关；进程中断时 Windows 一并结束它开的浏览器。
 - 已经同意过条款的账号，打开网页时偶尔还会看到欢迎和条款页（2026-12-23 打开 9 次出现 2 次），一直开着不会消失，重开就正常。服务不点它，发送前遇到就关掉重开，最多开 3 次，仍然出现才报 `CONSENT_REQUIRED`。
 - 回复写完后页面会问要不要存到 Google Drive，服务选“不存”。其他弹窗一律不点，直接报错。

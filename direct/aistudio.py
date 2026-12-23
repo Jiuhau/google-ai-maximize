@@ -167,7 +167,8 @@ def notice(nodes, before=frozenset(), replied=False):
         nodes = [n for turn in turns(nodes, "model") for n in turn]
         nodes = [Node(30, "", id="RootWebArea"), *nodes]
     skip = {id(nodes[0])} if nodes else set()
-    skip.update(id(n) for n in nodes if n.type == EDIT or n.id.startswith("scrollbar-item"))
+    skip.update(id(n) for n in nodes if n.type == EDIT or n.id.startswith("scrollbar-item")
+                or has(n, "mode-title"))  # the page names the chat after the prompt
     for role in ("user", "model"):
         for turn in turns(nodes, role):
             skip.update(id(n) for n in said(turn))
@@ -176,6 +177,48 @@ def notice(nodes, before=frozenset(), replied=False):
             if id(node) not in skip and node.name not in before and pattern.search(node.name):
                 return code, clean(node.name)
     return None
+
+
+# What only a reply or a product has: its layout, thoughts, a player or picture, a song's title.
+MADE = ("markdown-wrapper", "steps-header", "download-button", "loaded-image", "song-title")
+
+
+def begun(nodes, known=frozenset()):
+    """Whether the page shows anything of a reply or a product, finished or not.
+
+    The words of an error message, which may stand where the reply would, do not count. The pages
+    for speech and music have no turns: there it is the player, which is there from the start.
+    """
+    replies = turns(nodes, "model")
+    parts = replies or ([] if turns(nodes, "user") else [nodes])
+    if any(has(n, cls) for part in parts for n in part for cls in MADE):
+        return True
+    words = [text for turn in replies if (text := clean(text_of(turn[1:strip(turn)])))]
+    if not words:
+        return False
+    seen = notice(nodes, known)
+    return any(not seen or text != seen[1] for text in words)
+
+
+def told(seen, partial=False):
+    """The failure for a notice after Run. `partial` when something was, or may have been,
+    generated all the same: then the limit of one account is no reason to send the request again
+    with another."""
+    failure = Failure(seen[0], seen[1], "completed")
+    if partial:
+        failure.error["partial"] = True
+    return failure
+
+
+def unexpected(nodes, began):
+    """The failure for a dialog after Run. The one about the limit stands in the way of the request,
+    unless something had begun by then."""
+    title = dialog(nodes)
+    if not began and dict(NOTICES)["STUDIO_QUOTA_EXHAUSTED"].search(title.name):
+        # The time it is over may stand below the title.
+        rest = [n.name for n in nodes[nodes.index(title) + 1:] if n.type == TEXT]
+        return told(("STUDIO_QUOTA_EXHAUSTED", clean(" ".join([title.name, *rest]))))
+    return Failure("STUDIO_UNCONFIRMED", "页面弹出了不认识的窗口：" + clean(title.name), "unknown")
 
 
 def said(turn):
@@ -229,6 +272,16 @@ def welcome(nodes):
 def shows(nodes, model):
     card = find(nodes, BUTTON, cls="model-selector-card")
     return bool(card) and model in card.name.split()
+
+
+def locked(nodes):
+    """The failure for a model this account's plan does not have, or None. The page opens it all
+    the same, with an offer to upgrade above a Run button that works (Carbon with Pro, 2026-12-23)."""
+    offer = find(nodes, BUTTON, cls="unlock__action")
+    if offer:
+        words = next((n.name for n in reversed(nodes[:nodes.index(offer)]) if n.type == TEXT and n.name.strip()), offer.name)
+        return Failure("MODEL_UNAVAILABLE", "这个账号的套餐没有这个模型：" + clean(words))
+    return None
 
 
 def unpaid(nodes):
@@ -643,7 +696,8 @@ def load(window, model, arrived):
         raise Failure("PAGE_CHANGED", "AI Studio 页面没有出现输入框。")
     time.sleep(1)  # the settings panel still settles after the prompt box appears
     # A new account sees this page for almost a second before it is sent to its first pages.
-    problem = blocked(window.nodes())
+    nodes = window.nodes()
+    problem = blocked(nodes) or locked(nodes)
     if problem:
         raise problem
 
@@ -655,6 +709,8 @@ def ready_to_run(window, model):
         raise Failure("PAGE_CHANGED", "运行按钮一直不可用。")
     if not shows(nodes, model):
         raise Failure("MODEL_UNAVAILABLE", f"AI Studio 没有切到模型 {model}。")
+    if locked(nodes):
+        raise locked(nodes)
     if not unpaid(nodes):
         raise Failure("PAID_KEY", "页面没有显示“No API key selected”，可能会用付费密钥，未发送。")
     return nodes
@@ -903,17 +959,21 @@ def follow(window, before, look, settled):
     """Press Run once and wait for the end. Never presses it again.
 
     `look(nodes, known)` is what must hold still for two seconds once the page has stopped;
-    `settled(state, nodes, elapsed)` is then true when all is done, or raises.
+    `settled(state, nodes, elapsed)` is then true when all is done, or raises. A limit it raises is
+    marked `partial` once anything had begun: something was on the page, or it was at work for
+    longer than a refusal takes. That the button says Stop is not enough, as it does so at once.
     """
     known = frozenset(n.name for n in before)
     if not window.press(run_button):
         raise Failure("STUDIO_UNCONFIRMED", "没有确认运行按钮是否按下。", "unknown")
     started = time.monotonic()
-    last, quiet, finished = None, 0, 0
+    last, quiet, finished, began = None, 0, 0, False
     while True:
         time.sleep(.5)
         nodes = window.nodes()
         elapsed = time.monotonic() - started
+        busy = (button := run_button(nodes)) and button.name.startswith(("Stop", "停止"))
+        began = began or bool(busy and elapsed > START_SECONDS) or begun(nodes, known)
         problem = blocked(nodes)
         if problem:
             raise Failure(problem.error["code"], problem.error["message"], "unknown")
@@ -923,14 +983,19 @@ def follow(window, before, look, settled):
         if declines_drive(nodes):
             attempt(window, declines_drive)
         elif dialog(nodes):
-            raise Failure("STUDIO_UNCONFIRMED", "页面弹出了不认识的窗口：" + clean(dialog(nodes).name), "unknown")
+            raise unexpected(nodes, began)
         elif run_button(nodes) and not running(nodes):
             state = look(nodes, known)
             quiet, last = quiet + 1 if state == last else 0, state
             finished = finished or elapsed
             # Settled for two seconds: the Drive offer comes about a second after the reply.
-            if quiet >= 4 and settled(state, nodes, elapsed):
-                return finished
+            try:
+                if quiet >= 4 and settled(state, nodes, elapsed):
+                    return finished
+            except Failure as exc:
+                if began and exc.error["code"] == "STUDIO_QUOTA_EXHAUSTED":
+                    exc.error["partial"] = True
+                raise
             continue
         last, quiet, finished = None, 0, 0
 
@@ -946,10 +1011,13 @@ def generate(window, before):
         if text and laid_out and not seen:
             return True
         # Raw mode left on by an earlier visit: only a real reply gets laid out again.
-        if text and not laid_out and switch_raw(window, False):
+        switched = switch_raw(window, False) if text and not laid_out else None
+        if switched:
             return True
         if seen:
-            raise Failure(seen[0], seen[1], "completed")
+            # Words are a reply. Only if they are the message and nothing else, and the page did
+            # turn raw mode over without laying them out, are they an error in place of one.
+            raise told(seen, partial=bool(text) and (switched is None or clean(text) != seen[1]))
         if elapsed > START_SECONDS:
             if not turns(nodes, "user"):
                 raise Failure("STUDIO_UNCONFIRMED", "按下运行后页面没有出现这条消息。", "unknown")
@@ -1017,14 +1085,14 @@ def attempt(window, choose):
 
 
 def switch_raw(window, wanted):
-    """Turn raw mode on or off through the page's menu. True once the reply shows it."""
+    """Turn raw mode on or off through the page's menu. True once the reply shows it, None if the
+    page did not take the press."""
     shown = lambda: (reply := answer(window.nodes())) and text_of(reply) and rendered(reply) != wanted
     if shown():
         return True
     attempt(window, overflow_menu)
-    if not wait_for(lambda: raw_mode(window.nodes()), 5):
-        return False
-    attempt(window, raw_mode)
+    if not wait_for(lambda: raw_mode(window.nodes()), 5) or not attempt(window, raw_mode):
+        return None
     return bool(wait_for(shown, 8))
 
 
