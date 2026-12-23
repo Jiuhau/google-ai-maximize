@@ -23,7 +23,7 @@
 ```powershell
 uv sync --frozen --project direct --python 3.13   # 旧环境要补装 comtypes
 node src/accounts-cli.js aistudio-setup personal  # 换成自己的账号别名，服务运行时也能执行
-node src/main.js tools --available                # 应看到 aistudio.generate、aistudio.speech 和 aistudio.image
+node src/main.js tools --available                # 应看到 aistudio.generate、video、speech、music、transcribe、image
 ```
 
 `aistudio-setup` 在屏幕外打开这个账号的专用浏览器，看还缺哪一项，缺的才问：
@@ -58,6 +58,13 @@ MCP 里的工具名是 `aistudio_generate`。字段见[字段表](cli-tools.md#a
 | `gemini-3.5-flash-lite`、`gemini-3.1-flash-lite`、`gemini-3-flash-preview` | `minimal`、`low`、`medium`、`high` |
 
 档位是 2026-12-23 在 Pro 账号的页面上看到的。不填 `thinking` 用模型自己的默认档。`webSearch` 不填就是开：页面会记住上次的开关，所以服务每次都重新设一遍。
+
+### 系统指令和温度
+
+- `systemInstruction` 是对整个回答的要求，如语言、语气、角色。八个模型的页面上都有这一项，真实生成只试过 `gemini-3-flash-preview`。不填就是没有。
+- `temperature` 是 0 到 2、步长 0.05，默认 1，越高越发散。**2026-12-23 只有 `gemini-3.1-pro-preview` 和 `gemini-3-flash-preview` 的页面上有这一项**，其他模型（包括默认的 `gemini-4-hydrogen`）填了就报 `UNSUPPORTED_SETTING`，不发送。
+- 两项每次都重新核对：不填时温度设回 1、系统指令清空，上一次的不会带过来。设完读回来和要求的不一样，也报 `UNSUPPORTED_SETTING`，不发送。
+- 网页会把写过的系统指令存在专用浏览器本地。服务只用名为 `google-ai-maximize` 的一条，每次覆盖，所以最近一次的内容会留在那里；本人自己存的不动。
 
 结果字段：
 
@@ -238,6 +245,11 @@ MCP 里的工具名是 `aistudio_image`。字段见[字段表](cli-tools.md#aist
 | 7 | 正式服务，MCP，12:14，低档思考、不联网 | 成功，总计约 17 秒，生成 4.3 秒 |
 | 8 | 开发时自测，按 JSON schema 回答 | 成功，总计 46 秒，生成 32.5 秒，JSON 解析无误 |
 | 9 | 正式服务，MCP，按 JSON schema 回答 | 成功，总计 109 秒，生成 94.9 秒，JSON 解析无误 |
+| 10 | 开发时自测，`gemini-3-flash-preview`，系统指令要求用法语、温度 0.35 | 成功，总计 23.8 秒，生成 4.5 秒，中文提问得到法语回答 |
+| 11 | 开发时自测，同一模型和问题，两项都不填 | 成功，总计 16.9 秒，生成 6.4 秒，中文回答，没有上次的残留 |
+| 12–14 | 开发时自测，默认模型，15:31–15:34，两次带系统指令、一次不带 | 都失败，页面提示 service is unavailable；不带也一样，所以和系统指令无关 |
+
+第 10、11 次时账号已开启“保存到 Google Drive”，对话都存进了历史记录。
 
 第 4、5 次失败多半是 Google 那边临时出问题，不是认出了程序操作。这是推断，没有证实，依据是：12:11 在普通 Chrome 里手动发同样的话，等了 31.6 秒才有回复，说明当时后台明显变慢；两分钟后，没有改过任何东西的正式服务就恢复了。两次带 schema 的请求内容都很短，生成却用了半分钟到一分半，原因没有查。
 
@@ -289,7 +301,8 @@ MCP 里的工具名是 `aistudio_image`。字段见[字段表](cli-tools.md#aist
 | --- | --- |
 | 已开通的 Pro 账号 | 成功，不提问，附小文件验证通过，总计 18.5 秒，生成 5.8 秒 |
 | 同一账号，已开启“保存到 Google Drive” | 成功，不提问，没有多出弹窗，总计 60.6 秒，生成 5.7 秒 |
-| 没开通过的 Ultra 账号 | 走到条款页，原文、必选和可选都认对，不同意就退出、没有点。同意之后的步骤没有在真实新账号上走过 |
+| 没开通过的 Ultra 账号 | 走到条款页，原文、必选和可选都认对，不同意就退出、没有点 |
+| 同一账号，本人同意（2026-12-23 16:09） | 新账号流程走通：欢迎页条款、上传声明、验证消息都过了。免费密钥没有被默认选中，页面一直显示 No API key selected |
 
 附本机文件（默认模型，低档思考、不联网）：一次请求附一张 PNG、一个 PDF 和一段 23 秒的 WAV，总计 29 秒，生成 7.5 秒。图里的形状、颜色和文字，PDF 里的数字，音频里说的时间和数量都答对了。
 
@@ -305,13 +318,15 @@ MCP 里的工具名是 `aistudio_image`。字段见[字段表](cli-tools.md#aist
 
 只上传、没有转写的：8 种格式的短音频，以及一个 7 小时 59 分、172 MB 的 mp3，80 秒传完，页面算出的时长正确。`gemini-transcribe-1` 只看过页面，没有试过。
 
-八个文字模型都确认能打开、能选档位，真实生成只试过 `gemini-4-hydrogen`；`gemini-3.8-flash-lite-tts` 没有试过。
+八个文字模型都确认能打开、能选档位，真实生成只试过 `gemini-4-hydrogen` 和 `gemini-3-flash-preview`；`gemini-3.8-flash-lite-tts` 没有试过。
 
 ## 实现
 
 - `direct/aistudio_setup.py` 是开通命令，和日常请求共用打开、填写和生成的代码；点同意的代码只在这里。点之前重新读一遍页面，和本人看过的原文不一样就停下。上次浏览器被强行关掉时，Chrome 会多弹一个“要恢复页面吗？”小窗，开通命令打开前先清掉这个标记。
 - `direct/aistudio.py`（转写是 `direct/aistudio_transcribe.py`）每个请求起一个进程，用 Windows 无障碍接口（UI Automation，库是 comtypes）操作网页。浏览器不开远程调试端口：2026-12-23 实测，用调试端口操作时生成一律被拒（403）。
 - 窗口开在屏幕外，不会抢前台，也不动鼠标、键盘和剪贴板。需要有人登录着的 Windows 桌面，不能在纯后台会话里跑。
+- 专用浏览器被强行结束后（服务重启时有请求在跑、请求超时、任务被停），Chrome 下次打开会弹“要恢复页面吗？”，盖住页面后请求找不到控件，报 `PAGE_CHANGED`。启动时带 `--hide-crash-restore-bubble`，不弹这个窗。只加在 AI Studio 的启动参数里。
+- 温度要设在滑块上：填进旁边的数字框，框里的数会变，但网页没有接受。
 - 上传用系统的选文件窗口，文件名和“打开”都用窗口消息完成；用无障碍接口点它的按钮会把浏览器带到前台。这个窗口出现时会在屏幕上闪一下，随即移到屏幕外。
 - 图片页在 `direct/aistudio_image.py` 和 `src/aistudio-image.js`。比例、背景和联网搜索每次都重新设一遍；下载等浏览器写完才取，一张最多等 60 秒，不成再点一次下载。
 - 音乐页在 `direct/aistudio_music.py` 和 `src/aistudio-music.js`，打开、运行、下载设置和其他功能共用。旧模型的页面要先点标题才出现输入框，生成中的按钮叫 Stop composing。

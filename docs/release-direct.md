@@ -20,6 +20,20 @@
 
 先确认没有正在运行的任务（停服务会把进行中的生成记成结果不明）。
 
+正式服务已经在跑、换了代码要重启时：守护进程（`scripts\autostart\supervise.mjs`）和它起的服务进程是两个 `node.exe`，两个都要结束，只停计划任务的话旧进程还在。重启后核对两个新进程的启动时间都晚于重启时刻，否则跑的还是旧代码：
+
+```powershell
+cd <仓库>
+$since = Get-Date
+$ours = { Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object {
+    $_.CommandLine -like "*$PWD\scripts\autostart\supervise.mjs*" -or $_.CommandLine -like "*$PWD\src\main.js*--supervised*" } }
+Stop-ScheduledTask -TaskName GoogleAIMaximize
+& $ours | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Start-ScheduledTask -TaskName GoogleAIMaximize
+Start-Sleep 5
+$since; & $ours | Select-Object ProcessId,CreationDate
+```
+
 1. 停掉手动起的服务。用下面的命令找，相对路径 `src\main.js serve` 和仓库根目录绝对路径的两种都要停：
 
    ```powershell
@@ -68,7 +82,7 @@
 
 每个客户端各开一个新会话：
 
-1. 工具清单里有 `test_echo` 和 12 个 `gemini_*`（播客关闭期间没有 `gemini_podcast`）；[开通了 AI Studio 池](aistudio.md)的还有 `aistudio_generate` 和 `aistudio_speech`。
+1. 工具清单里有 `test_echo` 和 12 个 `gemini_*`（播客关闭期间没有 `gemini_podcast`）；[开通了 AI Studio 池](aistudio.md)的还有 `aistudio_generate`、`aistudio_video`、`aistudio_speech`、`aistudio_music`、`aistudio_transcribe` 和 `aistudio_image`（在 `tools` 里关掉的不出现）。
 2. 调 `test_echo` `{"text":"ping"}`，读结果为 `succeeded`。不耗额度。
 3. 调一次 `gemini_chat` `{"operation":"new","prompt":"只回复 OK","requestId":"smoke-<客户端>-1"}`，读结果为 `succeeded`。这是唯一的真实请求。结果不明时不要换 `requestId` 重发，先用 `get` 回读。
 

@@ -36,9 +36,12 @@ READY_SECONDS = 45
 START_SECONDS = 20
 REPLY_SECONDS = 600
 OPENINGS = 3
+TEMPERATURE = 1  # where every model that has this setting starts out
+# The page lists each instruction it was ever given. This one entry is written over every time.
+INSTRUCTION_TITLE = "google-ai-maximize"
 UPLOAD_SECONDS = 300  # for all files of a request together
 # UI Automation control types, minus 50000.
-BUTTON, COMBO, EDIT, LINK, OPTION, LIST, MENU_ITEM, TAB, TEXT, TOOLBAR = 0, 3, 4, 5, 7, 8, 11, 19, 20, 21
+BUTTON, COMBO, EDIT, LINK, OPTION, LIST, MENU_ITEM, SLIDER, SPINNER, TAB, TEXT, TOOLBAR = 0, 3, 4, 5, 7, 8, 11, 15, 16, 19, 20, 21
 
 
 class Node(NamedTuple):
@@ -233,6 +236,35 @@ def unpaid(nodes):
     return find(nodes, BUTTON, "No API key selected", "paid-api-key-button") is not None
 
 
+# Temperature and the panel of the system instruction.
+
+def temperature_box(nodes):
+    return find(nodes, SPINNER, "Temperature")
+
+
+def temperature_slider(nodes):
+    return find(nodes, SLIDER, "Temperature")
+
+
+def instruction_card(nodes):
+    return find(nodes, BUTTON, cls="system-instructions-card")
+
+
+def instruction_box(nodes):
+    return find(nodes, EDIT, "System instructions", "in-run-settings")
+
+
+def instruction_title(nodes):
+    box = instruction_box(nodes)
+    return next((n for n in reversed(nodes[:nodes.index(box)]) if n.type == EDIT), None) if box else None
+
+
+def instruction_list(nodes):
+    """It shows the title of the instruction in use, or its first entry, "+ Create new instruction"."""
+    box = instruction_box(nodes)
+    return next((n for n in reversed(nodes[:nodes.index(box)]) if n.type == COMBO), None) if box else None
+
+
 # Files and the JSON schema.
 
 def attach_menu(nodes):
@@ -344,6 +376,8 @@ class Window:
         command = subprocess.list2cmdline([
             str(self.exe), f"--user-data-dir={self.profile}", "--no-first-run", "--no-default-browser-check",
             "--disable-sync", *browser.proxy_args(), "--force-renderer-accessibility",
+            # After a browser was ended by force, the next one asks to restore its pages, over the page.
+            "--hide-crash-restore-bubble",
             # Off the screen; a window reported as covered would stop drawing.
             "--window-position=-2400,100", "--window-size=1500,1000",
             "--disable-features=CalculateNativeWinOcclusion", *args, url])
@@ -467,6 +501,23 @@ class Window:
         element = self.element(box)
         pattern = element and self._pattern(element, 10014, "IUIAutomationTextPattern")
         return pattern.DocumentRange.GetText(-1) if pattern else ""
+
+    def number(self, choose):
+        element = self.element(choose)
+        pattern = element and self._pattern(element, 10003, "IUIAutomationRangeValuePattern")
+        return pattern.CurrentValue if pattern else None
+
+    def slide(self, value, choose):
+        element = self.element(choose)
+        pattern = element and self._pattern(element, 10003, "IUIAutomationRangeValuePattern")
+        if pattern:
+            pattern.SetValue(value)
+
+    def value(self, box):
+        """Up to 10,000 bytes of a text box, without the hint that `filled` gives for an empty one."""
+        element = self.element(box)
+        pattern = element and self._pattern(element, 10002, "IUIAutomationValuePattern")
+        return pattern.CurrentValue or "" if pattern else None
 
     def _file_dialogs(self):
         import win32con
@@ -621,6 +672,9 @@ def prepare(window, request):
     model = request["model"]
     if request.get("thinking"):
         choose_thinking(window, THINKING[request["thinking"]])
+    # The two below are brought back to their defaults when they are not asked for.
+    choose_temperature(window, request.get("temperature"))
+    choose_instruction(window, request.get("systemInstruction"))
     choose_schema(window, request.get("schema"))
     # The page keeps this switch from one visit to the next, so it is set every time.
     choose_search(window, request.get("webSearch"))
@@ -648,6 +702,63 @@ def choose_thinking(window, label):
                 and any(n.type == TEXT and n.name == label for n in nodes[at:at + 6]))
     if not wait_for(chosen, 5):
         raise Failure("PAGE_CHANGED", "思考档位没有切换成功。")
+
+
+def choose_temperature(window, wanted):
+    if not temperature_slider(window.nodes()):
+        if wanted is None:
+            return
+        raise Failure("UNSUPPORTED_SETTING", "这个模型没有温度可调。")
+    target = TEMPERATURE if wanted is None else wanted
+    same = lambda: all((now := window.number(part)) is not None and abs(now - target) < 1e-4
+                       for part in (temperature_box, temperature_slider))
+    if same():
+        return
+    # The slider, as the page does not take over what is put into the box beside it.
+    window.slide(target, temperature_slider)
+    if not wait_for(same, 5):
+        raise Failure("UNSUPPORTED_SETTING", f"温度没有设成 {target:g}。")
+
+
+def choose_instruction(window, text):
+    if not instruction_card(window.nodes()):
+        if text is None:
+            return
+        raise Failure("UNSUPPORTED_SETTING", "这个模型不支持系统指令。")
+    window.press(instruction_card)
+    if not wait_for(lambda: instruction_list(window.nodes()), 5):
+        raise Failure("PAGE_CHANGED", "系统指令的面板没有打开。")
+    if text is None:
+        # A new chat has none, so there is nothing to do as long as the page stays that way.
+        if window.value(instruction_box) != "":
+            pick_instruction(window, None)
+            if not wait_for(lambda: window.value(instruction_box) == "", 5):
+                raise Failure("UNSUPPORTED_SETTING", "上次的系统指令没有清掉。")
+    else:
+        titled = lambda: (n := instruction_list(window.nodes())) and n.name == INSTRUCTION_TITLE
+        pick_instruction(window, INSTRUCTION_TITLE)
+        if not wait_for(titled, 1):
+            window.fill(INSTRUCTION_TITLE, instruction_title)
+            time.sleep(1)  # saved a moment later; the title would be lost if the text came at once
+        text = re.sub(r"\r\n?", "\n", text)
+        window.fill(text, instruction_box)
+        time.sleep(1)
+        if not wait_for(lambda: titled() and window.filled(instruction_box).rstrip() == text.rstrip(), 8):
+            raise Failure("UNSUPPORTED_SETTING", "系统指令没有完整填进去。")
+    window.press(close_panel)
+    if not wait_for(lambda: (n := window.nodes()) and not instruction_box(n) and prompt_box(n), 5):
+        raise Failure("PAGE_CHANGED", "系统指令的面板没有关上。")
+
+
+def pick_instruction(window, title):
+    """Choose the entry with that title. Without one, or for None, the first, which is a new one."""
+    listed = lambda nodes: [n for n in nodes if n.type == OPTION and has(n, "mat-mdc-option")]
+    window.press(instruction_list)
+    if not wait_for(lambda: listed(window.nodes()), 5):
+        raise Failure("PAGE_CHANGED", "系统指令的列表没有打开。")
+    window.press(lambda nodes: next((n for n in listed(nodes) if n.name.strip() == title), None) or listed(nodes)[0])
+    if not wait_for(lambda: not listed(window.nodes()), 5):
+        raise Failure("PAGE_CHANGED", "系统指令的列表没有关上。")
 
 
 def choose_search(window, wanted):
@@ -933,7 +1044,10 @@ def read_reply(window):
 
 def text_request(request):
     files, schema = request.get("files"), request.get("schema")
-    return (valid(request.get("prompt")) and request.get("thinking") in (None, *THINKING)
+    instruction, temperature = request.get("systemInstruction"), request.get("temperature")
+    return ((instruction is None or valid(instruction))
+            and (temperature is None or type(temperature) in (int, float) and 0 <= temperature <= 2)
+            and valid(request.get("prompt")) and request.get("thinking") in (None, *THINKING)
             and request.get("webSearch") in (None, True, False) and (schema is None or valid(schema))
             and (files is None or isinstance(files, list) and all(valid(f) and Path(f).is_absolute() for f in files)))
 
