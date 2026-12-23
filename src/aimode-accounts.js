@@ -6,6 +6,8 @@ import { localTime, replace, resetTime } from './aistudio-accounts.js';
 
 // A first guess: how long Google keeps asking after "unusual traffic" has not been measured.
 export const defaultPauseMinutes = 60;
+// How long an account is left out when Google told of its limit beside part of an answer.
+export const defaultRestMinutes = 60;
 
 const settingsFile = home => join(home, 'aimode.json');
 const notesFile = home => join(home, 'aimode-notes.json');
@@ -27,9 +29,16 @@ export function pauseMinutes(home) {
   return Number.isInteger(minutes) && minutes > 0 ? minutes : defaultPauseMinutes;
 }
 
-// The length of the pause is the owner's choice, so it stays when the accounts change.
-export function setAiModeAccounts(home, ids, minutes = readObject(settingsFile(home)).pauseMinutes) {
-  const settings = { ...(ids.length && { accountIds: ids }), ...(minutes !== undefined && { pauseMinutes: minutes }) };
+export function restMinutes(home) {
+  const { restMinutes: minutes } = readObject(settingsFile(home));
+  return Number.isInteger(minutes) && minutes > 0 ? minutes : defaultRestMinutes;
+}
+
+// The lengths of the pause and of the rest are the owner's choice, so they stay when the accounts change.
+export function setAiModeAccounts(home, ids, minutes = readObject(settingsFile(home)).pauseMinutes,
+  rest = readObject(settingsFile(home)).restMinutes) {
+  const settings = { ...(ids.length && { accountIds: ids }), ...(minutes !== undefined && { pauseMinutes: minutes }),
+    ...(rest !== undefined && { restMinutes: rest }) };
   if (!Object.keys(settings).length) return rmSync(settingsFile(home), { force: true });
   replace(settingsFile(home), settings);
 }
@@ -69,6 +78,14 @@ export function noteQuota(home, id, said = '', now = Date.now()) {
   writeNotes(home, notes => {
     notes.accounts = { ...notes.accounts,
       [id]: { at: new Date(now).toISOString(), until: new Date(resetTime(said, now)).toISOString(), said } };
+  });
+}
+
+// Leaves the account out for the owner's short while, not until the allowance is surely back.
+export function noteRest(home, id, said = '', now = Date.now()) {
+  const until = Math.max(now + restMinutes(home) * 60_000, Date.parse(quotaUntil(home, id, now)) || 0);
+  writeNotes(home, notes => {
+    notes.accounts = { ...notes.accounts, [id]: { at: new Date(now).toISOString(), until: new Date(until).toISOString(), said } };
   });
 }
 

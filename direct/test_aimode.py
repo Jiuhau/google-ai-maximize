@@ -3,6 +3,7 @@ and whole requests against a scripted window."""
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -225,19 +226,48 @@ class PageTests(unittest.TestCase):
         for words, code in [("出错了。请稍后重试。", "SEARCH_UNANSWERED"), ("您已达到使用上限", "QUOTA_EXHAUSTED"),
                             ("您已达到每日上限，8 小时后重置。", "QUOTA_EXHAUSTED"),
                             ("You've reached your daily limit. Please try again tomorrow.", "QUOTA_EXHAUSTED"),
+                            ("您今天的提问次数已用完。", "QUOTA_EXHAUSTED"), ("已达到每日上限。", "QUOTA_EXHAUSTED"),
+                            ("你的 Neon 额度已用完。", "QUOTA_EXHAUSTED"), ("今日对话次数已达上限", "QUOTA_EXHAUSTED"),
+                            ("您已超出今天的提问次数，明天再来吧。", "QUOTA_EXHAUSTED"),
+                            ("You're out of AI Mode questions for today.", "QUOTA_EXHAUSTED"),
+                            ("Daily limit reached.", "QUOTA_EXHAUSTED"),
                             ("我们的系统检测到您的计算机网络发出了异常流量。", "VERIFICATION_REQUIRED"),
                             ("Our systems have detected unusual traffic", "VERIFICATION_REQUIRED")]:
             self.assertEqual(self.notice([text(words)])[:2], (code, False), words)
-        # A title in a block of its own does not hide it, but is something else on the page.
-        self.assertEqual(self.notice([text("提示"), Node(26, ""), text("您已达到使用上限。")])[:2], ("QUOTA_EXHAUSTED", True))
+        # A title in a block of its own does not hide it.
+        self.assertEqual(self.notice([text("提示"), Node(26, ""), text("您已达到使用上限。")])[:2], ("QUOTA_EXHAUSTED", False))
+
+    def test_a_notice_without_a_full_stop_is_not_run_into_what_follows(self):
+        said = "您今天的提问次数已用完"
+        for footer in [[link("帮助", "", "https://a.example/help"), text("隐私权和条款")], [button("反馈"), text("隐私权")],
+                       [Node(26, "页脚", cls="deKpje"), text("隐私权和条款")]]:
+            self.assertEqual(self.notice([text(said), *footer])[:2], ("QUOTA_EXHAUSTED", False), footer)
+        # A link within a sentence ends none.
+        self.assertIsNone(self.notice([text("当您在"), link("设置页", "gQWhZ", SITE), text("已达到每日上限。")]))
+
+    def test_an_offer_beside_the_notice_is_no_part_of_an_answer(self):
+        for words in ["升级套餐即可提高上限。", "了解详情", "升级到 Google AI Ultra，享受更高的使用上限和更多功能。",
+                      "Upgrade for higher limits.", "Learn more", "在设置里查看用量"]:
+            said = [text("您已达到使用上限。"), Node(26, ""), text(words)]
+            self.assertEqual(self.notice(said)[:2], ("QUOTA_EXHAUSTED", False), words)
+            self.assertEqual(self.notice([*said[:1], link(words, "", SITE)])[:2], ("QUOTA_EXHAUSTED", False), words)
 
     def test_a_limit_told_beside_an_answer_is_marked_partial(self):
         said = text("您已达到使用上限。")
-        for more in [[text("光合作用把光能变成化学能。")], [link("某百科", "PMDqCb", SITE)], [Node(7, "第一项")],
-                     [button("叶绿体", "jAOkJc")]]:
+        for more in [[link("某百科", "PMDqCb", SITE)], [Node(7, "第一项")], [button("叶绿体", "jAOkJc")],
+                     [text("1. 光反应", "ZLzG0d")], [text("光合作用把光能变成化学能，储存在有机物里。" * 5)]]:
             self.assertEqual(self.notice([*more, Node(26, ""), said])[:2], ("QUOTA_EXHAUSTED", True), more)
         # An error among other things is taken for part of the reply.
         self.assertIsNone(self.notice([text("光合作用把光能变成化学能。"), Node(26, ""), text("出错了。")]))
+
+    def test_what_an_answer_says_about_limits_is_not_a_notice(self):
+        more = text("这是客户端常见的提示，应当按文档处理重试，并记录当时的请求量。" * 4)
+        self.assertIsNone(self.notice([text("常见的提示如下。"), Node(26, ""), text("已达到每日上限。"), Node(26, ""), more]))
+        for words in ["信用卡的额度已用完。", "达到上限时会提示：已达到每日上限。", "超过配额", "如果您已达到上限，就需要等到第二天。"]:
+            self.assertIsNone(self.notice([text(words)]), words)
+        # A finished reply is never a notice, whatever it says.
+        page = conversation(body=[text("已达到每日上限。")])
+        self.assertIsNone(aimode.notice(page, QUERY))
 
     def test_the_offer_is_told_by_its_two_buttons_alone(self):
         self.assertTrue(aimode.offered(OFFER))
@@ -350,6 +380,35 @@ class RequestTests(unittest.TestCase):
             self.failed(self.ask(window), code, "notStarted")
         self.assertEqual(self.announced, 0)
 
+    def test_a_page_with_words_that_never_gets_ready_is_named_for_what_it_lacks(self):
+        words = [text("尽情提问"), text("欢迎使用 AI 模式")]
+        for landing, code in [([root(), ACCOUNT, *words, MENU], "PAGE_CHANGED"), ([root(), *words, BOX, MENU], "LOGIN_REQUIRED"),
+                              ([root(), *words], "PAGE_CHANGED")]:
+            self.failed(self.ask(FakeWindow(landing=landing)), code, "notStarted")
+
+    def test_a_used_up_allowance_is_read_before_the_page_is_called_changed_or_slow(self):
+        said = text("您今天的提问次数已用完。")
+        # The question never appears: the wait for it is shorter than the one for a notice.
+        reply = self.ask(FakeWindow([[root(), ACCOUNT, said, BOX, MENU]]))
+        self.failed(reply, "QUOTA_EXHAUSTED", "completed")
+        self.assertNotIn("partial", reply["error"])
+        self.assertLess(self.clock, aimode.STALL_SECONDS)
+        # Nothing to send with.
+        for window in [FakeWindow(landing=[root(), ACCOUNT, said, MENU]),
+                       FakeWindow(landing=[root(), ACCOUNT, said, BOX, MENU], send=False)]:
+            self.failed(self.ask(window), "QUOTA_EXHAUSTED", "notStarted")
+        # Said only as the wait ends.
+        with patch.object(aimode, "STALL_SECONDS", 1000):
+            late = conversation(body=[said], done=False)
+            self.failed(self.ask(FakeWindow([late])), "QUOTA_EXHAUSTED", "completed")
+
+    def test_the_process_outlives_the_slowest_way_through(self):
+        source = (Path(aimode.__file__).resolve().parent.parent / "src" / "aimode.js").read_text(encoding="utf-8")
+        minutes = int(re.search(r"const budgetMs = (\d+) \* 60_000;", source)[1])
+        # Two windows, the wait for the reply, the history, and a minute for typing, the menu and reading.
+        slowest = 2 * aimode.READY_SECONDS + aimode.REPLY_SECONDS + 2 * 20 + aimode.HISTORY_SECONDS + 60
+        self.assertGreater(minutes * 60, slowest + 30)
+
     def test_a_human_check_is_told_at_once_and_never_answered(self):
         check = [root("https://www.google.com/sorry/index?continue=x"), button("提交")]
         window = FakeWindow(landing=check)
@@ -381,10 +440,17 @@ class RequestTests(unittest.TestCase):
             self.failed(self.ask(window), "REPLY_TIMEOUT", "unknown")
 
     def test_a_limit_after_part_of_an_answer_says_so(self):
-        body = [text("光合作用把光能变成化学能。"), Node(26, ""), text("您已达到使用上限。")]
+        for part in [[text("光合作用把光能变成化学能。"), link("某百科", "PMDqCb", SITE)],
+                     [text("光合作用把光能变成化学能，储存在有机物里。" * 5)]]:
+            body = [*part, Node(26, ""), text("您已达到使用上限。")]
+            reply = self.ask(FakeWindow([conversation(body=body, done=False)]))
+            self.failed(reply, "QUOTA_EXHAUSTED", "completed")
+            self.assertIs(reply["error"]["partial"], True)
+        # What offers an upgrade is no answer: the next account may have the question.
+        body = [text("您已达到使用上限。"), Node(26, ""), text("升级套餐即可提高上限。"), link("了解详情", "", SITE)]
         reply = self.ask(FakeWindow([conversation(body=body, done=False)]))
         self.failed(reply, "QUOTA_EXHAUSTED", "completed")
-        self.assertIs(reply["error"]["partial"], True)
+        self.assertNotIn("partial", reply["error"])
 
     def test_an_error_with_a_toolbar_under_it_is_not_an_answer(self):
         window = FakeWindow([conversation(body=[text("出错了。请稍后重试。")])])
@@ -432,35 +498,31 @@ class RequestTests(unittest.TestCase):
         reply = self.ask(first, second)
         self.assertEqual(reply["result"]["text"], ANSWER)
         self.assertEqual((first.pressed, second.pressed, self.announced), (["发送"], [NEWEST.name, aimode.MORE_SOURCES], 1))
-        # Without an id in the address, another newest entry has to do.
-        plain = [root("https://www.google.com/search?udm=50"), *OFFER[1:]]
-        second = FakeWindow(entry=NEWEST, history=conversation(history=True, url=aimode.PAGE))
-        self.assertTrue(self.ask(FakeWindow([plain]), second)["ok"])
-        # Nothing was there before: the history said so.
-        empty = [text("您没有任何对话串")]
-        first = FakeWindow([plain], entry=None)
-        first.empty = lambda: [root(), ACCOUNT, *empty, BOX, MENU, *([SEND] if first.text else [])]
-        second = FakeWindow(entry=NEWEST, history=conversation(history=True, url=aimode.PAGE))
-        self.assertTrue(self.ask(first, second)["ok"])
+
+    def test_the_entry_with_the_id_of_this_send_is_opened_wherever_it_stands(self):
+        moved = button("光合作用，第 2 个（共 3 个）", "qqMZif", "made-madeUpThread_1-up")
+        second = FakeWindow(entry=moved, history=conversation(history=True))
+        self.assertTrue(self.ask(FakeWindow([OFFER]), second)["ok"])
+        self.assertEqual(second.pressed[0], moved.name)
 
     def test_an_earlier_conversation_with_the_same_question_is_never_the_answer(self):
-        plain = [root("https://www.google.com/search?udm=50"), *OFFER[1:]]
         other = "https://www.google.com/search?udm=50&mtid=someOtherThread"
         long = "同" * 120
-        for first, second, request in [
+        for second, request in [
             # The list does not have the new conversation yet, or it was never made.
-            (FakeWindow([OFFER]), FakeWindow(history=conversation(history=True)), REQUEST),
-            (FakeWindow([plain]), FakeWindow(history=conversation(history=True)), REQUEST),
-            # A newer entry, but not the conversation that was sent.
-            (FakeWindow([OFFER]), FakeWindow(entry=NEWEST, history=conversation(history=True, url=other)), REQUEST),
-            (FakeWindow([plain]), FakeWindow(entry=NEWEST, history=conversation(query=long + "乙", history=True)),
-             dict(REQUEST, query=long + "甲")),
-            # Nothing tells what was the newest before, nor which conversation was sent.
-            (FakeWindow([plain], entry=None), FakeWindow(entry=NEWEST, history=conversation(history=True)), REQUEST),
+            (FakeWindow(history=conversation(history=True, url=other)), REQUEST),
+            (FakeWindow(entry=NEWEST, history=conversation(history=True, url=aimode.PAGE)), REQUEST),
+            (FakeWindow(entry=NEWEST, history=conversation(query=long + "乙", history=True)), dict(REQUEST, query=long + "甲")),
         ]:
-            reply = self.ask(first, second, request=request)
-            self.assertIn("历史记录", self.failed(reply, "CONSENT_REQUIRED", "unknown"))
-            self.assertNotIn("result", reply)
+            reply = self.ask(FakeWindow([OFFER]), second, request=request)
+            self.assertIn("按问题原文", self.failed(reply, "CONSENT_REQUIRED", "unknown"))
+
+    def test_without_the_id_the_history_is_not_read_at_all(self):
+        plain = [root("https://www.google.com/search?udm=50"), *OFFER[1:]]
+        first = FakeWindow([plain])
+        message = self.failed(self.ask(first), "CONSENT_REQUIRED", "unknown")  # no second window
+        self.assertIn("按问题原文", message)
+        self.assertGreaterEqual(self.clock, aimode.OFFER_SECONDS)
 
     def test_the_offer_is_never_answered(self):
         for second in [FakeWindow(landing=OFFER), FakeWindow(landing=[root(), ACCOUNT, BOX, MENU])]:

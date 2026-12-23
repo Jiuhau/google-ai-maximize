@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { aiModeAccounts, aiModeStatus, notePause, noteQuota, noteSuccess, pausedPool, quotaUntil } from './aimode-accounts.js';
+import { aiModeAccounts, aiModeStatus, notePause, noteQuota, noteRest, noteSuccess, pausedPool, quotaUntil } from './aimode-accounts.js';
 import { localTime } from './aistudio-accounts.js';
 import { environmentKeys, recordTiming } from './gemini/direct.js';
 import { refusal } from './refusals.js';
@@ -13,8 +13,9 @@ import { refusal } from './refusals.js';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const worker = join(root, 'direct', 'aimode.py');
 const outputLimit = 8 * 1024 * 1024;
-// Ends a worker that hangs: it waits at most 3 minutes for a reply, and may open the page twice.
-const budgetMs = 6 * 60_000;
+// Ends a worker that hangs. The slowest way, over the offer to link apps, opens the page twice and
+// waits for both: its limits add up to about 7 and a half minutes.
+const budgetMs = 8 * 60_000;
 
 const filled = value => value.trim().length > 0;
 const models = ['Hydrogen', 'Helium', 'Neon', 'Carbon'];
@@ -225,8 +226,8 @@ export function createAiModeTools(home, gemini, { spawnProcess = spawn, timeoutM
       } catch (error) {
         if (!(error instanceof AiModeError)) throw error;
         const limit = error.code === 'QUOTA_EXHAUSTED';
-        // With part of an answer the limit is not certain enough to leave the account out from now on.
-        if (limit && !known && !error.partial) noteQuota(home, accountId, error.detail);
+        // With part of an answer the request is not sent again, and the account only rests for a while.
+        if (limit && !known) (error.partial ? noteRest : noteQuota)(home, accountId, error.detail);
         const gone = [...left.map(item => item.accountId), accountId];
         const next = limit && !error.partial && error.remoteState !== 'unknown' && several && changeAccount
           ? accounts(input).filter(id => !gone.includes(id)) : [];

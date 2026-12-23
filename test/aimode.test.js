@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { runAccountsCli } from '../src/accounts-cli.js';
-import { aiModeAccounts, defaultPauseMinutes, pausedPool, quotaUntil, setAiModeAccounts } from '../src/aimode-accounts.js';
+import { aiModeAccounts, defaultPauseMinutes, defaultRestMinutes, pausedPool, quotaUntil, setAiModeAccounts } from '../src/aimode-accounts.js';
 import { createAiModeTools } from '../src/aimode.js';
 import { createHandler } from '../src/http.js';
 import { acceptanceBinding } from '../src/gemini/access/accounts.js';
@@ -127,9 +127,10 @@ test('a new install has the pool closed, and it opens and closes by account, poo
   await assert.rejects(f.ask('问'), { statusCode: 404, message: /未开通/ });
   for (const args of [['off'], ['missing'], ['a', 'a'], []]) assert.equal(await f.cli('aimode-on', ...args), 1);
   assert.deepEqual(aiModeAccounts(f.home), []);
-  assert.deepEqual(await f.cli('aimode-on', 'b', 'a'), { aimode: ['b', 'a'], pauseMinutes: defaultPauseMinutes });
+  assert.deepEqual(await f.cli('aimode-on', 'b', 'a'), { aimode: ['b', 'a'], pauseMinutes: defaultPauseMinutes, restMinutes: defaultRestMinutes });
   assert.deepEqual(await f.cli('aimode-status'),
-    { aimode: [{ id: 'b', enabled: true }, { id: 'a', enabled: true }], pauseMinutes: defaultPauseMinutes });
+    { aimode: [{ id: 'b', enabled: true }, { id: 'a', enabled: true }], pauseMinutes: defaultPauseMinutes,
+      restMinutes: defaultRestMinutes });
   assert.deepEqual((await f.pool()).accounts, [{ id: 'b', enabled: true }, { id: 'a', enabled: true }]);
   assert.equal((await f.row()).effective, true);
   assert.ok((await f.listed()).includes('aimode.search'));
@@ -141,7 +142,7 @@ test('a new install has the pool closed, and it opens and closes by account, poo
     await assert.rejects(f.ask('问'), { statusCode: 404 });
     f.tasks.setEnabled(kind, id, true);
   }
-  assert.deepEqual(await f.cli('aimode-off'), { aimode: null, pauseMinutes: defaultPauseMinutes });
+  assert.deepEqual(await f.cli('aimode-off'), { aimode: null, pauseMinutes: defaultPauseMinutes, restMinutes: defaultRestMinutes });
   assert.equal((await f.row()).effective, false);
   setAiModeAccounts(f.home, ['off']);
   assert.match((await f.row()).reason, /已停用/);
@@ -216,10 +217,28 @@ test('the next account takes over only when an allowance is certainly used up', 
     await f.cli('aimode-on', 'a', 'b');
     const task = await f.done(await f.ask('a=' + how));
     assert.equal(task.status, 'failed', how);
-    // With part of an answer the account is not left out from now on.
-    assert.equal(Boolean(quotaUntil(f.home, 'a')), how === 'MAYBE', how);
   }
   assert.equal(f.sent(), 'abbabaa');
+});
+
+test('a limit told beside part of an answer is not sent again, and the account rests for a while', async t => {
+  const f = fixture(t, ['a', 'b']);
+  const hours = id => (Date.parse(quotaUntil(f.home, id)) - Date.now()) / 3600_000;
+  const stopped = await f.done(await f.ask('a=PARTIAL'));
+  assert.equal(stopped.status, 'failed');
+  assert.equal(f.sent(), 'a');
+  assert.ok(hours('a') > 0.9 && hours('a') <= 1, String(hours('a')));
+  // The next request goes to the next account.
+  assert.equal((await f.done(await f.ask('问'))).result.accountId, 'b');
+  // How long is the owner's choice, and stays when the accounts are named again.
+  assert.equal((await f.cli('aimode-on', 'a', 'b', '--rest-minutes', '180', '--pause-minutes', '5')).restMinutes, 180);
+  assert.equal((await f.cli('aimode-on', 'a', 'b')).restMinutes, 180);
+  await f.done(await f.ask('a=PARTIAL'));
+  assert.ok(hours('a') > 2.9 && hours('a') <= 3, String(hours('a')));
+  for (const bad of [['0'], ['x'], ['10081'], ['5', '--rest-minutes', '6']]) {
+    assert.equal(await f.cli('aimode-on', 'a', '--rest-minutes', ...bad), 1);
+  }
+  assert.equal(await f.cli('aimode-off', '--rest-minutes', '5'), 1);
 });
 
 test('a human check rests the whole pool without trying another account', async t => {

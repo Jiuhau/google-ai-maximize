@@ -54,6 +54,8 @@ MORE_SOURCES = "显示所有相关结果"
 # The offer to link Google apps, over the whole page. It is known by its two buttons, since its
 # words may as well stand in a question or a reply. Neither of them is ever pressed.
 OFFER_TITLE, OFFER_BUTTONS = "开启个性化智能服务", {"不关联内容应用，直接使用", "继续"}
+NOTICES = dict(studio.NOTICES)  # loose words, only for a page that never showed its prompt box
+LONG_TEXT = 80  # more text than this beside a notice is a reply, not what a notice goes on to say
 
 # Notices that may stand where a reply would. Each has to be a whole sentence of its own: the same
 # words are ordinary inside an answer about accounts, limits or robots.
@@ -65,18 +67,31 @@ VERIFICATION = re.compile(
     r"|unusual traffic from your computer network[^.]{0,80}"
     r"|(?:please )?(?:verify|confirm)(?: that)? you(?:'re|’re| are) (?:not a robot|(?:a )?human)[^.]{0,40}"
     r")[。.！!]?", re.I)
-_LATER = r"(?:请[^。]{0,30}|[^。]{0,12}?(?:后|再)(?:试|重置|使用|来|继续|恢复)[^。]{0,10})"
+_LATER = (r"(?:请[^。]{0,30}|[^。]{0,12}?(?:后|再)(?:试|重置|使用|来|继续|恢复)[^。]{0,10}"
+          r"|(?:升级|订阅|了解)[^。]{0,30})")
+_LIMIT = r"(?:上限|限额|配额|次数|额度|使用限制)"
+_WHAT = r"(?:今天|今日|每日|本日|提问|对话|搜索|Hydrogen|Helium|Neon|Carbon|AI 模式)"
 QUOTA = re.compile(
-    r"(?:(?:很抱歉|抱歉)[，,]?\s*)?(?:您|你)[^。，,]{0,20}?(?:已达到|已达|达到了|超出了|超过了|用完了|已用完)"
-    rf"[^。，,]{{0,24}}?(?:上限|限额|限制|配额|次数)了?(?:[，,;；]?\s*{_LATER})?[。！!]?"
-    rf"|(?:已达到|已达|已超出)[^。，,]{{0,24}}?(?:上限|限额|配额)[，,;；]\s*{_LATER}[。！!]?"
-    r"|(?:sorry[,.]? )?you(?:'ve|’ve| have)? (?:reached|hit|exceeded) (?:your|the) [^,.]{0,40}?(?:limit|quota)"
-    r"(?: (?:for|of|on) [^,.]{0,40})?(?:[,;]? (?:please|try|come back|wait|it resets?|resets?)[^.]{0,80})?[.!]?", re.I)
+    r"(?:(?:很抱歉|抱歉)[，,]?\s*)?(?:"
+    # "已达到每日上限", "您已超出今天的提问次数"
+    r"(?:(?:您|你)[^。，,]{0,16}?)?(?:(?:已经?|现已)(?:达到|达|超出|超过|用完|用尽)|(?:达到|超出|超过|用完|用尽)了)"
+    rf"[^。，,]{{0,24}}?{_LIMIT}"
+    # "您今天的提问次数已用完", "你的 Neon 额度已用完": whose, or what of, has to be said
+    rf"|(?:(?:您|你)[^。，,]{{0,16}}?|[^。，,]{{0,8}}?{_WHAT}[^。，,]{{0,8}}?)(?:次数|额度|配额|限额)"
+    r"(?:(?:已经?|现已)(?:用完|用尽|耗尽|达到上限|达上限)|(?:用完|用尽|耗尽)了)"
+    rf")了?(?:[，,;；]?\s*{_LATER})?[。！!]?"
+    r"|(?:sorry[,.]? )?(?:you(?:'ve|’ve| have)? (?:reached|hit|exceeded|used up)|you(?:'re|’re| are) out of)"
+    r" (?:(?:your|the|all) )?[^,.]{0,40}?(?:limit|quota|questions|prompts)"
+    r"(?: (?:for|of|on) [^,.]{0,40})?(?:[,;]? (?:please|try|come back|wait|it resets?|resets?|upgrade)[^.]{0,80})?[.!]?"
+    r"|(?:your )?(?:(?:daily|usage|rate|Neon|Carbon|Helium|Hydrogen) )?(?:limit|quota) (?:has been |is )?"
+    r"(?:reached|exceeded|used up|exhausted)(?:[,;]? (?:please|try|come back|wait|it resets?|resets?|upgrade)[^.]{0,80})?[.!]?",
+    re.I)
 ERROR = re.compile(
     r"(?:(?:很抱歉|抱歉)[，,]?\s*)?(?:出错了|出了点问题)[。.！!]?"
     r"|(?:sorry[,.]? )?(?:something went wrong|an error (?:has )?occurred)[^.]{0,40}[.!]?", re.I)
 # What a notice may go on to say.
-ADVICE = re.compile(rf"(?:{_LATER}|(?:please |try |come back |wait |it resets|resets)[^.]{{0,80}})[。.！!]?", re.I)
+ADVICE = re.compile(rf"(?:{_LATER}|(?:please |try |come back |wait |it resets|resets|upgrade |learn more)[^.]{{0,80}})"
+                    r"[。.！!]?", re.I)
 # The one error seen from Google (2026-12-23), which is not a reply even with a toolbar under it.
 SEEN_ERROR = "出错了请稍后重试"
 
@@ -180,21 +195,23 @@ def reply_area(nodes):
 
 
 def marked(area):
-    """Whether this has what only an answer has: sources, linked names, a highlight or a list."""
+    """Whether this has what only an answer has: sources, linked names, a highlight, a list or a
+    heading of a part."""
     return any(n.type == LINK and (has(n, "PMDqCb") or has(n, "gQWhZ") or has(n, "vIWmYe"))
-               or has(n, "jAOkJc") or n.type == 7 or n.name == "[突显文字开始]" for n in area)
+               or has(n, "jAOkJc") or has(n, "ZLzG0d") or n.type == 7 or n.name == "[突显文字开始]" for n in area)
 
 
 def sentences(nodes, query):
     """The sentences in the text of these nodes, without the headings and the places that repeat
-    the question. A block of the page ends a sentence."""
+    the question. Whatever else stands between two pieces of text ends a sentence, named or not,
+    so that a notice without a full stop is not run into the footer. Links within a sentence do not."""
     wanted, parts = compact(query), []
     for node in nodes:
         if node.type == TEXT:
             shown = compact(node.name)
             echo = wanted in shown or len(shown) >= 10 and shown in wanted
             parts.append("\n" if echo or has(node, "iMqumd") else node.name)
-        elif not node.name:
+        elif not (has(node, "gQWhZ") or has(node, "jAOkJc") and not has(node, "q224lc")):
             parts.append("\n")
     return [part for piece in re.split(r"(?<=[。！？!?])|(?<=\.)(?=\s)|\n", "".join(parts)) if (part := piece.strip())]
 
@@ -215,21 +232,34 @@ def human_check(nodes, query):
 
 
 def notice(nodes, query):
-    """The failure for what stands on a page whose reply has stopped without a toolbar, or None."""
+    """The failure for what stands on a page without a finished reply, or None."""
     check = human_check(nodes, query)
     if check:
         return Failure("VERIFICATION_REQUIRED", check, "unknown")
-    said, area = sentences(nodes, query), reply_area(nodes)
+    area = reply_area(nodes)
+    if area and bounds(nodes)[1] is not None:  # what a finished reply says is no notice
+        answer = {id(node) for node in area}
+        nodes, area = [node for node in nodes if id(node) not in answer], []
+    said, within = sentences(nodes, query), sentences(area, query)
+
+    def others(parts, pattern):
+        return [part for part in parts if not pattern.fullmatch(part) and not ADVICE.fullmatch(part)]
+
     for code, pattern in (("QUOTA_EXHAUSTED", QUOTA), ("SEARCH_UNANSWERED", ERROR)):
-        found = next((part for part in said if pattern.fullmatch(part)), None)
+        found = next((part for part in reversed(said) if pattern.fullmatch(part)), None)
         if found is None:
             continue
-        more = marked(area) or any(not pattern.fullmatch(part) and not ADVICE.fullmatch(part)
-                                   for part in sentences(area, query))
-        if code == "SEARCH_UNANSWERED" and more:
+        # A notice comes last. With much more after it, it is something the answer says.
+        if found in within:
+            after = within[len(within) - within[::-1].index(found):]
+            if sum(map(len, others(after, pattern))) > LONG_TEXT:
+                continue
+        if code == "SEARCH_UNANSWERED" and (marked(area) or others(within, pattern)):
             return None  # an answer that says so among other things
         failure = Failure(code, as_said([found, *(part for part in said if ADVICE.fullmatch(part))]), "completed")
-        if more:
+        # Part of an answer came: not one to send again on another account. A line that offers an
+        # upgrade or more to read is no part of one.
+        if marked(area) or sum(map(len, others(within, pattern))) > LONG_TEXT:
             failure.error["partial"] = True
         return failure
     return None
@@ -366,16 +396,9 @@ def newest(nodes):
     return next((n for n in nodes if n.type == BUTTON and has(n, "qqMZif") and "，第 1 个" in n.name), None)
 
 
-def newest_id(nodes):
-    """What tells that entry from another; "" for a history that says it is empty, None if unknown."""
-    entry = newest(nodes)
-    if entry:
-        return entry.id or entry.name
-    return "" if any("您没有任何对话串" in n.name for n in nodes) else None
-
-
 def instead(window, failure, query):
-    """What the page of a failure shows that matters more: Google asking to sign in or who is there."""
+    """What the page of a failure shows that matters more: Google asking to sign in or who is there,
+    or saying that the allowance is used up."""
     with suppress(Exception):
         nodes = window.nodes()
         state = failure.error["remoteState"] if isinstance(failure, Failure) else "notStarted"
@@ -385,6 +408,12 @@ def instead(window, failure, query):
         check = human_check(nodes, query)
         if check:
             return Failure("VERIFICATION_REQUIRED", check, state)
+        if isinstance(failure, Failure) and failure.error["code"] in ("PAGE_CHANGED", "REPLY_TIMEOUT"):
+            told = notice(nodes, query)
+            if told and told.error["code"] == "QUOTA_EXHAUSTED":
+                # Google turned it down, whether or not it was seen to leave.
+                told.error["remoteState"] = "notStarted" if state == "notStarted" else "completed"
+                return told
     return failure
 
 
@@ -515,34 +544,30 @@ def read_reply(window, request):
 
 def lost(why):
     return Failure("CONSENT_REQUIRED", f"发送后弹出了“{OFFER_TITLE}”授权页（服务没有点任何按钮），{why}"
-                   "回答如果已经生成，在这个账号的 AI Mode 历史记录里。", "unknown")
+                   "回答如果已经生成，按问题原文到这个账号的 AI Mode 历史记录里核对。", "unknown")
 
 
-def from_history(window, request, before, sent_as):
+def from_history(window, request, sent_as):
     """After the offer: the reply was made all the same, and stands under the recent conversations.
 
-    Only this send's conversation will do, never an earlier one with the same question: it has the
-    id `sent_as` that the address had after sending. Without one, the newest entry has to be another
-    than `before`, the newest one from before sending.
+    Only the conversation with the id `sent_as`, which the address had after sending, will do: an
+    earlier one may have asked the very same.
     """
     query = request["query"]
 
-    def new(nodes):
-        entry = newest(nodes)
-        return entry if entry and (entry.id or entry.name) != before else None
+    def listed(nodes):
+        return next((n for n in nodes if n.type == BUTTON and has(n, "qqMZif") and sent_as in n.id), None) or newest(nodes)
 
     def mine():
         nodes = window.nodes()
-        return shown_in_full(nodes, query) and (not sent_as or conversation(nodes) == sent_as)
+        return conversation(nodes) == sent_as and shown_in_full(nodes, query)
 
     try:
         load(window)
-        if before is None and not sent_as:
-            raise lost("发送前没有记下历史记录，认不出哪条是这次的，")
-        if not wait_for(lambda: new(window.nodes()), 20) or not studio.attempt(window, new):
-            raise lost("历史记录里没有出现新的对话，")
+        if not wait_for(lambda: listed(window.nodes()), 20) or not studio.attempt(window, listed):
+            raise lost("历史记录没有列出这条对话，")
         if not wait_for(mine, 20):
-            raise lost("历史记录最新一条不是这次的对话，")
+            raise lost("打开的历史记录不是这次发送的那条对话，")
         follow(window, query, time.monotonic(), HISTORY_SECONDS, patience=0)
     except Offer:
         raise lost("再次打开时它还在，") from None
@@ -576,7 +601,6 @@ def search(request, announce):
                         problem = blocked(nodes)
                         if problem:
                             raise problem
-                        before = newest_id(nodes)
                         announce()
                         if not studio.attempt(window, send_button):
                             raise Failure("PAGE_CHANGED", "没有确认发送按钮是否按下。", "unknown")
@@ -584,9 +608,11 @@ def search(request, announce):
                         return read_reply(window, request)
                 except Offer:
                     break
+        if not ids:
+            raise lost("发送后没有拿到对话标识，认不出历史里哪条是这次的，")
         with studio.opened(exe, profile, PAGE) as window:
             with watched(window, query):
-                return from_history(window, request, before, ids[-1] if ids else None)
+                return from_history(window, request, ids[-1])
 
 
 def handle(request, announce):
