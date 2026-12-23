@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { z } from 'zod';
 import { runAccountsCli } from '../src/accounts-cli.js';
 import { noteQuota, resetTime, setStudioAccounts, studioAccounts, studioStatus } from '../src/aistudio-accounts.js';
 import { createStudioTools } from '../src/aistudio.js';
@@ -40,6 +41,23 @@ const script = `
   });
 `;
 
+// All that the choice of an account for a Gemini request learns from the scheduler is `load`.
+// Here it takes the account with less to do, a before b.
+function chooser(access) {
+  const seen = {};
+  const tool = { name: 'gemini.echo', pool: 'gemini', group: 'x', description: 'x', inputSchema: z.strictObject({ requestId: z.string() }), execute: async () => ({}) };
+  const gemini = Object.create(access, {
+    availableTools: { value: async () => [tool] },
+    prepare: { value: async (name, input, { load, claim }) => {
+      seen.load = load;
+      const accountId = load('b').waiting < load('a').waiting ? 'b' : 'a';
+      claim(accountId);
+      return { accountId };
+    } },
+  });
+  return { tool, gemini, seen };
+}
+
 function fixture(t, ids = ['a', 'b']) {
   const home = mkdtempSync(join(tmpdir(), 'gam-aistudio-accounts-'));
   const account = (id, enabled = true) => ({ id, transport: 'gemini-webapi', identity: id.charCodeAt(0).toString(16).repeat(32), enabled, verified: {}, acceptance: {} });
@@ -47,8 +65,9 @@ function fixture(t, ids = ['a', 'b']) {
   setStudioAccounts(home, ids);
   const access = createAccess(home, { probe() { throw new Error('browser'); } }, definitions, { loadDirect: async () => { throw new Error('offline'); } });
   const studio = createStudioTools(home, access, { spawnProcess: (python, args, options) => spawn(process.execPath, ['-e', script], options) });
-  const store = createStore(join(home, 'tasks.sqlite'), studio);
-  const tasks = createTasks(store, home, access);
+  const choice = chooser(access);
+  const store = createStore(join(home, 'tasks.sqlite'), [...studio, choice.tool]);
+  const tasks = createTasks(store, home, choice.gemini);
   t.after(async () => {
     tasks.close();
     await access.close();
@@ -65,8 +84,11 @@ function fixture(t, ids = ['a', 'b']) {
   let count = 0;
   const f = {
     home, tasks, until,
+    chat: async () => (await tasks.submit('gemini.echo', { requestId: 'chat' + ++count })).accountId,
+    loads: () => ({ a: choice.seen.load('a'), b: choice.seen.load('b') }),
+    idle: () => until(() => !tasks.list().some(({ status }) => ['queued', 'running'].includes(status))).then(() => delay(30)),
     sent: () => existsSync(join(home, 'requests.jsonl'))
-      ? readFileSync(join(home, 'requests.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line).account).join('') : '',
+      ? readFileSync(join(home, 'requests.jsonl'), 'utf8').split('\n').slice(0, -1).map(line => JSON.parse(line).account).join('') : '',
     go: id => writeFileSync(join(home, 'go-' + id), ''),
     ask: (prompt, fields = {}) => tasks.submit('aistudio.generate', { prompt, requestId: 'r' + ++count, ...fields }),
     film: (prompt, fields = {}) => tasks.submit('aistudio.video', { prompt, requestId: 'r' + ++count, ...fields }),
@@ -131,7 +153,7 @@ test('a used-up allowance sends the same request once with the next account', as
   const hours = (new Date(a.quotaExhausted.until) - Date.now()) / 3_600_000;
   assert.ok(hours > 7.9 && hours <= 8, a.quotaExhausted.until);
   assert.deepEqual(b, { id: 'b', enabled: true });
-  assert.deepEqual((await f.tasks.describe()).pools, [{ id: 'aistudio', enabled: true, accounts: [a, b] }]);
+  assert.deepEqual((await f.tasks.describe()).pools[0], { id: 'aistudio', enabled: true, accounts: [a, b] });
   assert.deepEqual(await f.cli('aistudio-status'), [a, b]);
   // Not asked again until then.
   assert.equal((await f.done(await f.ask('写一句'))).accountId, 'b');
@@ -209,7 +231,7 @@ test('every tool of the pool moves on from a used-up account', async t => {
   const file = join(f.home, 'a=QUOTA.wav');
   writeFileSync(file, 'x');
   const inputs = { speech: { text: 'a=QUOTA' }, music: { prompt: 'a=QUOTA' }, image: { prompt: 'a=QUOTA' }, video: { prompt: 'a=QUOTA' }, transcribe: { file } };
-  const names = (await f.tasks.describe()).tools.map(({ id }) => id.split('.')[1]).filter(name => name !== 'generate');
+  const names = (await f.tasks.describe()).tools.map(({ id }) => id).filter(id => id.startsWith('aistudio.')).map(id => id.split('.')[1]).filter(name => name !== 'generate');
   assert.deepEqual(names.sort(), Object.keys(inputs).sort());
   for (const [index, name] of names.entries()) {
     await f.cli('aistudio-on', 'a', 'b');
@@ -231,6 +253,57 @@ test('waiting for the other account can be cancelled, and nothing is sent', asyn
   assert.equal((await f.done(held)).status, 'succeeded');
   assert.equal((await f.done(await f.ask('写一句'))).accountId, 'b');
   assert.equal(f.sent(), 'bab');
+});
+
+const free = { waiting: 0, background: 0 };
+const busy = { waiting: 1, background: 0 };
+
+test('a request that moved to another account counts for that one while it runs there', async t => {
+  const f = fixture(t);
+  await f.chat();
+  await f.idle();
+  const held = await f.ask('b=HOLD', { accountId: 'b' });
+  await f.until(() => f.sent() === 'b');
+  // It stands in both queues, gets a, and comes back to b while its first place there is still in line.
+  const moving = await f.ask('a=QUOTA b=HOLD');
+  await f.until(() => f.sent() === 'ba' && f.tasks.getTask(moving.id).status === 'queued');
+  f.tasks.cancel(held.id);
+  await f.until(() => f.sent() === 'bab');
+  assert.deepEqual([f.tasks.getTask(moving.id).status, f.tasks.getTask(moving.id).accountId], ['running', 'b']);
+  await f.until(() => f.loads().b.waiting === 1);
+  assert.deepEqual(f.loads(), { a: free, b: busy });
+  const behind = await f.ask('写一句', { accountId: 'b' });
+  const last = await f.ask('写一句', { accountId: 'b' });
+  assert.match(f.tasks.getTask(last.id).queueReason, new RegExp(`^账号 b 正在执行任务 ${moving.id}.*还有 1 个任务`));
+  f.go('b');
+  await Promise.all([moving, behind, last].map(f.done));
+  await f.idle();
+  assert.deepEqual(f.loads(), { a: free, b: free });
+});
+
+test('a second account for AI Studio changes nothing for the choice of a Gemini account', async t => {
+  const seen = [];
+  for (const ids of [['a'], ['a', 'b']]) {
+    const f = fixture(t, ids);
+    await f.chat();
+    await f.idle();
+    // Both accounts are busy, and two more wait: for a, or for whichever is free first.
+    await f.ask('a=HOLD');
+    if (ids.length > 1) await f.ask('b=HOLD', { accountId: 'b' });
+    await f.until(() => f.sent().length === ids.length);
+    const waiting = [await f.ask('写一句'), await f.ask('写一句')];
+    await delay(30);
+    const { a, b } = f.loads();
+    // The request sent to b here is there on purpose, so it is left out.
+    seen.push({ a, b: { ...b, waiting: b.waiting - (ids.length - 1) }, chosen: await f.chat() });
+    // Cancelled, they leave nothing behind.
+    for (const { id } of waiting) f.tasks.cancel(id);
+    f.go('a');
+    f.go('b');
+    await f.idle();
+    assert.deepEqual(f.loads(), { a: free, b: free });
+  }
+  assert.deepEqual(seen, [{ a: { waiting: 3, background: 0 }, b: free, chosen: 'b' }, { a: { waiting: 3, background: 0 }, b: free, chosen: 'b' }]);
 });
 
 test('a queued request passes over an account that ran out meanwhile', async t => {
