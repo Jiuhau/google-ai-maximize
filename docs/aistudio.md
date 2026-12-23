@@ -4,6 +4,7 @@
 
 - 目前只做文字生成，每次都是新对话，不能接着聊。账号没有开启“保存到 Google Drive”时是临时对话，不留历史；本人开启过的话，对话会存进自己的 Drive。
 - 用程序操作网页不是 Google 支持的用法，账号可能被限制或封停。开通前自行判断。
+- **目前不稳定**，Google 有时会拒绝，见[实测记录](#实测记录)。
 - 网页改版后可能失效，届时报 `PAGE_CHANGED`，不会乱点。
 
 ## 开通
@@ -58,11 +59,23 @@ MCP 里的工具名是 `aistudio_generate`。字段见[字段表](cli-tools.md#a
 | 错误码 | 含义 |
 | --- | --- |
 | `LOGIN_REQUIRED`、`CONSENT_REQUIRED`、`VERIFICATION_REQUIRED` | 要重新登录、有条款或弹窗要本人处理、要人机验证 |
-| `PERMISSION_DENIED` | 页面提示权限不足。Google 认为是程序在操作时也会这样 |
+| `PERMISSION_DENIED` | 页面提示权限不足（permission denied）。原因没有证实，可能是 Google 认出了程序操作 |
 | `MODEL_UNAVAILABLE`、`UNSUPPORTED_SETTING` | 页面上用不了这个模型，或模型没有这个设置 |
 | `ACCOUNT_BUSY` | 专用浏览器正被别的程序打开 |
 | `STUDIO_ERROR`、`STUDIO_EMPTY` | 页面报错，或停下来却没有回复 |
 | `STUDIO_UNCONFIRMED`、`REPLY_TIMEOUT` | 点了运行但没能确认结果，或 10 分钟没写完 |
+
+## 实测记录
+
+2026-12-23，一个 Pro 账号，默认模型，共真实发送 5 次：
+
+| 次序 | 方式 | 结果 |
+| --- | --- | --- |
+| 1–3 | 开发时自测，间隔几分钟 | 都成功，生成用时 4.9 秒、10 秒和 1 分 45 秒（高档思考加联网搜索） |
+| 4 | 正式服务，命令行 | 失败，页面提示 service is unavailable |
+| 5 | 正式服务，MCP，和上一次隔不到 1 分钟 | 失败，页面提示 permission denied |
+
+第 3 次和后两次用的是同样的打开和操作方式，为什么后来被拒还没有查明。八个模型都确认能打开、能选档位，真实生成只试过 `gemini-4-hydrogen`。
 
 ## 实现
 
