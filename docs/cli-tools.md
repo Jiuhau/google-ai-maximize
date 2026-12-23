@@ -469,13 +469,13 @@ scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结
 
 ## aistudio.generate
 
-用订阅在 AI Studio 网页的每日额度生成文字，可选模型和思考档位；和 Gemini Apps 的额度分开算，每次都是新对话。耗时：简单问题约 15 秒（开网页占大半），思考档位高或联网搜索时可能 1–2 分钟，最多等 10 分钟。
+用订阅在 AI Studio 网页的每日额度生成文字，可选模型和思考档位，可附本机文件、可要求按 JSON schema 回答；和 Gemini Apps 的额度分开算，每次都是新对话。耗时：简单问题约 15 秒（开网页占大半），思考档位高或联网搜索时可能 1–2 分钟，最多等 10 分钟。
 
 每次都是新对话，不能接着聊；返回的 id 是任务号。
 
 | 操作 | 必填 | 可选 |
 | --- | --- | --- |
-| `run` | `prompt`、`requestId` | `model`、`thinking`、`webSearch`、`accountId` |
+| `run` | `prompt`、`requestId` | `model`、`thinking`、`webSearch`、`files`、`outputSchema`、`accountId` |
 
 | 字段 | 取值 | 说明 |
 | --- | --- | --- |
@@ -484,8 +484,35 @@ scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结
 | `model` | 只能是 gemini-4-hydrogen / gemini-helium / gemini-4-neon / gemini-3.8-flash / gemini-3.5-flash-lite / gemini-3.1-pro-preview / gemini-3.1-flash-lite / gemini-3-flash-preview | 模型，默认 gemini-4-hydrogen |
 | `thinking` | 只能是 minimal / low / medium / high / extraHigh | 思考档位，不填用模型默认；模型不支持该档位时报错并列出支持的 |
 | `webSearch` | true / false | 联网搜索，不填就是开 |
+| `files` | 数组（每项文本，1–10 项） | 要分析的本机文件，绝对路径。单个最多 100 MB，PDF 最多 50 MB；会存进账号的 Google Drive。本人要先在网页上同意一次上传声明 |
+| `outputSchema` | 对象 | 要求按这个 JSON schema 回答，最外层必须是 object；解析好的结果在 result.data，解析不了时是 null，原文仍在 result.text |
 | `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
 
 ```powershell
 '{"requestId":"studio-001","prompt":"用三句话解释什么是二分查找","thinking":"low"}' | node src/main.js run aistudio.generate - --wait
+```
+
+## aistudio.speech
+
+用订阅在 AI Studio 网页的每日额度把文字读成 WAV 音频，单人或两人对话，可选声音和风格。耗时：短句约 20 秒，开网页占大半；声音和台词越多越久，最多等 10 分钟。
+
+音频文件路径在 result.artifacts，时长在 result.durationMs。返回的 id 是任务号。
+
+| 操作 | 必填 | 可选 |
+| --- | --- | --- |
+| `run` | `requestId` | `text`、`voice`、`style`、`speakers`、`turns`、`model`、`accountId` |
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `text` | 文本 | 一个人读的文字，最多 8000 字符。一次最多出约 11 分钟音频，中文约 3000 字。可以在文字里插英文标记，如 `<sigh>` |
+| `voice` | 文本 | 声音名，如 Kore、Puck，不填用页面默认的；名单见 docs/aistudio.md |
+| `style` | 只能是 whisper / friendly / narration / promote / podcast | 说话风格，只能从这五种里选 |
+| `speakers` | 数组（每项对象，正好 2 项） | 对话的两个说话人，每项 {"name","voice","style"}，后两个可不填；和 turns 一起用 |
+| `turns` | 数组（每项对象，2–60 项） | 对话的每一句，每项 {"speaker","text","style"}，speaker 填 speakers 里的 name，合计最多 8000 字符 |
+| `model` | 只能是 gemini-3.8-flash-tts / gemini-3.8-flash-lite-tts | 模型，默认 gemini-3.8-flash-tts |
+| `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
+
+```powershell
+'{"requestId":"speech-001","text":"你好，欢迎收听今天的节目。","voice":"Kore","style":"friendly"}' | node src/main.js run aistudio.speech - --wait
 ```

@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runAccountsCli } from '../src/accounts-cli.js';
-import { createStudioTool, setStudioAccount, studioAccount, studioModels } from '../src/aistudio.js';
+import { createStudioTools, setStudioAccount, speechBlocks, studioAccount, studioModels } from '../src/aistudio.js';
 import { acceptanceBinding } from '../src/gemini/access/accounts.js';
 import { createAccess } from '../src/gemini/access/gateway.js';
 import { definitions } from '../src/gemini/contracts.js';
@@ -15,10 +15,10 @@ import { createTasks } from '../src/tasks.js';
 
 // A worker with real pipes. The prompt says how it ends; HOLD waits for the file `go`.
 const script = `
-  const fs = require('node:fs'), path = require('node:path');
+  const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
   let raw = '';
   process.stdin.on('data', d => raw += d).on('end', async () => {
-    const request = JSON.parse(raw), has = word => request.prompt.includes(word);
+    const request = JSON.parse(raw), has = word => (request.prompt ?? request.blocks[0].text).includes(word);
     fs.appendFileSync(path.join(process.env.GAM_HOME, 'requests.jsonl'), raw);
     const end = reply => process.stdout.write(JSON.stringify(reply) + '\\n');
     const error = (code, remoteState, message) => end({ ok: false, error: { code, remoteState, message, retryable: false } });
@@ -28,7 +28,17 @@ const script = `
     if (has('HOLD')) while (!fs.existsSync(path.join(process.env.GAM_HOME, 'go'))) await new Promise(r => setTimeout(r, 15));
     if (has('LOST')) process.exit(1);
     if (has('QUOTA')) return error('STUDIO_QUOTA_EXHAUSTED', 'completed', '已达到每日限额，8 小时后重置');
-    end({ ok: true, result: { model: request.model, text: '# 好', format: 'markdown', sources: [], generationSeconds: 1 } });
+    if (request.action === 'speech') {
+      const wav = Buffer.alloc(44 + 48000);
+      wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16);
+      wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(24000, 24); wav.writeUInt32LE(48000, 28);
+      wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(48000, 40);
+      fs.writeFileSync(path.join(request.stagingDir, 'speech.wav'), wav);
+      return end({ ok: true, result: { model: request.model, generationSeconds: 1, voices: request.voices.map(v => v ?? 'Fola'),
+        file: { name: 'speech.wav', sizeBytes: wav.length, sha256: has('DAMAGED') ? 'x' : crypto.createHash('sha256').update(wav).digest('hex') } } });
+    }
+    const text = has('JSON') ? '\`\`\`json\\n{"a": 1}\\n\`\`\`' : '# 好';
+    end({ ok: true, result: { model: request.model, text, format: 'markdown', sources: [], generationSeconds: 1 } });
   });
 `;
 
@@ -58,11 +68,11 @@ function fixture(t, { configured = true } = {}) {
   };
   const access = createAccess(home, { probe() { throw new Error('browser'); } }, definitions, { loadDirect: async () => direct });
   const spawned = [];
-  const studio = createStudioTool(home, access, { spawnProcess: (python, args, options) => {
+  const studio = createStudioTools(home, access, { spawnProcess: (python, args, options) => {
     spawned.push(args);
     return spawn(process.execPath, ['-e', script], options);
   } });
-  const store = createStore(join(home, 'tasks.sqlite'), [...access.tools, studio]);
+  const store = createStore(join(home, 'tasks.sqlite'), [...access.tools, ...studio]);
   const tasks = createTasks(store, home, access);
   t.after(async () => {
     tasks.close();
@@ -82,6 +92,7 @@ function fixture(t, { configured = true } = {}) {
   let count = 0;
   return {
     home, tasks, access, chats, spawned, requests, until,
+    say: fields => tasks.submit('aistudio.speech', { requestId: 'r' + ++count, ...fields }),
     ask: (prompt, fields = {}) => tasks.submit('aistudio.generate', { prompt, requestId: 'r' + ++count, ...fields }),
     done: ({ id }) => until(() => !['queued', 'running'].includes(tasks.getTask(id).status) && tasks.getTask(id)),
     row: async () => (await tasks.describe()).tools.find(tool => tool.id === 'aistudio.generate'),
@@ -97,7 +108,7 @@ test('one prompt runs one worker and returns its Markdown', async t => {
   assert.equal(task.status, 'succeeded');
   assert.equal(task.accountId, 'a');
   assert.deepEqual(task.result, { model: studioModels[0], text: '# 好', format: 'markdown', sources: [], generationSeconds: 1 });
-  assert.deepEqual(f.requests(), [{ accountId: 'a', prompt: '写一句', model: 'gemini-4-hydrogen', thinking: 'low', webSearch: false }]);
+  assert.deepEqual(f.requests(), [{ accountId: 'a', action: 'generate', prompt: '写一句', model: 'gemini-4-hydrogen', thinking: 'low', webSearch: false }]);
   assert.match(f.spawned[0][1], /direct[\\/]aistudio\.py$/);
   assert.ok(!JSON.stringify(f.spawned).includes('写一句'));
   // The same request again is the same task, not a second prompt.
@@ -176,4 +187,67 @@ test('unknown fields and models are refused before anything runs', async t => {
   }
   await assert.rejects(f.ask(' '), { statusCode: 400 });
   assert.equal(f.spawned.length, 0);
+});
+
+test('files and a schema go to the page, and the answer comes back parsed', async t => {
+  const f = fixture(t);
+  const file = join(f.home, '材料.txt');
+  writeFileSync(file, 'x');
+  const outputSchema = { type: 'object', properties: { a: { type: 'integer' } } };
+  const task = await f.done(await f.ask('JSON', { files: [file], outputSchema }));
+  assert.deepEqual(task.result.data, { a: 1 });
+  assert.deepEqual(f.requests()[0].files, [file]);
+  assert.equal(f.requests()[0].schema, JSON.stringify(outputSchema));
+  // Not JSON after all: the words are kept.
+  const plain = await f.done(await f.ask('写一句', { outputSchema }));
+  assert.equal(plain.result.data, null);
+  assert.equal(plain.result.text, '# 好');
+  const empty = join(f.home, 'empty.txt');
+  writeFileSync(empty, '');
+  for (const files of [[join(f.home, 'missing.txt')], [f.home], [empty], ['a.txt'], ['\\\\host\\share\\a.txt'], []]) {
+    await assert.rejects(f.ask('写一句', { files }), { statusCode: 400 });
+  }
+  await assert.rejects(f.ask('写一句', { outputSchema: { type: 'array' } }), { statusCode: 400, message: /object/ });
+  assert.equal(f.spawned.length, 2);
+});
+
+test('speech is saved as an artifact with its length', async t => {
+  const f = fixture(t);
+  const task = await f.done(await f.say({ text: '你好', voice: 'Kore', style: 'friendly' }));
+  assert.equal(task.status, 'succeeded', task.error);
+  const { artifacts: [file], ...result } = task.result;
+  assert.deepEqual(result, { model: 'gemini-3.8-flash-tts', generationSeconds: 1, voices: [{ voice: 'Kore' }], format: 'wav', durationMs: 1000 });
+  assert.equal(readFileSync(file.path).length, file.sizeBytes);
+  assert.equal(file.mimeType, 'audio/wav');
+  const { stagingDir, ...request } = f.requests()[0];
+  assert.deepEqual(request, { accountId: 'a', action: 'speech', model: 'gemini-3.8-flash-tts',
+    blocks: [{ text: '你好', style: 'friendly' }], voices: ['Kore'] });
+  assert.ok(!existsSync(stagingDir));
+  const damaged = await f.done(await f.say({ text: 'DAMAGED' }));
+  assert.equal(damaged.remoteState, 'completed');
+  assert.match(damaged.error, /^DOWNLOAD_FAILED: /);
+  assert.deepEqual(readdirSync(join(f.home, 'artifacts')), [task.id]);
+});
+
+test('a dialogue is turned into the alternating blocks of the page', async t => {
+  const f = fixture(t);
+  const speakers = [{ name: '甲', voice: 'Kore', style: 'podcast' }, { name: '乙', voice: 'Puck' }];
+  const turns = [{ speaker: '乙', text: '一' }, { speaker: '乙', text: '二' }, { speaker: '甲', text: '三' }, { speaker: '乙', text: '四', style: 'whisper' }];
+  assert.deepEqual(speechBlocks({ speakers, turns }), {
+    blocks: [{ text: '一\n二' }, { text: '三', style: 'podcast' }, { text: '四', style: 'whisper' }],
+    voices: ['Puck', 'Kore'], names: ['乙', '甲'] });
+  const task = await f.done(await f.say({ speakers, turns }));
+  assert.deepEqual(task.result.voices, [{ speaker: '乙', voice: 'Puck' }, { speaker: '甲', voice: 'Kore' }]);
+  for (const [fields, message] of [
+    [{}, /只能填一个/], [{ text: '好', turns, speakers }, /只能填一个/], [{ text: '好', speakers }, /只用于对话/],
+    [{ turns }, /两个说话人/], [{ turns, speakers, voice: 'Kore' }, /speakers 或 turns/],
+    [{ turns, speakers: [speakers[0], speakers[0]] }, /同名/],
+    [{ speakers, turns: [turns[0], turns[1]] }, /没有 甲 的台词/],
+    [{ speakers, turns: [...turns, { speaker: '丙', text: '五' }] }, /第 5 句/],
+    [{ speakers, turns: [turns[2], turns[0], { ...turns[1], style: 'whisper' }] }, /风格必须一样/],
+    [{ speakers, turns: [{ speaker: '甲', text: '长'.repeat(8000) }, turns[0]] }, /8000/],
+    [{ text: '好', voice: 'a b' }, /voice/], [{ text: '好', style: 'angry' }, /whisper/]]) {
+    await assert.rejects(f.say(fields), error => error.statusCode === 400 && message.test(error.message), JSON.stringify(fields).slice(0, 80));
+  }
+  assert.equal(f.spawned.length, 1);
 });

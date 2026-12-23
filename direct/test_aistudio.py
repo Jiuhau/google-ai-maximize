@@ -1,5 +1,6 @@
 """Offline checks of the AI Studio page rules, on made-up page snapshots and a scripted window."""
 
+import json
 import os
 import sys
 import tempfile
@@ -10,7 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import aistudio as studio
-from aistudio import BUTTON, COMBO, EDIT, LINK, LIST, MENU_ITEM, OPTION, TEXT, TOOLBAR, Node
+from aistudio import BUTTON, COMBO, EDIT, LINK, LIST, MENU_ITEM, OPTION, TAB, TEXT, TOOLBAR, Node
 from vault import Failure, Vault
 
 MODEL = "gemini-4-hydrogen"
@@ -95,12 +96,14 @@ class PageTests(unittest.TestCase):
                               ("https://www.google.com/sorry/index?q=1", "VERIFICATION_REQUIRED"),
                               ("https://aistudio.google.com/welcome", "CONSENT_REQUIRED")]:
             self.assertEqual(studio.blocked([root(value=address)]).error["code"], code)
+        welcome = [root(), Node(TEXT, "欢迎使用 AI Studio", cls="g1-welcome-title"), button("关闭对话框", "ms-button-primary")]
+        self.assertEqual(studio.blocked(welcome).error["code"], "CONSENT_REQUIRED")
         self.assertIsNone(studio.blocked(page()))
         self.assertIsNone(studio.blocked([]))
 
     def test_model_and_key_must_be_shown(self):
-        self.assertTrue(studio.ready(page(), MODEL))
-        self.assertFalse(studio.ready(page(model=MODEL + "-lite"), MODEL))
+        self.assertTrue(studio.shows(page(), MODEL))
+        self.assertFalse(studio.shows(page(model=MODEL + "-lite"), MODEL))
         self.assertTrue(studio.unpaid(page()))
         self.assertFalse(studio.unpaid(page(key="My key")))
 
@@ -163,7 +166,7 @@ class FakeWindow:
         return self.text
 
 
-class FlowTests(unittest.TestCase):
+class WorkerCase(unittest.TestCase):
     def setUp(self):
         self.clock = 0.0
         self.enterContext(patch.object(studio.time, "sleep", self.advance))
@@ -181,15 +184,17 @@ class FlowTests(unittest.TestCase):
 
     def ask(self, window, **fields):
         @contextmanager
-        def opened(exe, profile, url):
+        def opened(exe, profile, url, downloads=None):
             yield window
 
         def announce():
             self.assertEqual(window.sent, 0)
             self.announced += 1
         with patch.object(studio, "opened", opened):
-            return studio.process(dict(accountId="personal", prompt="问\r\n题", model=MODEL, **fields), announce)
+            return studio.process(dict(dict(action="generate", accountId="personal", prompt="问\r\n题", model=MODEL), **fields), announce)
 
+
+class FlowTests(WorkerCase):
     def test_one_prompt_gives_the_markdown_once(self):
         window = FakeWindow([page(ASKED, run="Stop"), page(ASKED, run="Stop"), DIALOG, "answered"])
         answer = self.ask(window, thinking="low", webSearch=False)
@@ -238,8 +243,9 @@ class FlowTests(unittest.TestCase):
         self.assertEqual((error["code"], error["remoteState"]), ("ACCOUNT_BUSY", "notStarted"))
 
     def test_bad_requests_open_no_browser(self):
-        for change in (dict(model="x y"), dict(prompt=" "), dict(thinking="max"), dict(webSearch="on")):
-            reply = studio.process(dict(dict(accountId="personal", prompt="a", model=MODEL), **change))
+        for change in (dict(model="x y"), dict(prompt=" "), dict(thinking="max"), dict(webSearch="on"),
+                       dict(files=["a.txt"]), dict(schema=" "), dict(action="speech"), dict(action="other")):
+            reply = studio.process(dict(dict(action="generate", accountId="personal", prompt="a", model=MODEL), **change))
             self.assertEqual(reply["error"]["code"], "INVALID_REQUEST")
 
     def test_a_reply_survives_trouble_with_raw_mode(self):
@@ -265,6 +271,233 @@ class FlowTests(unittest.TestCase):
             self.assertEqual(self.ask(window)["error"]["remoteState"], "unknown")
         with patch.object(studio, "prepare", side_effect=RuntimeError):
             self.assertEqual(self.ask(FakeWindow())["error"]["remoteState"], "notStarted")
+
+    def test_a_schema_and_files_are_set_before_anything_is_sent(self):
+        window = ToolWindow(["answered"])
+        result = self.ask(window, schema='{"type":"object"}', files=["C:\\a.pdf", "C:\\b.png"], webSearch=False)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual((window.schema, window.files, window.sent), ('{"type":"object"}', ["C:\\a.pdf", "C:\\b.png"], 1))
+
+    def test_a_schema_the_page_refuses_is_reported_in_its_words(self):
+        window = ToolWindow(["answered"], refusal='Unknown key "foo"')
+        error = self.ask(window, schema='{"type":"object","foo":1}')["error"]
+        self.assertEqual((error["code"], error["remoteState"], window.sent), ("UNSUPPORTED_SETTING", "notStarted", 0))
+        self.assertIn('Unknown key "foo"', error["message"])
+
+    def test_a_file_that_does_not_arrive_stops_the_request(self):
+        for upload, code in [("consent", "CONSENT_REQUIRED"), ("lost", "UPLOAD_FAILED"), ("refused", "UPLOAD_FAILED"),
+                             ("stuck", "UPLOAD_FAILED")]:
+            with self.subTest(upload):
+                window = ToolWindow(["answered"], upload=upload)
+                error = self.ask(window, files=["C:\\a.pdf"])["error"]
+                self.assertEqual((error["code"], error["remoteState"], window.sent), (code, "notStarted", 0))
+                self.assertNotIn("Agree", window.pressed)
+        self.assertLess(self.clock, 1000)
+
+
+class ToolWindow(FakeWindow):
+    """A text page that also takes a schema and files."""
+
+    def __init__(self, steps=(), upload="done", refusal=None):
+        super().__init__(steps)
+        self.upload, self.refusal, self.schema, self.draft, self.editor, self.files = upload, refusal, None, "", None, []
+        self.attaching = False
+
+    def nodes(self):
+        if self.sent:
+            return super().nodes()
+        if self.upload == "consent" and self.files:
+            return [root(), Node(TEXT, "Start creating with media", cls="mat-mdc-dialog-title"), button("Agree", "ms-button-primary")]
+        if self.editor:
+            extra = [Node(EDIT, "Enter a JSON schema"), *([Node(TEXT, self.refusal)] if self.refusal else []),
+                     button("Save", "ms-button-primary", not self.refusal)] if self.editor == "code" else []
+            return [root(), Node(TEXT, "Structured outputs", cls="mat-mdc-dialog-title"), Node(TAB, "Code Editor"), *extra]
+        nodes = super().nodes()
+        at = next(i for i, n in enumerate(nodes) if n.type == EDIT) + 1
+        chips = []
+        for name in self.files if self.upload != "lost" else []:
+            chips += [Node(TEXT, name), Node(TEXT, "Loading..." if self.upload == "stuck" else "12 tokens"),
+                      button("Remove media", "action-button ms-button-icon")]
+        return [*nodes[:at], *chips, button("Insert files", "mat-mdc-menu-trigger ms-button-filter-chip"), *nodes[at:],
+                button("Structured outputs", "mdc-switch" + (" mdc-switch--selected" if self.schema else "")),
+                *([Node(MENU_ITEM, "Upload files", cls="upload-file-menu-item")] if self.attaching else [])]
+
+    def press(self, choose):
+        node = choose(self.nodes()) if not self.sent else None
+        if node and node.name in ("Structured outputs", "Code Editor", "Save", "Insert files"):
+            self.pressed.append(node.name)
+            if node.name == "Structured outputs":
+                self.editor = "visual"
+            elif node.name == "Code Editor":
+                self.editor = "code"
+            elif node.name == "Save":
+                self.schema, self.editor = self.draft, None
+            else:
+                self.attaching = True
+            return True
+        return super().press(choose)
+
+    def pick_file(self, choose, path):
+        assert choose(self.nodes()).name == "Upload files"
+        self.attaching = False
+        if self.upload != "refused":
+            self.files.append(path)
+        return self.upload != "refused"
+
+    def fill(self, text, box=studio.prompt_box):
+        if box is studio.schema_box:
+            self.draft = text
+        else:
+            super().fill(text)
+
+    def filled(self, box=studio.prompt_box):
+        return self.draft if box is studio.schema_box else super().filled()
+
+
+SPEECH = "gemini-3.8-flash-tts"
+WAV = b"RIFF" + (4).to_bytes(4, "little") + b"WAVE"
+
+
+class SpeechWindow:
+    """Plays the speech page. Its blocks go to the two speakers in turn, as on the real one."""
+
+    def __init__(self, downloads, steps=("Stop", "Stop", "done"), wav=WAV, voices=("Fola", "Kore", "Puck"), model=SPEECH):
+        self.downloads, self.steps, self.wav, self.known, self.model = downloads, list(steps), wav, voices, model
+        self.parts, self.voices, self.panel, self.query, self.menu = [], ["Fola", "Rami"], None, "", None
+        self.sent, self.saves, self.pressed = 0, 0, []
+
+    def nodes(self):
+        card = button(f"Speech {self.model} words", "model-selector-card")
+        if self.panel is not None:
+            current = self.voices[self.panel]
+            return [root(), Node(EDIT, "Search voices"), button("关闭面板", "ms-button-icon"),
+                    *(button(name + (" (Current)" if name == current else ""), "voice-card-content")
+                      for name in self.known if self.query.lower() in name.lower())]
+        if not self.parts:
+            return [root(), button("Create new dialog", "action-card create-dialog-card"), card]
+        shown = [root()]
+        for i, part in enumerate(self.parts):
+            shown += [button(f"Speaker {i % 2 + 1} - {self.voices[i % 2]}", "voice-chip"),
+                      button("Style", "attribute-chip" + (" has-style" if part["style"] else "")),
+                      Node(EDIT, "Speech block text")]
+        step = "idle"
+        if self.sent:
+            step = self.steps.pop(0) if len(self.steps) > 1 else self.steps[0]
+        shown += [button("Add speech block", "add-speech-block-button"), button("No API key selected", "paid-api-key-button"),
+                  *([button("下载", "download-button", step == "done")] if self.sent else []),
+                  button("Stop" if step == "Stop" else "Run Ctrl", "ctrl-enter-submits", any(p["text"] for p in self.parts)), card]
+        if step not in ("idle", "Stop", "done"):
+            shown.append(Node(TEXT, step))
+        if self.menu is not None:
+            shown += [Node(MENU_ITEM, name + " some words", cls="attribute-menu-item") for name in studio.STYLES.values()]
+        return shown
+
+    def press(self, choose):
+        nodes = self.nodes()
+        node = choose(nodes)
+        if not node:
+            return False
+        self.pressed.append(node.name)
+        if node.name in ("Create new dialog", "Add speech block"):
+            self.parts.append(dict(text="", style=None))
+        elif node.name.startswith("Speaker"):
+            self.panel, self.query = int(node.name[8]) - 1, ""
+        elif studio.has(node, "voice-card-content"):
+            self.voices[self.panel] = node.name.split(" (")[0]
+        elif node.name == "关闭面板":
+            self.panel = None
+        elif node.name == "Style":
+            self.menu = [n is node for n in nodes if n.name == "Style"].index(True)
+        elif node.type == MENU_ITEM:
+            self.parts[self.menu]["style"], self.menu = node.name.split(" ")[0], None
+        elif node.name.startswith("Run"):
+            self.sent += 1
+        elif node.name == "下载":
+            self.saves += 1
+            if self.wav:
+                (self.downloads / f"Generated Audio {self.saves}.wav").write_bytes(self.wav)
+        return True
+
+    def _part(self, box):
+        nodes = self.nodes()
+        chosen = box(nodes)
+        return self.parts[[n is chosen for n in nodes if n.type == EDIT].index(True)]
+
+    def fill(self, text, box):
+        if box is studio.voice_search:
+            self.query = text
+        else:
+            self._part(box)["text"] = text
+
+    def filled(self, box):
+        return self._part(box)["text"]
+
+
+class SpeechTests(WorkerCase):
+    def setUp(self):
+        super().setUp()
+        self.home = Path(os.environ["GAM_HOME"])
+        self.stage = self.home / "stage"
+        self.stage.mkdir()
+        self.enterContext(patch.object(studio.browser, "browser_profile", return_value=(Path("chrome.exe"), self.home / "data")))
+        self.downloads = self.home / "downloads"
+
+    def say(self, window, parts, voices):
+        return self.ask(window, action="speech", model=SPEECH, blocks=parts, voices=voices, stagingDir=str(self.stage))
+
+    def test_a_dialogue_becomes_blocks_and_one_file(self):
+        window = SpeechWindow(self.downloads)
+        parts = [dict(text="甲\r\n一", style="podcast"), dict(text="乙"), dict(text="甲二")]
+        reply = self.say(window, parts, ["kore", None])
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(window.parts, [dict(text="甲\n一", style="Podcast"), dict(text="乙", style=None), dict(text="甲二", style=None)])
+        self.assertEqual(reply["result"]["voices"], ["Kore", "Rami"])
+        self.assertEqual((window.sent, window.saves, self.announced), (1, 1, 1))
+        file = reply["result"]["file"]
+        self.assertEqual((self.stage / file["name"]).read_bytes(), WAV)
+        self.assertEqual(file["sizeBytes"], len(WAV))
+        self.assertEqual(list(self.downloads.iterdir()), [])
+
+    def test_files_of_the_owner_in_the_folder_are_left_alone(self):
+        self.downloads.mkdir()
+        (self.downloads / "own.wav").write_bytes(WAV + b"own")
+        self.assertTrue(self.say(SpeechWindow(self.downloads), [dict(text="甲")], [None])["ok"])
+        self.assertEqual([f.name for f in self.downloads.iterdir()], ["own.wav"])
+
+    def test_a_failed_download_is_asked_for_again_but_never_generated_again(self):
+        for wav in (None, WAV[:10]):
+            window = SpeechWindow(self.downloads, wav=wav)
+            error = self.say(window, [dict(text="甲")], [None])["error"]
+            self.assertEqual((error["code"], error["remoteState"], window.sent, window.saves), ("DOWNLOAD_FAILED", "completed", 1, 2))
+
+    def test_speech_errors_after_run_are_final(self):
+        for step, code, state in [("You've reached your daily limit", "STUDIO_QUOTA_EXHAUSTED", "completed"),
+                                  ("quiet", "STUDIO_EMPTY", "completed"), ("Stop", "REPLY_TIMEOUT", "unknown")]:
+            window = SpeechWindow(self.downloads, steps=[step])
+            error = self.say(window, [dict(text="quota 说明")], [None])["error"]
+            self.assertEqual((error["code"], error["remoteState"], window.sent), (code, state, 1))
+
+    def test_unknown_voices_and_models_send_nothing(self):
+        for window, code in [(SpeechWindow(self.downloads), "UNSUPPORTED_SETTING"),
+                             (SpeechWindow(self.downloads, model=MODEL), "MODEL_UNAVAILABLE")]:
+            error = self.say(window, [dict(text="甲")], ["Nobody"])["error"]
+            self.assertEqual((error["code"], error["remoteState"], window.sent), (code, "notStarted", 0))
+
+
+class ProfileTests(unittest.TestCase):
+    def test_only_the_download_settings_change(self):
+        with tempfile.TemporaryDirectory() as home:
+            profile, folder = Path(home), Path(home) / "downloads"
+            file = profile / "Default" / "Preferences"
+            with self.assertRaises(Failure):
+                studio.save_downloads_to(profile, folder)
+            file.parent.mkdir()
+            file.write_text(json.dumps(dict(own="值", download=dict(extensions_to_open="x"))), encoding="utf-8")
+            studio.save_downloads_to(profile, folder)
+            self.assertEqual(json.loads(file.read_text(encoding="utf-8")),
+                             dict(own="值", download=dict(extensions_to_open="x", default_directory=str(folder), prompt_for_download=False),
+                                  download_bubble=dict(partial_view_enabled=False)))
+            self.assertEqual([f.name for f in file.parent.iterdir()], ["Preferences"])
 
 
 if __name__ == "__main__":
