@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import aistudio as studio
-from aistudio import BUTTON, COMBO, EDIT, LINK, LIST, MENU_ITEM, OPTION, TAB, TEXT, TOOLBAR, Node
+from aistudio import BUTTON, COMBO, EDIT, LINK, LIST, MENU_ITEM, OPTION, SLIDER, SPINNER, TAB, TEXT, TOOLBAR, Node
 from vault import Failure, Vault
 
 MODEL = "gemini-4-hydrogen"
@@ -270,7 +270,8 @@ class FlowTests(WorkerCase):
 
     def test_bad_requests_open_no_browser(self):
         for change in (dict(model="x y"), dict(prompt=" "), dict(thinking="max"), dict(webSearch="on"),
-                       dict(files=["a.txt"]), dict(schema=" "), dict(action="speech"), dict(action="other")):
+                       dict(files=["a.txt"]), dict(schema=" "), dict(systemInstruction=" "), dict(temperature=2.1),
+                       dict(temperature="1"), dict(temperature=True), dict(action="speech"), dict(action="other")):
             reply = studio.process(dict(dict(action="generate", accountId="personal", prompt="a", model=MODEL), **change))
             self.assertEqual(reply["error"]["code"], "INVALID_REQUEST")
 
@@ -332,6 +333,97 @@ class FlowTests(WorkerCase):
                 self.assertEqual((error["code"], error["remoteState"], window.sent), (code, "notStarted", 0))
                 self.assertNotIn("Agree", window.pressed)
         self.assertLess(self.clock, 1000)
+
+
+    def test_instruction_and_temperature_are_set_before_anything_is_sent(self):
+        window = SettingsWindow(["answered"])
+        result = self.ask(window, systemInstruction="只用\r\n英文", temperature=0)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual((window.temperature, window.entry, window.panel, window.sent), (0, studio.INSTRUCTION_TITLE, None, 1))
+        self.assertEqual(window.entries, {"own": "mine", studio.INSTRUCTION_TITLE: "只用\n英文"})
+        # The next one is written over it, and nothing of the owner's is touched.
+        window = SettingsWindow(["answered"], entries=window.entries)
+        self.assertTrue(self.ask(window, systemInstruction="第二次")["ok"])
+        self.assertEqual(window.entries, {"own": "mine", studio.INSTRUCTION_TITLE: "第二次"})
+
+    def test_settings_left_by_an_earlier_visit_are_reset(self):
+        for entry in (None, "own"):
+            window = SettingsWindow(["answered"], temperature=.35, entry=entry)
+            self.assertTrue(self.ask(window)["ok"])
+            self.assertEqual((window.temperature, window.text_in_use(), window.entries["own"]), (1, "", "mine"))
+
+    def test_a_model_without_these_settings_or_a_page_that_ignores_them_sends_nothing(self):
+        for window, fields in [(FakeWindow(["answered"]), dict(temperature=1)), (FakeWindow(["answered"]), dict(systemInstruction="a")),
+                               (SettingsWindow(["answered"], stuck=True), dict(temperature=.5)),
+                               (SettingsWindow(["answered"], stuck=True), dict(systemInstruction="a")),
+                               (SettingsWindow(["answered"], stuck=True, temperature=.35), {})]:
+            with self.subTest(**fields):
+                error = self.ask(window, **fields)["error"]
+                self.assertEqual((error["code"], error["remoteState"], window.sent), ("UNSUPPORTED_SETTING", "notStarted", 0))
+
+
+class SettingsWindow(FakeWindow):
+    """A text page with a temperature and the panel of the system instruction."""
+
+    def __init__(self, steps=(), temperature=1, entries=None, entry=None, stuck=False):
+        super().__init__(steps)
+        self.temperature, self.entry, self.stuck, self.panel = temperature, entry, stuck, None
+        self.entries = entries if entries is not None else {"own": "mine"}
+
+    def text_in_use(self):
+        return self.entries.get(self.entry, "")
+
+    def nodes(self):
+        if self.sent:
+            return super().nodes()
+        if self.panel:
+            return [root(), button("关闭面板", "ms-button-icon"), Node(COMBO, self.entry or "+ Create new instruction"),
+                    *([Node(OPTION, n, cls="mat-mdc-option") for n in (" Create new instruction", *self.entries)]
+                      if self.panel == "list" else []),
+                    Node(EDIT, "标题"), Node(EDIT, "System instructions", cls="in-run-settings")]
+        return [*super().nodes(), button("System instructions", "system-instructions-card"),
+                Node(SLIDER, "Temperature"), Node(SPINNER, "Temperature")]
+
+    def press(self, choose):
+        node = choose(self.nodes()) if not self.sent else None
+        if node and node.name == "System instructions":
+            self.panel = "open"
+        elif node and self.panel and node.type == COMBO:
+            self.panel = "list"
+        elif node and self.panel and node.type == OPTION:
+            if node.name in self.entries:
+                self.entry = node.name
+            elif self.entry:  # as the page does: leaving an entry makes a new one at once
+                self.entry = "Untitled instruction"
+                self.entries[self.entry] = ""
+            self.panel = "open"
+        elif node and node.name == "关闭面板":
+            self.panel = None
+        else:
+            return super().press(choose)
+        return True
+
+    def fill(self, text, box=studio.prompt_box):
+        if box is studio.prompt_box:
+            super().fill(text)
+        elif not self.stuck and box is studio.instruction_title:
+            self.entries[text] = self.entries.pop(self.entry, "")
+            self.entry = text
+        elif not self.stuck:
+            self.entries[self.entry] = text
+
+    def filled(self, box=studio.prompt_box):
+        return super().filled() if box is studio.prompt_box else self.text_in_use() or "System instructions"
+
+    def value(self, box):
+        return self.text_in_use()
+
+    def number(self, choose):
+        return self.temperature
+
+    def slide(self, value, choose):
+        if not self.stuck:
+            self.temperature = value
 
 
 class ToolWindow(FakeWindow):

@@ -38,6 +38,10 @@ const generateSchema = z.strictObject({
   thinking: z.enum(['minimal', 'low', 'medium', 'high', 'extraHigh']).optional()
     .describe('不填用模型自己的默认档；各模型支持的档位不同，不支持时报 UNSUPPORTED_SETTING，不发送'),
   webSearch: z.boolean().optional().describe('联网搜索，不填就是开'),
+  systemInstruction: z.string().max(100_000).refine(filled, '不能为空白').optional()
+    .describe('系统指令：对整个回答的要求，如语气、语言、角色；不填就是没有'),
+  temperature: z.number().min(0).max(2).refine(value => Math.abs(value * 20 - Math.round(value * 20)) < 1e-6, '须是 0.05 的倍数').optional()
+    .describe('温度，0 到 2，步长 0.05，越高越发散；不填用默认的 1。模型没有这项时报 UNSUPPORTED_SETTING，不发送'),
   files: z.array(z.string().max(250).regex(/^[A-Za-z]:[\\/][^"\r\n]+$/)).min(1).max(10).optional()
     .describe('要分析的本机文件，绝对路径；会存进账号的 Google Drive'),
   outputSchema: z.record(z.string(), z.unknown()).optional()
@@ -290,9 +294,10 @@ export function createStudioTools(home, gemini, { spawnProcess = spawn, timeoutM
     group: '对话调研',
     description: '用订阅在 AI Studio 网页的每日额度生成文字，可选模型和思考档位，可附本机文件、可要求按 JSON schema 回答；和 Gemini Apps 的额度分开算，每次都是新对话。',
     inputSchema: generateSchema,
-    async execute({ prompt, model, thinking, webSearch, files, outputSchema }, context) {
+    async execute({ prompt, model, thinking, webSearch, systemInstruction, temperature, files, outputSchema }, context) {
       const result = await work({ action: 'generate', prompt, model, ...(thinking && { thinking }),
-        ...(webSearch !== undefined && { webSearch }), ...(files && { files: files.map(file => resolve(file)) }),
+        ...(webSearch !== undefined && { webSearch }),
+        ...(systemInstruction && { systemInstruction }), ...(temperature !== undefined && { temperature }), ...(files && { files: files.map(file => resolve(file)) }),
         ...(outputSchema && { schema: JSON.stringify(outputSchema) }) },
       isAnswer, context, 'aistudio', files ? longBudgetMs : budgetMs);
       return outputSchema ? { ...result, data: parseData(result.text) ?? null } : result;
