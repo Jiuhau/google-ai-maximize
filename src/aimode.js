@@ -1,5 +1,5 @@
 // The AI Mode pool: questions to the AI Mode of Google Search on the subscription's accounts.
-// The part that talks to Google is direct/aimode.py, not written yet. See docs/aimode.md.
+// The part that talks to Google is direct/aimode.py, which works the web page. See docs/aimode.md.
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -13,19 +13,20 @@ import { refusal } from './refusals.js';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const worker = join(root, 'direct', 'aimode.py');
 const outputLimit = 8 * 1024 * 1024;
-// Ends a worker that hangs. How long AI Mode takes has not been measured.
+// Ends a worker that hangs: it waits at most 3 minutes for a reply, and opens the page before that.
 const budgetMs = 5 * 60_000;
 
 const filled = value => value.trim().length > 0;
+const models = ['Hydrogen', 'Helium', 'Neon', 'Carbon'];
 
 const searchSchema = z.strictObject({
   query: z.string().min(1).max(8000).refine(filled, '不能为空白').describe('要问的问题'),
+  model: z.enum(models).optional().describe('页面上的模型。不填不碰选择器，页面默认 Hydrogen'),
   accountId: z.string().min(1).optional(),
   requestId: z.string().min(1).max(128).refine(filled, '不能为空白').describe('全局唯一，只有重试同一请求时沿用'),
 });
 
 const reasons = {
-  NOT_IMPLEMENTED: '接 Google 的传输层还没有写。',
   LOGIN_REQUIRED: '专用浏览器里的登录已失效，请运行 direct-check.cmd --login 重新登录。',
   ACCOUNT_BUSY: '该账号的专用浏览器或会话正在被别的程序使用，稍后再试。',
   BROWSER_UNAVAILABLE: '专用浏览器没能打开。',
@@ -35,6 +36,7 @@ const reasons = {
   NOT_INSTALLED: '缺少 Python 环境，请运行 uv sync --frozen --project direct --python 3.13。',
   CONSENT_REQUIRED: 'AI Mode 有需要账号本人同意的内容，服务不代点。',
   PAGE_CHANGED: 'Google 的页面或回复和预期不一样，可能改版了。',
+  MODEL_UNAVAILABLE: '没能在页面上选中指定的模型。',
   VERIFICATION_REQUIRED: 'Google 要求人机验证（或提示 unusual traffic）。',
   QUOTA_EXHAUSTED: 'AI Mode 额度用完或被限速。',
   SEARCH_UNANSWERED: 'AI Mode 没有给出回答。',
@@ -70,7 +72,7 @@ const restingNote = pause => `整个池暂停到 ${localTime(pause.until)}，不
 function isAnswer(result) {
   return typeof result?.text === 'string' && filled(result.text) && Array.isArray(result.sources)
     && result.sources.every(source => typeof source?.title === 'string' && typeof source.url === 'string' && /^https?:\/\//.test(source.url))
-    && (result.model === undefined || typeof result.model === 'string' && filled(result.model));
+    && [result.model, result.conversationId].every(value => value === undefined || typeof value === 'string' && filled(value));
 }
 
 function parseReply(line) {
@@ -215,10 +217,11 @@ export function createAiModeTools(home, gemini, { spawnProcess = spawn, timeoutM
         if (known) {
           throw new AiModeError('QUOTA_EXHAUSTED', 'notStarted', undefined, `${accountId} 预计 ${localTime(known)} 恢复。`);
         }
-        const { text, sources, model } = await attempt({ accountId, action: 'search', query: input.query }, context);
+        const { text, sources, model, conversationId } = await attempt({ accountId, action: 'search', query: input.query,
+          ...(input.model && { model: input.model }) }, context);
         noteSuccess(home, accountId);
         return { text, sources: sources.map(({ title, url }) => ({ title, url })), accountId,
-          ...(model && { model }), ...(left.length && { switchedFrom: left }) };
+          ...(model && { model }), ...(conversationId && { conversationId }), ...(left.length && { switchedFrom: left }) };
       } catch (error) {
         if (!(error instanceof AiModeError)) throw error;
         const limit = error.code === 'QUOTA_EXHAUSTED';
@@ -242,7 +245,7 @@ export function createAiModeTools(home, gemini, { spawnProcess = spawn, timeoutM
     name: 'aimode.search',
     pool: 'aimode',
     group: '对话调研',
-    description: '在 Google 搜索的 AI Mode 里提问，返回回答和来源链接，每次都是新提问。传输层还没有接上，现在调用只会报 NOT_IMPLEMENTED。',
+    description: '在 Google 搜索的 AI Mode 里提问，返回回答和来源链接，每次都是新提问，不能追问和附文件。可选模型。百科类问题可能没有来源链接。',
     inputSchema: searchSchema,
     unavailable,
     bind,

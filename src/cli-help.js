@@ -186,10 +186,11 @@ const guides = {
     examples: { image: { requestId: 'studio-image-001', prompt: '一只在窗台上睡觉的橘猫，水彩风', aspectRatio: '16:9', resolution: '1K' } },
   },
   'aimode.search': {
-    time: '没有数据，接 Google 的传输层还没有接上。',
-    ids: '回答在 result.text，链接在 result.sources，实际用的账号在 result.accountId。每次都是新提问，不能追问；返回的 id 是任务号。',
-    fields: { query: '要问的问题，最多 8000 字符' },
-    examples: { search: { requestId: 'aimode-001', query: '光合作用的主要产物是什么' } },
+    time: '实测简单问题约 10 秒，要给来源的问题或选 Neon 约 40 秒；最长等 3 分钟回答。',
+    ids: '回答在 result.text，链接在 result.sources（可能是空的），实际用的账号在 result.accountId。每次都是新提问，不能追问；返回的 id 是任务号，result.conversationId 是 Google 那边这条对话的标识。',
+    fields: { query: '要问的问题，最多 8000 字符', model: '页面上的模型。不填不碰选择器，页面默认 Hydrogen' },
+    examples: { search: { requestId: 'aimode-001', query: '光合作用的主要产物是什么' },
+      model: { requestId: 'aimode-002', query: '潮汐是怎样形成的？请附上可查证的来源链接', model: 'Neon' } },
   },
   'gemini.chat': {
     time: '10–60 秒。',

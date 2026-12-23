@@ -618,18 +618,19 @@ scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结
 
 ## aimode.search
 
-在 Google 搜索的 AI Mode 里提问，返回回答和来源链接，每次都是新提问。传输层还没有接上，现在调用只会报 NOT_IMPLEMENTED。耗时：没有数据，接 Google 的传输层还没有接上。
+在 Google 搜索的 AI Mode 里提问，返回回答和来源链接，每次都是新提问，不能追问和附文件。可选模型。百科类问题可能没有来源链接。耗时：实测简单问题约 10 秒，要给来源的问题或选 Neon 约 40 秒；最长等 3 分钟回答。
 
-回答在 result.text，链接在 result.sources，实际用的账号在 result.accountId。每次都是新提问，不能追问；返回的 id 是任务号。
+回答在 result.text，链接在 result.sources（可能是空的），实际用的账号在 result.accountId。每次都是新提问，不能追问；返回的 id 是任务号，result.conversationId 是 Google 那边这条对话的标识。
 
 | 操作 | 必填 | 可选 |
 | --- | --- | --- |
-| `run` | `query`、`requestId` | `accountId` |
+| `run` | `query`、`requestId` | `model`、`accountId` |
 
 | 字段 | 取值 | 说明 |
 | --- | --- | --- |
 | `query` | 文本 | 要问的问题，最多 8000 字符 |
 | `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `model` | 只能是 Hydrogen / Helium / Neon / Carbon | 页面上的模型。不填不碰选择器，页面默认 Hydrogen |
 | `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
 
 ```powershell

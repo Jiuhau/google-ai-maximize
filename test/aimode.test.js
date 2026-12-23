@@ -47,7 +47,7 @@ const script = `
     if (how === 'LIAR') return error('PAGE_CHANGED', 'notStarted', 'x');
     if (how === 'NEW') return error('SOMETHING_NEW', 'completed', 'words of its own');
     const sources = how === 'BARE' ? [] : [{ title: '甲', url: how === 'BADLINK' ? 'javascript:x' : 'https://a.example/1', extra: 1 }];
-    end({ ok: true, result: { text: how === 'BLANK' ? ' ' : '好', sources, ...(how === 'MODEL' && { model: 'made-up-model' }), extra: 1 } });
+    end({ ok: true, result: { text: how === 'BLANK' ? ' ' : '好', sources, ...(how === 'MODEL' && { model: 'made-up-model' }), ...(how === 'THREAD' && { conversationId: 'made-up-thread' }), extra: 1 } });
   });
 `;
 
@@ -162,11 +162,14 @@ test('one query runs one worker and returns what the tool promises', async t => 
   assert.equal(f.spawned.length, 1);
   assert.equal((await f.done(await f.ask('a=MODEL'))).result.model, 'made-up-model');
   assert.deepEqual((await f.done(await f.ask('a=BARE'))).result.sources, []);
+  assert.equal((await f.done(await f.ask('a=THREAD'))).result.conversationId, 'made-up-thread');
+  await f.done(await f.ask('带模型', { model: 'Neon' }));
+  assert.equal(f.requests().at(-1).model, 'Neon');
 });
 
 test('only the published fields are taken', async t => {
   const f = fixture(t);
-  for (const fields of [{ model: 'x' }, { conversationId: 'x' }, { files: ['C:/a.png'] }, { requestId: '' }, { query: ' ' },
+  for (const fields of [{ model: 'x' }, { model: 'neon' }, { conversationId: 'x' }, { files: ['C:/a.png'] }, { requestId: '' }, { query: ' ' },
     { query: 'x'.repeat(8001) }]) {
     await assert.rejects(f.ask('问', fields), { statusCode: 400 });
   }
@@ -339,7 +342,8 @@ test('the command line and MCP reach the tool through the service', async t => {
   await f.cli('aimode-on', 'a');
   assert.equal((await row()).effective, true);
   const listed = (await client.listTools()).tools.find(tool => tool.name === 'aimode.search');
-  assert.deepEqual(Object.keys(listed.inputSchema.properties).sort(), ['accountId', 'query', 'requestId']);
+  assert.deepEqual(Object.keys(listed.inputSchema.properties).sort(), ['accountId', 'model', 'query', 'requestId']);
+  assert.deepEqual(listed.inputSchema.properties.model.enum, ['Hydrogen', 'Helium', 'Neon', 'Carbon']);
   assert.deepEqual(listed.inputSchema.required.sort(), ['query', 'requestId']);
   const task = await command(f.home, ['run', 'aimode.search', '-', '--wait'], JSON.stringify({ requestId: 'cli-1', query: '问' }));
   assert.equal(task.status, 'succeeded', task.error);
@@ -354,10 +358,10 @@ test('the command line and MCP reach the tool through the service', async t => {
 const python = process.env.GAM_DIRECT_PYTHON || fileURLToPath(new URL('../direct/.venv/Scripts/python.exe', import.meta.url));
 const skip = !existsSync(python) && 'no direct/.venv; set GAM_DIRECT_PYTHON to run it';
 
-test('the real worker answers that the transport is not written', { skip }, async t => {
+test('the real worker sends nothing for an account that never signed in', { skip }, async t => {
   const f = fixture(t, ['a'], { spawnProcess: spawn });
-  const task = await f.done(await f.ask('问'));
+  const task = await f.done(await f.ask('问', { model: 'Carbon' }));
   assert.equal(task.status, 'failed');
   assert.equal(task.remoteState, 'notStarted');
-  assert.match(task.error, /^NOT_IMPLEMENTED: .*没有发送/);
+  assert.match(task.error, /^LOGIN_REQUIRED: .*没有发送/);
 });
