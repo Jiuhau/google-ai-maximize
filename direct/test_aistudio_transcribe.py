@@ -29,7 +29,7 @@ class TranscribeWindow:
                  on=("Speaker labels", "Smart transcription"), words=True, names=True, model=MODEL):
         self.steps, self.tokens, self.upload, self.key, self.words, self.names, self.model = list(steps), tokens, upload, key, words, names, model
         self.on, self.chosen, self.listed, self.file, self.reads = set(on), {"Detect"}, False, None, 0
-        self.sent, self.pressed, self.opened = 0, [], None
+        self.sent, self.pressed, self.opened = 0, [], []
 
     def settings(self):
         shown = [Node(COMBO, ", ".join(sorted(self.chosen)), cls="mat-mdc-select mat-mdc-select-multiple"),
@@ -50,8 +50,8 @@ class TranscribeWindow:
                 return [root(), *asked]
             if step != "done":
                 return step if isinstance(step, list) else [root(), *asked, *reply(Node(TEXT, step))]
-            bubble = [Node(26, "Word timestamps", cls="stt-word-timestamps-popover"),
-                      *(Node(TEXT, part) for pair in SPOKEN[self.opened][2] for part in pair)] if self.opened is not None else []
+            bubble = [n for i in self.opened for n in (Node(26, "Word timestamps", cls="stt-word-timestamps-popover"),
+                                                       *(Node(TEXT, part) for pair in SPOKEN[i][2] for part in pair))]
             inside = [n for clock, name, words in SPOKEN
                       for n in (times(clock), *([Node(TEXT, name)] if self.names else []), Node(TEXT, "".join(w for _, w in words)))]
             return [root(), *bubble, Node(TEXT, "cookies"), *asked, *reply(*inside)]
@@ -84,7 +84,8 @@ class TranscribeWindow:
             self.sent += 1
         elif studio.has(node, "stt-time-range") and self.words:
             index = [clock for clock, *_ in SPOKEN].index(node.name)
-            self.opened = None if self.opened == index else index
+            # A bubble stays until its own time range is pressed again.
+            self.opened = [i for i in self.opened if i != index] if index in self.opened else [*self.opened, index]
         elif node.name == "Decline":
             self.steps.pop(0)
         return True

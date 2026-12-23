@@ -6,12 +6,12 @@
 | --- | --- |
 | `aistudio.generate` | 生成文字，可选模型和思考档位；可以附本机文件，可以要求按 JSON schema 回答 |
 | `aistudio.speech` | 把文字读成 WAV 音频，单人或两人对话 |
+| `aistudio.transcribe` | 把长音频转成带时间戳的文字，可区分说话人 |
 
 - 每次都是新对话，不能接着聊。账号没有开启“保存到 Google Drive”时是临时对话，不留历史；本人开启过的话，对话会存进自己的 Drive。**附上的文件一定会存进 Drive**，这是网页的规则。
 - 用程序操作网页不是 Google 支持的用法，账号可能被限制或封停。开通前自行判断。
 - Google 那边偶尔会临时拒绝，见[实测记录](#实测记录)。
 - 网页改版后可能失效，届时报 `PAGE_CHANGED`，不会乱点。
-- 长音视频转写还没有做，见[还没有的](#还没有的)。
 
 ## 开通
 
@@ -81,6 +81,34 @@ MCP 里的工具名是 `aistudio_speech`。字段见[字段表](cli-tools.md#ais
 - 风格只有网页的五种：`whisper` 耳语、`friendly` 亲切、`narration` 旁白、`promote` 推销、`podcast` 播客。网页上手写风格说明那一栏要按真实的回车键才生效，后台操作做不到，所以不支持。想要叹气、停顿这类效果，在文字里插英文标记，如 `<sigh>`。
 - 可选声音（2026-12-23，大小写不限）：Achernar、Achird、Algenib、Algieba、Alnilam、Aoede、Arlo、Autonoe、Bodi、Brio、Callirrhoe、Charon、Cleo、Cruz、Daro、Despina、Elio、Enceladus、Enya、Enzo、Erinome、Fenrir、Finn、Fola、Gacrux、Gero、Hali、Iapetus、Jett、Jori、Kira、Knox、Koda、Kore、Laomedeia、Leda、Lora、Ludo、Lumi、Mako、Milo、Neno、Nika、Nyla、Olin、Orus、Puck、Pulcherrima、Rami、Rasalgethi、Riko、Rina、Sadachbia、Sadaltager、Sami、Schedar、Sola、Sulafat、Tari、Tavi、Tova、Umbriel、Varo、Veda、Vindemiatrix、Zali、Zeno、Zephyr、Zubenelgenubi、Zuri。
 
+## 长音频转写
+
+```powershell
+'{"requestId":"transcribe-001","file":"D:/录音/会议.mp3","speakers":true}' | node src/main.js run aistudio.transcribe - --wait
+```
+
+MCP 里的工具名是 `aistudio_transcribe`。字段见[字段表](cli-tools.md#aistudiotranscribe)。和附文件一样，本人要先同意一次[上传声明](#开通)，音频会存进账号的 Drive。
+
+- **长度上限（官方文档写的）**：8 小时；区分说话人时 15 分钟、最多 8 个人。网页读完文件后按它数出的 token 算时长（每秒 32 个），超了报 `UNSUPPORTED_SETTING`，不发送，但文件已经传进 Drive。
+- **只收音频**：wav、mp3、m4a、aac、aiff、flac、ogg、opus，在提交时按扩展名检查。网页会不声不响地忽略 mp4 和 webm，所以视频要先抽出音轨，比如 `ffmpeg -i 视频.mp4 -vn -c:a copy 音频.m4a`。单个文件最大 2 GB，取自官方接口文档；网页自己的上限没有公布，实际传过最大的是 172 MB。
+- 上传最多等 20 分钟。转写最多等 5 分钟加音频时长的十分之一，超时报 `TRANSCRIPT_TIMEOUT`，结果取不回来。
+- 语言填 `languages`，可以多个，不填自动识别。
+- 网页还有整理成文（Smart transcription）和自定义词汇。前者不能和时间戳、区分说话人同用，服务每次都关掉；后者没有做。
+
+结果字段：
+
+| 字段 | 含义 |
+| --- | --- |
+| `text` | 全文，不含时间和说话人 |
+| `segments` | 分段，每项有 `start`、`end`（秒）、`text`，区分说话人时还有 `speaker`（`Speaker 0`、`Speaker 1`……） |
+| `artifacts` | `transcript.txt` 是每段一行、带时间和说话人的文字；`words.json` 是逐词（中文是逐字）的起止时间，精确到 0.1 秒，关掉 `wordTimestamps` 时没有 |
+| `audioSeconds` | 网页读到的音频时长 |
+| `segmentsWithoutWords` | 只在有几段没拿到逐词时间时出现，值是段数；全文不受影响 |
+
+- 区分说话人时一段是一个人连着说的话，起止时间是整秒。不区分时网页只给一整段，服务按逐词时间切成句子；所以这时关掉 `wordTimestamps`，就只有一整段。
+- 音频很长时 `text` 和 `segments` 会很大，读 `transcript.txt` 更方便。
+- 可选语言（2026-12-23，大小写不限）：English、Afrikaans、Akan、Albanian、Amharic、Arabic、Armenian、Azerbaijani、Basque、Belarusian、Bengali、Bulgarian、Burmese、Catalan、Chinese (Simplified)、Chinese (Traditional)、Croatian、Czech、Danish、Dutch、Estonian、Farsi、Filipino、Finnish、French、Galician、Georgian、German、Greek、Gujarati、Hausa、Hebrew、Hindi、Hungarian、Icelandic、Indonesian、Italian、Japanese、Javanese、Kannada、Kazakh、Khmer、Kinyarwanda、Korean、Lao、Latvian、Lithuanian、Macedonian、Malay、Malayalam、Marathi、Mongolian、Nepali、Norwegian、Polish、Portuguese (Brazil)、Portuguese (Portugal)、Punjabi、Romanian、Russian、Serbian、Sindhi、Sinhala、Slovak、Slovenian、Spanish、Sundanese、Swahili、Swedish、Tamil、Telugu、Thai、Turkish、Ukrainian、Urdu、Uzbek、Vietnamese、Zulu。
+
 ## 额度和扣费
 
 - **查不到剩余额度。** AI Studio 只在用完时提示，所以这个池不要求额度数字，这是和其他工具不同的例外。`tools` 里各账号的余量是 Gemini Apps 的，和这里无关。
@@ -101,6 +129,7 @@ MCP 里的工具名是 `aistudio_speech`。字段见[字段表](cli-tools.md#ais
 | `DOWNLOAD_FAILED` | 音频生成了，但没能下载保存。额度已经用掉，服务没有办法再取 |
 | `STUDIO_ERROR`、`STUDIO_EMPTY` | 页面报错，或停下来却没有结果 |
 | `STUDIO_UNCONFIRMED`、`REPLY_TIMEOUT` | 点了运行但没能确认结果，或 10 分钟没写完 |
+| `TRANSCRIPT_TIMEOUT` | 发了，到时限还没有转写完 |
 
 ## 实测记录
 

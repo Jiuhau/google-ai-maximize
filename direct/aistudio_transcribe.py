@@ -110,20 +110,21 @@ def replied(nodes):
     return bool(turns) and studio.strip(turns[-1]) < len(turns[-1])
 
 
-def popover(nodes):
-    """The words with their times in the bubble that a time range opens."""
-    start = next((i for i, n in enumerate(nodes) if has(n, "stt-word-timestamps-popover")), None)
-    if start is None:
-        return []
-    words = []
-    inside = iter(nodes[start + 1:])
-    for node in inside:
-        times = node.type == TEXT and span(node.name)
-        word = next(inside, None) if times else None
-        if not word or word.type != TEXT:
-            break
-        words.append(dict(start=times[0], end=times[1], text=word.name))
-    return words
+def bubbles(nodes):
+    """The words with their times in every bubble that a time range opened: one may outlast the next."""
+    found = []
+    for start in (i for i, n in enumerate(nodes) if has(n, "stt-word-timestamps-popover")):
+        words = []
+        inside = iter(nodes[start + 1:])
+        for node in inside:
+            times = node.type == TEXT and span(node.name)
+            word = next(inside, None) if times else None
+            if not word or word.type != TEXT:
+                break
+            words.append(dict(start=times[0], end=times[1], text=word.name))
+        if words:
+            found.append(words)
+    return found
 
 
 def bare(text):
@@ -293,17 +294,24 @@ def transcribe(window, before, length):
 def read_words(window, found):
     """The words of each segment with their times, or None where the page does not show them."""
     deadline = time.monotonic() + WORDS_SECONDS
-    words = []
+    words, failures = [], 0
     for index, segment in enumerate(found):
         nth = lambda nodes: next(iter([n for n in studio.answer(nodes) if has(n, "stt-time-range")][index:index + 1]), None)
-        shown = lambda: (w := popover(window.nodes())) and bare("".join(x["text"] for x in w)) == bare(segment["text"]) \
-            and segment["start"] - 1 <= w[0]["start"] <= segment["end"] + 1 and w
+
+        def shown():
+            return next((own for own in bubbles(window.nodes())
+                         if bare("".join(word["text"] for word in own)) == bare(segment["text"])
+                         and segment["start"] - 1 <= own[0]["start"] <= segment["end"] + 1), None)
         got = None
         for _ in range(2):
-            if time.monotonic() < deadline and not got:
+            # When two segments failed, the others will too, and the account is kept waiting.
+            if not got and failures < 2 and time.monotonic() < deadline:
                 studio.attempt(window, nth)
-                got = wait_for(shown, min(20 + len(segment["text"]) / 500, max(0, deadline - time.monotonic())), every=.2)
-        words.append(got or None)
+                got = wait_for(shown, min(5 + len(segment["text"]) / 300, max(0, deadline - time.monotonic())), every=.2)
+        failures = 0 if got else failures + 1
+        if got and index + 1 < len(found):
+            studio.attempt(window, nth)  # closes it again
+        words.append(got)
     return words
 
 
