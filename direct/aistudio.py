@@ -175,6 +175,26 @@ def notice(nodes, before=frozenset(), replied=False):
     return None
 
 
+def told(seen, partial=False):
+    """The failure for a notice after Run. `partial` when something was generated all the same:
+    then the limit of one account is no reason to send the request again with another."""
+    failure = Failure(seen[0], seen[1], "completed")
+    if partial:
+        failure.error["partial"] = True
+    return failure
+
+
+def unexpected(nodes, began=False):
+    """The failure for a dialog after Run. The one about the limit stands in the way of the request,
+    unless the reply had begun by then."""
+    title = dialog(nodes)
+    if not began and dict(NOTICES)["STUDIO_QUOTA_EXHAUSTED"].search(title.name):
+        # The time it is over may stand below the title.
+        rest = [n.name for n in nodes[nodes.index(title) + 1:] if n.type == TEXT]
+        return told(("STUDIO_QUOTA_EXHAUSTED", clean(" ".join([title.name, *rest]))))
+    return Failure("STUDIO_UNCONFIRMED", "页面弹出了不认识的窗口：" + clean(title.name), "unknown")
+
+
 def said(turn):
     """The words of a turn, with its sources. An error card has no such text of its own."""
     start = next((i for i, n in enumerate(turn) if has(n, "markdown-wrapper")), None)
@@ -798,10 +818,11 @@ def follow(window, before, look, settled):
     if not window.press(run_button):
         raise Failure("STUDIO_UNCONFIRMED", "没有确认运行按钮是否按下。", "unknown")
     started = time.monotonic()
-    last, quiet, finished = None, 0, 0
+    last, quiet, finished, began = None, 0, 0, False
     while True:
         time.sleep(.5)
         nodes = window.nodes()
+        began = began or bool(turns(nodes, "model"))
         elapsed = time.monotonic() - started
         problem = blocked(nodes)
         if problem:
@@ -812,7 +833,7 @@ def follow(window, before, look, settled):
         if declines_drive(nodes):
             attempt(window, declines_drive)
         elif dialog(nodes):
-            raise Failure("STUDIO_UNCONFIRMED", "页面弹出了不认识的窗口：" + clean(dialog(nodes).name), "unknown")
+            raise unexpected(nodes, began)
         elif run_button(nodes) and not running(nodes):
             state = look(nodes, known)
             quiet, last = quiet + 1 if state == last else 0, state
@@ -838,7 +859,7 @@ def generate(window, before):
         if text and not laid_out and switch_raw(window, False):
             return True
         if seen:
-            raise Failure(seen[0], seen[1], "completed")
+            raise told(seen, partial=bool(text and laid_out))
         if elapsed > START_SECONDS:
             if not turns(nodes, "user"):
                 raise Failure("STUDIO_UNCONFIRMED", "按下运行后页面没有出现这条消息。", "unknown")

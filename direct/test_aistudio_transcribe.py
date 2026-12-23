@@ -186,6 +186,7 @@ class TranscribeTests(WorkerCase):
             window = TranscribeWindow(steps=[step])
             error = self.hear(window)["error"]
             self.assertEqual((error["code"], error["remoteState"], window.sent), (code, state, 1))
+            self.assertNotIn("partial", error)
 
     def test_bad_requests_open_no_browser(self):
         for change in (dict(file="a.wav"), dict(speakers="yes"), dict(languages=[]), dict(stagingDir="x"), dict(action="generate")):

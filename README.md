@@ -53,7 +53,7 @@ node src/main.js tools --available
 - 代理取 `GAM_PROXY`（未设置时沿用 `HTTPS_PROXY`）；`direct-check.cmd` 在未设置时默认 `http://127.0.0.1:7897`，不用代理或端口不同请先设 `GAM_PROXY`。
 - 会话过期时服务从专用浏览器目录无界面重取，仍失败才报 `LOGIN_REQUIRED`，这时重新登录。
 - 详见[直连账号管理](docs/direct-accounts.md)和[直连说明](docs/direct-sdk.md)。登录自启和接入各 AI 客户端见[正式开通](docs/release-direct.md)。
-- 要用 AI Studio 的网页额度，账号启用后由本人在终端再跑一条 `node src/accounts-cli.js aistudio-setup personal`：它把要同意的内容原文列出来，本人输入 YES 才替你点。可选，先看[说明](docs/aistudio.md#开通)。
+- 要用 AI Studio 的网页额度，账号启用后由本人在终端再跑一条 `node src/accounts-cli.js aistudio-setup personal`：它把要同意的内容原文列出来，本人输入 YES 才替你点。可选，先看[说明](docs/aistudio.md#开通)。可以开通几个账号，服务自己挑空闲、能做的那个，额度用完自动换下一个，见[多个账号](docs/aistudio.md#多个账号)。
 - 建提醒（`gemini.schedule`）另需账号关联 Google Tasks，可选，授权范围很大，先看[说明](docs/accounts.md#首次使用前的准备)。
 
 ## 用命令行
@@ -104,7 +104,7 @@ args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
 
 | 工具 | 交付物和限制 |
 | --- | --- |
-| AI Studio 文字生成 `aistudio.generate` | Markdown 文本，可选模型、思考档位和联网搜索；可附本机文件、可按 JSON schema 回答 |
+| AI Studio 文字生成 `aistudio.generate` | Markdown 文本，可选模型（Carbon 要 Ultra 账号）、思考档位和联网搜索；可附本机文件、可按 JSON schema 回答 |
 | AI Studio 视频 `aistudio.video` | 3–15 秒带声音的 MP4，可附参考图，可选比例和分辨率；本人要先开启“保存到 Google Drive” |
 | AI Studio 语音合成 `aistudio.speech` | WAV 音频，单人或两人对话，可选声音和风格，一次最多约 11 分钟 |
 | AI Studio 音乐 `aistudio.music` | MP3 歌曲或纯音乐，时长和歌词写在描述里，旧模型可以分段编曲 |

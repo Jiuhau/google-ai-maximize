@@ -39,7 +39,42 @@ node src/main.js tools --available                # 应看到 aistudio.generate�
 - **日常请求什么都不会替你同意。** 遇到条款或声明就报 `CONSENT_REQUIRED`，错误里写明要跑的命令。
 - Google 登录、密码和验证码始终由本人在专用浏览器里输入，见 README 的登录步骤。
 
-同一时间只有一个账号给 AI Studio 用，对另一个账号跑 `aistudio-setup` 会换过去。已经开通的账号之间切换用 `aistudio-on <账号别名>`，不打开网页，也不验证。`aistudio-off` 关闭；临时停用也可以用 `tool <工具名> off` 或 `pool aistudio off`。没有指定账号时工具不出现在可用清单里。
+开通成功的账号加进 AI Studio 的账号清单，排在已有账号后面。`aistudio-off` 关闭整个池（清空清单）；临时停用也可以用 `tool <工具名> off` 或 `pool aistudio off`。清单空着时工具不出现在可用清单里。
+
+## 多个账号
+
+```powershell
+node src/accounts-cli.js aistudio-on personal ultra  # 整份清单，按这个顺序；只写一个就只用一个
+node src/accounts-cli.js aistudio-status             # 各账号现在能不能用，不用开服务
+node src/main.js tools                               # 同样的内容在 pools 里 aistudio 的 accounts
+```
+
+`aistudio-on` 不打开网页，也不验证，服务运行时就能改，马上生效。
+
+**挑哪个账号：** 按清单顺序找能做这件事的，有空闲的优先；都在忙就两边排队，谁先空出来用谁。所以两个账号能同时各跑一个请求，同一个账号仍然一个一个来。排队时 `queueReason` 写着在等哪些账号。
+
+**不挑哪个账号**，按服务记下的情况：
+
+| 记下的事 | 什么时候记 | 记多久 |
+| --- | --- | --- |
+| 额度用完 | 页面说额度用完（`STUDIO_QUOTA_EXHAUSTED`） | 到页面写的重置时间；没写就到下一个太平洋时间零点 |
+| 用不了某个模型 | 打开后页面没有切到这个模型（`MODEL_UNAVAILABLE`） | 7 天，之后再试一次 |
+| 不能做视频 | 页面提示 Temporary Chat is not supported，也就是没开“保存到 Google Drive” | 7 天，之后再试一次 |
+
+记录在数据目录的 `aistudio-notes.json`，重启后还在。账号做成一次，相应的记录就取消。想马上重新试（比如刚升级了订阅、刚开了 Drive），再跑一次 `aistudio-on`，清单里各账号的记录全部清掉。
+
+**换号重发只有这几种情况**，每个账号最多一次：
+
+- 页面明确说额度用完，而且一个字都没生成。已经写出一部分才用完的不换。
+- 还没发送就确定这个账号做不了：用不了这个模型，或者不能做视频。
+
+其他失败一律不换号、不重发，包括结果不明（`unknown`）、超时、`PERMISSION_DENIED`、service is unavailable、账号正忙和要本人同意的条款。换号后要排另一个账号的队，这时任务回到 `queued`，取消的话就没有发送。
+
+清单里有两个以上账号时，结果多两个字段：`accountId` 是最后用的账号；`switchedFrom` 只在换过号时有，按顺序列出放弃的账号和原因。失败时错误里也写明换过哪些号。所有账号都不行时直接拒绝，不建任务，错误里逐个写原因。
+
+- **指定了 `accountId` 就只用它**：不看上面的记录，也不换号。
+- 清单只有一个账号时也不看记录，每次都照常打开网页试，结果字段和以前一样。
+- 额度是按账号记的，不分工具。网页会不会给视频、图片单独设上限，没有查到；真有的话，用完一项会让整个账号歇到重置，可以指定 `accountId` 照常用其他工具。
 
 ## 生成文字
 
@@ -53,11 +88,12 @@ MCP 里的工具名是 `aistudio_generate`。字段见[字段表](cli-tools.md#a
 | 模型 | 可选思考档位 |
 | --- | --- |
 | `gemini-4-hydrogen`（默认）、`gemini-4-neon` | `low`、`medium`、`high`、`extraHigh` |
+| `gemini-4-carbon`（要 Ultra 账号） | `low`、`medium`、`high` |
 | `gemini-helium` | `minimal`、`low`、`medium`、`high`、`extraHigh` |
 | `gemini-3.8-flash`、`gemini-3.1-pro-preview` | `low`、`medium`、`high` |
 | `gemini-3.5-flash-lite`、`gemini-3.1-flash-lite`、`gemini-3-flash-preview` | `minimal`、`low`、`medium`、`high` |
 
-档位是 2026-12-23 在 Pro 账号的页面上看到的。不填 `thinking` 用模型自己的默认档。`webSearch` 不填就是开：页面会记住上次的开关，所以服务每次都重新设一遍。
+档位是 2026-12-23 在 Pro 账号的页面上看到的，Carbon 是在 Ultra 账号上看到的。不填 `thinking` 用模型自己的默认档。`webSearch` 不填就是开：页面会记住上次的开关，所以服务每次都重新设一遍。
 
 结果字段：
 
@@ -204,12 +240,12 @@ MCP 里的工具名是 `aistudio_image`。字段见[字段表](cli-tools.md#aist
 ## 额度和扣费
 
 - **查不到剩余额度。** AI Studio 只在用完时提示，所以这个池不要求额度数字，这是和其他工具不同的例外。`tools` 里各账号的余量是 Gemini Apps 的，和这里无关。
-- 用完或被限速时任务失败，错误码 `STUDIO_QUOTA_EXHAUSTED`，附页面原话。
+- 用完或被限速时报 `STUDIO_QUOTA_EXHAUSTED`，附页面原话。登记了几个账号时先自动换号，见[多个账号](#多个账号)。
 - 页面显示“No API key selected”才会发送。选了付费 API 密钥就报 `PAID_KEY`，不发送。
 
 ## 失败时
 
-每个请求最多点一次运行，失败后不自动重发。`remoteState` 说明发没发出去：`notStarted` 没有发；`completed` 发了，页面给出了明确的失败；`unknown` 发了但没拿到结果。`unknown` 的结果服务没有办法取回，要不要用新的 `requestId` 再问由你决定。
+每个请求在一个账号上最多点一次运行，失败后不自动重发，唯一的例外是登记了几个账号时的[换号](#多个账号)。`remoteState` 说明发没发出去：`notStarted` 没有发；`completed` 发了，页面给出了明确的失败；`unknown` 发了但没拿到结果。`unknown` 的结果服务没有办法取回，要不要用新的 `requestId` 再问由你决定。
 
 | 错误码 | 含义 |
 | --- | --- |

@@ -481,7 +481,7 @@ scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结
 | --- | --- | --- |
 | `prompt` | 文本 | 要 AI Studio 做什么，最多 10 万字符 |
 | `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
-| `model` | 只能是 gemini-4-hydrogen / gemini-helium / gemini-4-neon / gemini-3.8-flash / gemini-3.5-flash-lite / gemini-3.1-pro-preview / gemini-3.1-flash-lite / gemini-3-flash-preview | 模型，默认 gemini-4-hydrogen |
+| `model` | 只能是 gemini-4-hydrogen / gemini-4-carbon / gemini-helium / gemini-4-neon / gemini-3.8-flash / gemini-3.5-flash-lite / gemini-3.1-pro-preview / gemini-3.1-flash-lite / gemini-3-flash-preview | 模型，默认 gemini-4-hydrogen；gemini-4-carbon 要 Ultra 账号，没有这样的账号时报错，不发送 |
 | `thinking` | 只能是 minimal / low / medium / high / extraHigh | 思考档位，不填用模型默认；模型不支持该档位时报错并列出支持的 |
 | `webSearch` | true / false | 联网搜索，不填就是开 |
 | `files` | 数组（每项文本，1–10 项） | 要分析的本机文件，绝对路径。单个最多 100 MB，PDF 最多 50 MB；会存进账号的 Google Drive。本人要先在网页上同意一次上传声明 |

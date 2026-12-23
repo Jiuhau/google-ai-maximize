@@ -251,6 +251,22 @@ class FlowTests(WorkerCase):
                 error = self.ask(window)["error"]
                 self.assertEqual((error["code"], error["remoteState"], window.sent), (code, state, 1))
 
+    def test_only_a_limit_that_left_nothing_behind_is_no_part_of_a_reply(self):
+        limit = [root(), Node(TEXT, "Quota limit reached, change access method to continue", cls="mat-mdc-dialog-title"),
+                 Node(TEXT, "Resets in 3 hours"), button("Close", "ms-button-primary")]
+        other = [root(), Node(TEXT, "Something new", cls="mat-mdc-dialog-title")]
+        begun = page(ASKED, turn("model", Node(TEXT, "标")), run="Stop")
+        used_up = Node(TEXT, "You've reached your daily limit")
+        cases = [([limit], "STUDIO_QUOTA_EXHAUSTED", "completed", None), ([page(ASKED, run="Stop"), limit], "STUDIO_QUOTA_EXHAUSTED", "completed", None),
+                 ([begun, limit], "STUDIO_UNCONFIRMED", "unknown", None), ([other], "STUDIO_UNCONFIRMED", "unknown", None),
+                 ([page(ASKED, reply(used_up))], "STUDIO_QUOTA_EXHAUSTED", "completed", None),
+                 ([page(ASKED, [*reply(LAID_OUT, Node(TEXT, "写了一半")), used_up])], "STUDIO_QUOTA_EXHAUSTED", "completed", True)]
+        for steps, code, state, partial in cases:
+            window = FakeWindow(steps)
+            error = self.ask(window)["error"]
+            self.assertEqual((error["code"], error["remoteState"], error.get("partial"), window.sent), (code, state, partial, 1))
+        self.assertIn("Resets in 3 hours", self.ask(FakeWindow([limit]))["error"]["message"])
+
     def test_nothing_is_sent_when_the_page_is_not_as_asked(self):
         cases = [(dict(key="My key"), {}, "PAID_KEY"), (dict(model="gemini-helium"), {}, "MODEL_UNAVAILABLE"),
                  (dict(levels=("Low",)), dict(thinking="extraHigh"), "UNSUPPORTED_SETTING"),

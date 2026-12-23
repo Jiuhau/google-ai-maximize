@@ -5,21 +5,27 @@ import { pathToFileURL } from 'node:url';
 import { manageAccounts, OnboardError } from './gemini/onboard.js';
 import { accountReader } from './gemini/access/accounts.js';
 import { definitions } from './gemini/contracts.js';
-import { setStudioAccount } from './aistudio.js';
+import { forgetNotes, setStudioAccounts, studioAccounts, studioStatus } from './aistudio-accounts.js';
 import { runStudioSetup } from './aistudio-setup.js';
 import { dataHome } from './data-home.js';
 
-const usage = 'Usage: accounts-cli.js list | add <alias> --browser <unique-label> [--profile 0] | direct-check <alias> | direct-add <alias> | check <alias> | enable <alias> | disable <alias> | tasks-connect <alias> | tasks-reset <alias> | prioritize <alias> | aistudio-setup <alias> | aistudio-on <alias> | aistudio-off | accept <alias> <tool> <operation> --record <reference> | revoke <alias> <tool> <operation>';
+const usage = 'Usage: accounts-cli.js list | add <alias> --browser <unique-label> [--profile 0] | direct-check <alias> | direct-add <alias> | check <alias> | enable <alias> | disable <alias> | tasks-connect <alias> | tasks-reset <alias> | prioritize <alias> | aistudio-setup <alias> | aistudio-on <alias> [<alias>...] | aistudio-status | aistudio-off | accept <alias> <tool> <operation> --record <reference> | revoke <alias> <tool> <operation>';
 
 // Its own small file, read on every use: works while the service runs.
-async function manageStudio(home, id, setup) {
-  if (id !== undefined && !accountReader(home, definitions)().accounts.some(a => a.id === id && a.transport === 'gemini-webapi' && a.enabled)) {
-    throw new OnboardError('AI Studio needs an enabled account with a dedicated SDK login.');
+async function manageStudio(home, action, ids, setup) {
+  const usable = id => accountReader(home, definitions)().accounts.some(a => a.id === id && a.transport === 'gemini-webapi' && a.enabled);
+  if (action === 'aistudio-status') return { aistudio: studioStatus(home, usable) };
+  if (!ids.every(usable)) throw new OnboardError('AI Studio needs an enabled account with a dedicated SDK login.');
+  if (action === 'aistudio-setup') {
+    // Agreeing to AI Studio's terms, if any are left, and one message to see that it works.
+    if (!await setup(home, ids[0])) throw new OnboardError('AI Studio 没有开通，AI Studio 账号没有改动。');
   }
-  // Agreeing to AI Studio's terms, if any are left, and one message to see that it works.
-  if (setup && !await setup(home, id)) throw new OnboardError('AI Studio 没有开通，AI Studio 账号没有改动。');
-  setStudioAccount(home, id);
-  return { aistudio: id ?? null };
+  // What was noted of them may have changed, so they start over.
+  forgetNotes(home, ids);
+  // One more account goes behind those already there. aistudio-on names them all, in order.
+  const named = action === 'aistudio-setup' ? [...new Set([...studioAccounts(home), ...ids])] : ids;
+  setStudioAccounts(home, named);
+  return { aistudio: named.length > 1 ? named : named[0] ?? null };
 }
 
 async function confirmAcceptance(scope) {
@@ -57,16 +63,17 @@ export async function runAccountsCli(args, {
         && positionals.length === 2 && !options.length;
       const accept = action === 'accept' && positionals.length === 4 && options.length === 1 && values.record;
       const revoke = action === 'revoke' && positionals.length === 4 && !options.length;
-      const studio = !options.length && ((['aistudio-setup', 'aistudio-on'].includes(action) && positionals.length === 2)
-        || (action === 'aistudio-off' && positionals.length === 1));
+      const studio = !options.length && ((action === 'aistudio-setup' && positionals.length === 2)
+        || (action === 'aistudio-on' && positionals.length > 1 && new Set(positionals).size === positionals.length)
+        || (['aistudio-off', 'aistudio-status'].includes(action) && positionals.length === 1));
       if (!studio && !add && !list && !manage && !accept && !revoke) throw new Error();
-      command = { action, id, name, operation, ...values };
+      command = { action, id, name, operation, ids: positionals.slice(1), ...values };
     } catch {
       throw new OnboardError(usage);
     }
     home ??= dataHome();
     if (command.action.startsWith('aistudio-')) {
-      stdout(JSON.stringify(await manageStudio(home, command.id, command.action === 'aistudio-setup' && setupStudio), null, 2));
+      stdout(JSON.stringify(await manageStudio(home, command.action, command.ids, setupStudio), null, 2));
       return 0;
     }
     stdout(JSON.stringify(await manageAccounts(home, command,
