@@ -113,7 +113,7 @@ const guides = {
   },
   'aistudio.generate': {
     time: '简单问题约 15 秒（开网页占大半），思考档位高或联网搜索时可能 1–2 分钟，最多等 10 分钟。',
-    ids: '每次都是新的临时对话，不能接着聊；返回的 id 是任务号。',
+    ids: '每次都是新对话，不能接着聊；返回的 id 是任务号。',
     fields: { prompt: '要 AI Studio 做什么，最多 10 万字符', model: '模型，默认 gemini-4-hydrogen' },
     examples: { generate: { requestId: 'studio-001', prompt: '用三句话解释什么是二分查找', thinking: 'low' } },
   },

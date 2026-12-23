@@ -57,7 +57,7 @@ const reasons = {
 const states = {
   notStarted: '没有发送，不耗额度。',
   completed: '已经发送过一次，服务不会自动重发。',
-  unknown: '可能已经发送并耗了额度，结果没有拿到；临时对话不保存，取不回来。服务不会自动重发。',
+  unknown: '可能已经发送并耗了额度，结果没有拿到，服务也没有办法取回。服务不会自动重发。',
 };
 
 export class StudioError extends Error {
@@ -176,6 +176,10 @@ export function createStudioTool(home, gemini, { spawnProcess = spawn, timeoutMs
       try {
         return await gemini.occupy(accountId, () => {
           assertEnabled?.();
+          // It may have waited for hours: the pool can be off or on another account by now.
+          if (unavailable() || studioAccount(home) !== accountId) {
+            throw Object.assign(new Error('AI Studio 已关闭或换了账号，没有发送。'), { statusCode: 409 });
+          }
           worker = runWorker(home, { accountId, prompt, model, ...(thinking && { thinking }),
             ...(webSearch !== undefined && { webSearch }) },
           AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]), spawnProcess);

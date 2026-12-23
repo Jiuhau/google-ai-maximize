@@ -71,6 +71,15 @@ class PageTests(unittest.TestCase):
         nodes.append(Node(BUTTON, "daily limit...", id="scrollbar-item-1"))
         self.assertIsNone(studio.notice(nodes))
 
+    def test_a_finished_reply_is_only_doubted_by_what_stands_beside_it(self):
+        inner = Node(TOOLBAR, "Code actions", cls="code-toolbar")
+        full = reply(LAID_OUT, Node(TEXT, "标题"), inner, Node(TEXT, "rate limit 的算法"))
+        nodes = page([Node(TEXT, "Quota explained", cls="mode-title")], ASKED, full)
+        self.assertEqual(studio.text_of(studio.answer(nodes)), "标题rate limit 的算法")
+        self.assertIsNone(studio.notice(nodes, replied=True))
+        broken = page(ASKED, [*full, Node(TEXT, "An internal error has occurred.")])
+        self.assertEqual(studio.notice(broken, replied=True)[0], "STUDIO_ERROR")
+
     def test_error_messages_are_recognised_and_cleaned(self):
         for words, code in [("权限遭拒", "PERMISSION_DENIED"), ("The caller does not have permission", "PERMISSION_DENIED"),
                             ("已达到 Google AI Pro 每日限额，8 小时后重置", "STUDIO_QUOTA_EXHAUSTED"),
@@ -232,6 +241,23 @@ class FlowTests(unittest.TestCase):
         for change in (dict(model="x y"), dict(prompt=" "), dict(thinking="max"), dict(webSearch="on")):
             reply = studio.process(dict(dict(accountId="personal", prompt="a", model=MODEL), **change))
             self.assertEqual(reply["error"]["code"], "INVALID_REQUEST")
+
+    def test_a_reply_survives_trouble_with_raw_mode(self):
+        window = FakeWindow(["answered"])
+        press = window.press
+
+        def fail(choose):
+            if choose in (studio.overflow_menu, studio.raw_mode):
+                raise OSError
+            return press(choose)
+        window.press = fail
+        result = self.ask(window)["result"]
+        self.assertEqual((result["text"], result["format"]), ("标题配额 quota 说明", "plain"))
+
+    def test_a_page_that_never_settles_still_ends(self):
+        window = FakeWindow([page(ASKED, reply(Node(TEXT, f"daily limit, retry in {i}"))) for i in range(5000)])
+        self.assertEqual(self.ask(window)["error"]["code"], "REPLY_TIMEOUT")
+        self.assertLess(self.clock, 660)
 
     def test_an_unexpected_fault_after_run_is_unknown(self):
         window = FakeWindow(["answered"])

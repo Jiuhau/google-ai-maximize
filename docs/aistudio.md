@@ -2,7 +2,7 @@
 
 `aistudio.generate` 用订阅在 [AI Studio](https://aistudio.google.com) 网页的每日额度生成文字。这份额度和 Gemini Apps 的 5 小时、每周额度分开算，官方只允许在网页里用，没有对外接口，所以服务在账号的专用浏览器里打开网页，替你填提示词、点运行、读回复。
 
-- 目前只做文字生成，每次都是新的临时对话，不能接着聊，也不进 AI Studio 的历史记录。
+- 目前只做文字生成，每次都是新对话，不能接着聊。账号没有开启“保存到 Google Drive”时是临时对话，不留历史；本人开启过的话，对话会存进自己的 Drive。
 - 用程序操作网页不是 Google 支持的用法，账号可能被限制或封停。开通前自行判断。
 - 网页改版后可能失效，届时报 `PAGE_CHANGED`，不会乱点。
 
@@ -53,7 +53,7 @@ MCP 里的工具名是 `aistudio_generate`。字段见[字段表](cli-tools.md#a
 
 ## 失败时
 
-每个请求最多点一次运行，失败后不自动重发。`remoteState` 说明发没发出去：`notStarted` 没有发；`completed` 发了，页面给出了明确的失败；`unknown` 发了但没拿到结果。临时对话不保存，`unknown` 的结果取不回来，要不要用新的 `requestId` 再问由你决定。
+每个请求最多点一次运行，失败后不自动重发。`remoteState` 说明发没发出去：`notStarted` 没有发；`completed` 发了，页面给出了明确的失败；`unknown` 发了但没拿到结果。`unknown` 的结果服务没有办法取回，要不要用新的 `requestId` 再问由你决定。
 
 | 错误码 | 含义 |
 | --- | --- |

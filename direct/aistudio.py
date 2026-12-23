@@ -94,11 +94,16 @@ def turns(nodes, role):
             if has(nodes[start], "chat-turn-container") and has(nodes[start], role)]
 
 
+def strip(turn):
+    """Where the turn's own toolbar starts. Code blocks and tables may have others."""
+    return next((i for i, n in enumerate(turn) if n.type == TOOLBAR and has(n, "turn-action-strip")), len(turn))
+
+
 def answer(nodes):
     """The nodes of the reply itself: thoughts are a turn of their own, without a toolbar."""
     for turn in reversed(turns(nodes, "model")):
-        end = next((i for i, n in enumerate(turn) if n.type == TOOLBAR and has(n, "turn-action-strip")), None)
-        if end is not None:
+        end = strip(turn)
+        if end < len(turn):
             chips = next((i for i, n in enumerate(turn[:end]) if n.type == LIST and has(n, "inline-chips")), end)
             return turn[1:chips]
     return []
@@ -139,12 +144,16 @@ NOTICES = [
 ]
 
 
-def notice(nodes, before=frozenset()):
+def notice(nodes, before=frozenset(), replied=False):
     """An error message on the page: (code, its words). `before` holds what was there all along.
 
     What the user or the model said does not count, nor do the places that repeat it: the page
-    title and the turn navigation.
+    title and the turn navigation. Once there is a reply, only what stands beside it in the
+    model's turns counts, as the page may repeat its words elsewhere.
     """
+    if replied:
+        nodes = [n for turn in turns(nodes, "model") for n in turn]
+        nodes = [Node(30, "", id="RootWebArea"), *nodes]
     skip = {id(nodes[0])} if nodes else set()
     skip.update(id(n) for n in nodes if n.type == EDIT or n.id.startswith("scrollbar-item"))
     for role in ("user", "model"):
@@ -162,8 +171,7 @@ def said(turn):
     start = next((i for i, n in enumerate(turn) if has(n, "markdown-wrapper")), None)
     if start is None and not has(turn[0], "user"):
         return []
-    end = next((i for i, n in enumerate(turn) if n.type == TOOLBAR), len(turn))
-    return turn[start or 0:end]
+    return turn[start or 0:strip(turn)]
 
 
 def clean(text):
@@ -218,7 +226,7 @@ class Window:
         win32gui.EnumWindows(visit, None)
         return found
 
-    def launch(self, url):
+    def launch(self, url, job):
         """Shown without activation, and never activated by what is done in it later.
 
         Started by the system rather than by this process: a child would inherit a terminal's
@@ -240,8 +248,12 @@ class Window:
         given = process.Methods_("Create").InParameters.SpawnInstance_()
         given.CommandLine = command
         given.ProcessStartupInformation = startup
-        if process.ExecMethod_("Create", given).ReturnValue != 0:
+        created = process.ExecMethod_("Create", given)
+        if created.ReturnValue != 0:
             raise Failure("BROWSER_UNAVAILABLE", "专用浏览器启动失败。")
+        # At once: nothing else would end it if this process were killed while the window opens.
+        with suppress(Exception):
+            browser.protect_process(job, created.ProcessId)
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             windows = self._windows()
@@ -351,7 +363,7 @@ def opened(exe, profile, url):
     job = browser.browser_job()
     window = Window(exe, profile)
     try:
-        window.launch(url)
+        window.launch(url, job)
         window.protect(job)
         yield window
     finally:
@@ -461,13 +473,17 @@ def generate(window, before):
         problem = blocked(nodes)
         if problem:
             raise Failure(problem.error["code"], problem.error["message"], "unknown")
+        if elapsed > REPLY_SECONDS:
+            seen = notice(nodes, known)
+            raise Failure("REPLY_TIMEOUT", seen[1] if seen else "", "unknown")
         if declines_drive(nodes):
-            window.press(declines_drive)
+            attempt(window, declines_drive)
         elif dialog(nodes):
             raise Failure("STUDIO_UNCONFIRMED", "页面弹出了不认识的窗口：" + clean(dialog(nodes).name), "unknown")
         elif run_button(nodes) and not running(nodes):
             reply = answer(nodes)
-            state = (text_of(reply), rendered(reply), notice(nodes, known))
+            text, laid_out = text_of(reply), rendered(reply)
+            state = (text, laid_out, notice(nodes, known, replied=bool(text and laid_out)))
             quiet, last = quiet + 1 if state == last else 0, state
             finished = finished or elapsed
             # Settled for two seconds: the Drive offer comes about a second after the reply.
@@ -486,8 +502,13 @@ def generate(window, before):
                     raise Failure("STUDIO_EMPTY", "AI Studio 停下来了，但没有给出回复，也没有说明原因。", "completed")
             continue
         last, quiet, finished = None, 0, 0
-        if elapsed > REPLY_SECONDS:
-            raise Failure("REPLY_TIMEOUT", "等到时限还没有生成完。", "unknown")
+
+
+def attempt(window, choose):
+    """A press that may fail while the page redraws: the caller looks at the page again."""
+    with suppress(Exception):
+        return window.press(choose)
+    return False
 
 
 def switch_raw(window, wanted):
@@ -495,10 +516,10 @@ def switch_raw(window, wanted):
     shown = lambda: (reply := answer(window.nodes())) and text_of(reply) and rendered(reply) != wanted
     if shown():
         return True
-    window.press(overflow_menu)
+    attempt(window, overflow_menu)
     if not wait_for(lambda: raw_mode(window.nodes()), 5):
         return False
-    window.press(raw_mode)
+    attempt(window, raw_mode)
     return bool(wait_for(shown, 8))
 
 
@@ -506,9 +527,13 @@ def read_reply(window):
     """The reply as the Markdown the model wrote. Its words alone if the page will not show that."""
     nodes = window.nodes()
     result = dict(text=text_of(answer(nodes)), format="plain", sources=sources(nodes))
-    if switch_raw(window, True):
-        result.update(text=text_of(answer(window.nodes())), format="markdown")
-        switch_raw(window, False)
+    # The reply is there and paid for: trouble from here on must not lose it.
+    with suppress(Exception):
+        if switch_raw(window, True):
+            source = text_of(answer(window.nodes()))
+            if source:
+                result.update(text=source, format="markdown")
+            switch_raw(window, False)
     return result
 
 

@@ -156,6 +156,19 @@ test('the pool shares the queue of its account and cancelling ends the worker', 
   assert.equal((await f.done(await f.ask('写一句'))).status, 'succeeded');
 });
 
+test('a queued prompt is not sent once the pool is turned off', async t => {
+  const f = fixture(t);
+  await f.ask('HOLD');
+  await f.until(() => f.requests().length === 1);
+  const waiting = await f.ask('写一句');
+  setStudioAccount(f.home, undefined);
+  writeFileSync(join(f.home, 'go'), '');
+  const task = await f.done(waiting);
+  assert.equal(task.remoteState, 'notStarted');
+  assert.match(task.error, /没有发送/);
+  assert.equal(f.requests().length, 1);
+});
+
 test('unknown fields and models are refused before anything runs', async t => {
   const f = fixture(t);
   for (const fields of [{ model: 'gemini-4-carbon' }, { thinking: 'max' }, { operation: 'new' }, { requestId: '' }]) {
