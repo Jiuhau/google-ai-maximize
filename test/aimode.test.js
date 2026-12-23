@@ -455,6 +455,19 @@ test('what history does not have stays unknown; a read that fails is tried at th
   assert.equal(third.getTask(later.id).lookedBackAt, undefined);
 });
 
+test('the same question asked again around then leaves a cut-off one unknown', async t => {
+  const f = fixture(t);
+  const lost = await f.done(await f.ask('a=LOST'));
+  await f.done(await f.ask('a=LOST'));
+  const other = await f.done(await f.ask('a=LOST 另一个'));
+  f.tasks.close();
+  const next = f.restart();
+  await f.until(() => next.getTask(other.id).status === 'succeeded');
+  await delay(200);
+  assert.deepEqual(finds(f).map(request => request.query), ['a=LOST 另一个']);
+  assert.equal(next.getTask(lost.id).remoteState, 'unknown');
+});
+
 test('nothing is looked up while the pool rests, is off, or for a cancelled task', async t => {
   const f = fixture(t);
   const cancelled = await f.ask('a=HOLD');

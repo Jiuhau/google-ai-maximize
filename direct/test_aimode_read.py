@@ -318,6 +318,8 @@ class ReadTests(unittest.TestCase):
         later = turn("又一个问题", "<div>答二</div>", column="15", side="17")
         self.web(folwr=Reply(text=turn("假问题一", "<div>答一</div>") + later))
         self.assertEqual(read.recover(self.vault, "假问题一", self.sent())["text"], "答一")
+        self.web(folwr=Reply(text=turn("假问题一", "<div>半截</div>", done=False) + later))
+        self.assertIsNone(read.recover(self.vault, "假问题一", self.sent()))
 
     def test_find_reads_the_answer_of_a_question_sent_earlier(self):
         self.web()

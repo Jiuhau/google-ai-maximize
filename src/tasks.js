@@ -599,7 +599,7 @@ export function createTasks(store, home, gemini) {
         const tool = store.getTool(task.tool);
         if (!tool?.lookBack || !store.isToolEnabled(tool) || active.has(id) || task.remoteState !== 'unknown'
             || !['failed', 'interrupted'].includes(task.status) || task.lookedBackAt || cancelledByCaller(task)) continue;
-        const look = tool.lookBack(task);
+        const look = tool.lookBack(task, store.list());
         if (!look) continue;
         let result;
         try {

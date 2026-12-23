@@ -208,8 +208,9 @@ export function createAiModeTools(home, gemini, { spawnProcess = spawn, timeoutM
     const { accountId, action } = request;
     const startedAt = Date.now();
     let started = false;
-    // A read changes nothing on the account, so it runs beside whatever holds it.
-    const occupy = action !== 'search' ? (_, run) => run() : (id, run) => gemini.occupy(id, run);
+    // A read changes nothing on the account, so it runs beside whatever holds it. Looking a question
+    // up after a restart takes its turn: renewing the session then must not get in a new question's way.
+    const occupy = action === 'get' ? (_, run) => run() : (id, run) => gemini.occupy(id, run);
     try {
       return await occupy(accountId, async () => {
         assertEnabled?.();
@@ -295,11 +296,16 @@ export function createAiModeTools(home, gemini, { spawnProcess = spawn, timeoutM
 
   // For a question cut off with its process, after a restart: reads the account's history for it,
   // once and only reading. Nothing when that cannot be done, or not now.
-  function lookBack({ accountId, input, progress }) {
+  function lookBack({ id, tool, accountId, input, progress }, tasks) {
     if (reads(input) || progress?.sentTo !== accountId || !progress.submittedAt) return;
+    // Another request may have asked the very same then: history cannot tell whose answer is whose.
+    const sent = Date.parse(progress.submittedAt);
+    if (tasks.some(other => other.id !== id && other.tool === tool && other.accountId === accountId
+        && other.input.query === input.query && other.remoteState !== 'notStarted'
+        && Date.parse(other.createdAt) <= sent + 300_000 && Date.parse(other.updatedAt) >= sent - 30_000)) return;
     if (paused() || !aiModeAccounts(home).includes(accountId) || !gemini.dedicated(accountId)) return;
     return async signal => answered(await attempt({ accountId, action: 'find', query: input.query,
-      sentAt: Date.parse(progress.submittedAt) / 1000, ...(input.model && { model: input.model }) }, { signal }), accountId);
+      sentAt: sent / 1000, ...(input.model && { model: input.model }) }, { signal }), accountId);
   }
 
   return [{

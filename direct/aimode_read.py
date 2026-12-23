@@ -395,9 +395,14 @@ def threads(client):
     return parse_list(client.get(LIST_URL))
 
 
-def open_conversation(client, row):
+def replay(client, row):
+    """The turns of a saved conversation."""
     page = client.get(BASE + "/search?" + urlencode(row["params"]))
-    turns = parse_conversation(client.get(replay_url(page, row)))
+    return parse_conversation(client.get(replay_url(page, row)))
+
+
+def open_conversation(client, row):
+    turns = replay(client, row)
     last = turns[-1]
     result = {"conversationId": row["conversationId"], "title": row["title"], "createdAt": row["createdAt"],
               "text": last["text"], "sources": last["sources"]}
@@ -451,14 +456,13 @@ def recover(vault, prompt, sent_at, conversation_id=None):
                  else matching(rows, prompt, sent_at, before=30, after=300))
         if len(found) != 1:
             return None
-        result = open_conversation(client, found[0])
         # Ours is the first turn, whatever was asked after it since.
-        turn = result["turns"][0] if "turns" in result else result
-        if turn.get("complete") is False or not turn["text"]:
+        turn = replay(client, found[0])[0]
+        if not turn["complete"] or not turn["text"]:
             return None
         if not turn["sources"] and re.sub(r"\W", "", turn["text"]) == "出错了请稍后重试":
             return None
-        return {"text": turn["text"], "sources": turn["sources"], "conversationId": result["conversationId"]}
+        return {"text": turn["text"], "sources": turn["sources"], "conversationId": found[0]["conversationId"]}
 
     return with_session(vault, work)
 
