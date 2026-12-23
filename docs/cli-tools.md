@@ -615,3 +615,23 @@ scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结
 ```powershell
 '{"requestId":"studio-image-001","prompt":"一只在窗台上睡觉的橘猫，水彩风","aspectRatio":"16:9","resolution":"1K"}' | node src/main.js run aistudio.image - --wait
 ```
+
+## aimode.search
+
+在 Google 搜索的 AI Mode 里提问，返回回答和来源链接，每次都是新提问。传输层还没有接上，现在调用只会报 NOT_IMPLEMENTED。耗时：没有数据，接 Google 的传输层还没有接上。
+
+回答在 result.text，链接在 result.sources，实际用的账号在 result.accountId。每次都是新提问，不能追问；返回的 id 是任务号。
+
+| 操作 | 必填 | 可选 |
+| --- | --- | --- |
+| `run` | `query`、`requestId` | `accountId` |
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `query` | 文本 | 要问的问题，最多 8000 字符 |
+| `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
+
+```powershell
+'{"requestId":"aimode-001","query":"光合作用的主要产物是什么"}' | node src/main.js run aimode.search - --wait
+```

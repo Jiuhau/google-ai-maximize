@@ -6,14 +6,27 @@ import { manageAccounts, OnboardError } from './gemini/onboard.js';
 import { accountReader } from './gemini/access/accounts.js';
 import { definitions } from './gemini/contracts.js';
 import { forgetNotes, setStudioAccounts, studioAccounts, studioStatus } from './aistudio-accounts.js';
+import { aiModeStatus, forgetNotes as forgetAiModeNotes, pauseMinutes, setAiModeAccounts } from './aimode-accounts.js';
 import { runStudioSetup } from './aistudio-setup.js';
 import { dataHome } from './data-home.js';
 
-const usage = 'Usage: accounts-cli.js list | add <alias> --browser <unique-label> [--profile 0] | direct-check <alias> | direct-add <alias> | check <alias> | enable <alias> | disable <alias> | tasks-connect <alias> | tasks-reset <alias> | prioritize <alias> | aistudio-setup <alias> | aistudio-on <alias> [<alias>...] | aistudio-status | aistudio-off | accept <alias> <tool> <operation> --record <reference> | revoke <alias> <tool> <operation>';
+const usage = 'Usage: accounts-cli.js list | add <alias> --browser <unique-label> [--profile 0] | direct-check <alias> | direct-add <alias> | check <alias> | enable <alias> | disable <alias> | tasks-connect <alias> | tasks-reset <alias> | prioritize <alias> | aistudio-setup <alias> | aistudio-on <alias> [<alias>...] | aistudio-status | aistudio-off | aimode-on <alias> [<alias>...] [--pause-minutes <minutes>] | aimode-status | aimode-off | accept <alias> <tool> <operation> --record <reference> | revoke <alias> <tool> <operation>';
 
-// Its own small file, read on every use: works while the service runs.
+// Enabled, with a dedicated SDK login.
+const usableIn = home => id => accountReader(home, definitions)().accounts.some(a => a.id === id && a.transport === 'gemini-webapi' && a.enabled);
+
+// Its own small files, read on every use: works while the service runs.
+function manageAiMode(home, action, ids, minutes) {
+  const usable = usableIn(home);
+  if (action === 'aimode-status') return { aimode: aiModeStatus(home, usable), pauseMinutes: pauseMinutes(home) };
+  if (!ids.every(usable)) throw new OnboardError('AI Mode needs an enabled account with a dedicated SDK login.');
+  forgetAiModeNotes(home, ids);
+  setAiModeAccounts(home, ids, minutes);
+  return { aimode: ids.length > 1 ? ids : ids[0] ?? null, pauseMinutes: pauseMinutes(home) };
+}
+
 async function manageStudio(home, action, ids, setup) {
-  const usable = id => accountReader(home, definitions)().accounts.some(a => a.id === id && a.transport === 'gemini-webapi' && a.enabled);
+  const usable = usableIn(home);
   if (action === 'aistudio-status') return { aistudio: studioStatus(home, usable) };
   if (!ids.every(usable)) throw new OnboardError('AI Studio needs an enabled account with a dedicated SDK login.');
   if (action === 'aistudio-setup') {
@@ -52,12 +65,13 @@ export async function runAccountsCli(args, {
     try {
       const { positionals, values, tokens } = parseArgs({
         args, allowPositionals: true, tokens: true,
-        options: { browser: { type: 'string' }, profile: { type: 'string' }, record: { type: 'string' } },
+        options: { browser: { type: 'string' }, profile: { type: 'string' }, record: { type: 'string' },
+          'pause-minutes': { type: 'string' } },
       });
       const [action, id, name, operation] = positionals;
       const options = tokens.filter(token => token.kind === 'option');
       const add = action === 'add' && positionals.length === 2 && values.browser
-        && !values.record && new Set(options.map(token => token.name)).size === options.length;
+        && !values.record && values['pause-minutes'] === undefined && new Set(options.map(token => token.name)).size === options.length;
       const list = action === 'list' && positionals.length === 1 && !options.length;
       const manage = ['direct-check', 'direct-add', 'check', 'enable', 'disable', 'prioritize', 'tasks-connect', 'tasks-reset'].includes(action)
         && positionals.length === 2 && !options.length;
@@ -66,12 +80,23 @@ export async function runAccountsCli(args, {
       const studio = !options.length && ((action === 'aistudio-setup' && positionals.length === 2)
         || (action === 'aistudio-on' && positionals.length > 1 && new Set(positionals).size === positionals.length)
         || (['aistudio-off', 'aistudio-status'].includes(action) && positionals.length === 1));
-      if (!studio && !add && !list && !manage && !accept && !revoke) throw new Error();
+      // The pause is at least a minute and at most a week.
+      const minutes = values['pause-minutes'];
+      const aiMode = action === 'aimode-on'
+        ? positionals.length > 1 && new Set(positionals).size === positionals.length && (!options.length
+          || options.length === 1 && options[0].name === 'pause-minutes' && /^[1-9]\d{0,4}$/.test(minutes) && Number(minutes) <= 10080)
+        : ['aimode-off', 'aimode-status'].includes(action) && positionals.length === 1 && !options.length;
+      if (!aiMode && !studio && !add && !list && !manage && !accept && !revoke) throw new Error();
       command = { action, id, name, operation, ids: positionals.slice(1), ...values };
     } catch {
       throw new OnboardError(usage);
     }
     home ??= dataHome();
+    if (command.action.startsWith('aimode-')) {
+      const minutes = command['pause-minutes'];
+      stdout(JSON.stringify(manageAiMode(home, command.action, command.ids, minutes && Number(minutes)), null, 2));
+      return 0;
+    }
     if (command.action.startsWith('aistudio-')) {
       stdout(JSON.stringify(await manageStudio(home, command.action, command.ids, setupStudio), null, 2));
       return 0;
