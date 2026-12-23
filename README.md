@@ -2,7 +2,7 @@
 
 在 Windows 本机把自己订阅的 Gemini Apps 账号变成 AI 客户端和命令行能调的工具：对话、联网搜索、深度调研、文件分析、图片、视频、音乐、画布、幻灯片、学习资料、多步任务和一次性提醒。服务管理账号、额度、开关和任务记录，MCP、命令行、HTTP 共用同一份。
 
-- 用订阅账号直连（Gemini Apps 的网页接口），不用付费 API，不走匿名网关。额外扣费没有明确关闭、或额度读不到时不发送（AI Studio 池例外，见下）。
+- 用订阅账号直连（Gemini Apps 的网页接口），不用付费 API，不走匿名网关。额外扣费没有明确关闭、或额度读不到时不发送（AI Studio 和 AI Mode 两个池例外，见下）。
 - **新安装默认只有本地回显 `test.echo` 可用。** 每个账号的每个操作由本人验收登记后才开放，公开代码不带任何账号。
 - 仅供本机个人使用。直连依赖第三方库 Gemini-API（AGPL-3.0，单独安装），Google 改版后可能失效。
 
@@ -113,7 +113,7 @@ args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
 
 这些工具用订阅在 AI Studio 网页的每日额度，查不到剩余；靠程序操作网页，有账号被限制的风险，默认不开。条款和上传声明在开通命令里由本人确认一次。[说明和开通](docs/aistudio.md)
 
-第三个池是 Google 搜索的 AI Mode（`aimode.search`）：开关和账号清单已做好，接 Google 的部分还没写，现在用不了。[说明](docs/aimode.md)
+第三个池是 Google 搜索的 AI Mode（`aimode.search`）：提问并返回回答和来源链接，可选模型。同样靠程序操作网页，查不到剩余次数，默认不开。[说明和开通](docs/aimode.md)
 
 另有一套网页账号（BrowserSkill 操作网页）实现，尚未通过真实账号验收，见[号池接入](docs/pool-connect.md)。
 
@@ -138,7 +138,7 @@ args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
 ## 更多文档
 
 - 直连：[账号](docs/direct-accounts.md)、[登录与进程](docs/direct-sdk.md)、[额度读取](docs/direct-quota.md)、[进程适配层](docs/direct-transport.md)
-- [AI Studio 网页额度池](docs/aistudio.md)、[AI Mode 池](docs/aimode.md)（传输层未接）
+- [AI Studio 网页额度池](docs/aistudio.md)、[AI Mode 池](docs/aimode.md)
 - 通用：[账号与未决提交](docs/accounts.md)、[任务与错误码](docs/runtime.md)、[一次性授权](docs/consent.md)、[素材导入](docs/assets.md)
 - 网页账号：[登记](docs/onboard.md)、[浏览器适配](docs/browser.md)、[号池接入](docs/pool-connect.md)、[调度与对象](docs/pool-access.md)、[对话排障](docs/chat-troubleshooting.md)、[回执核对](docs/reconcile.md)、[调研](docs/research.md)、[搜索与分析](docs/find.md)、[媒体](docs/media.md)、[画布等](docs/studio.md)、[任务与计划](docs/automation.md)、[文件传输](docs/transfer.md)、[本地接口](docs/local-provider.md)
 
