@@ -169,6 +169,20 @@ const guides = {
     },
     examples: { transcribe: { requestId: 'transcribe-001', file: 'D:/录音/会议.mp3', speakers: true } },
   },
+  'aistudio.image': {
+    time: '约 30 秒，开网页占一半；分辨率越高、附图越多越久，最多等 10 分钟。',
+    ids: '图片文件路径和宽高在 result.artifacts，模型附带的话在 result.text。每次都是新对话，要接着改就把上次的成品放进 files。返回的 id 是任务号。',
+    fields: {
+      prompt: '要画什么；附了图片就写要怎么改，最多 10 万字符',
+      files: '要改、要融合或当参考的本机图片，PNG、JPEG 或 WebP 的绝对路径，单个最多 100 MB；会存进账号的 Google Drive。本人要先在网页上同意一次上传声明',
+      model: '模型，默认 gemini-nano-banana-3',
+      aspectRatio: '宽:高，不填由模型定（改图一般跟原图）。gemini-3-pro-image 没有 4:1、1:4、8:1、1:8',
+      resolution: '分辨率，不填用页面默认。各模型有哪些见 docs/aistudio.md，选了没有的会报错并列出支持的',
+      background: '背景，只有 gemini-nano-banana-3 能选 opaque 和 transparent',
+      webSearch: '画之前联网查资料，不填就是关',
+    },
+    examples: { image: { requestId: 'studio-image-001', prompt: '一只在窗台上睡觉的橘猫，水彩风', aspectRatio: '16:9', resolution: '1K' } },
+  },
   'gemini.chat': {
     time: '10–60 秒。',
     ids: '续聊：conversationId 填上次的 result.conversationId，expectedTurnId 填上次的 result.turnId。',

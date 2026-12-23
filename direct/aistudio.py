@@ -1,7 +1,7 @@
 """AI Studio web page worker: one request per process, driven through Windows UI Automation.
 
 A request is a prompt for a text model, with local files and a JSON schema if wanted, a text
-to be read aloud, or a description of music (aistudio_music.py).
+to be read aloud, a description of music (aistudio_music.py) or of a picture (aistudio_image.py).
 
 The account's dedicated browser profile is opened in an ordinary Chrome window outside the
 screen, without a debugging port, and closed again afterwards. One JSON line in; out come an
@@ -1061,6 +1061,9 @@ def speech_request(request):
 
 
 def handle(request, announce):
+    if isinstance(request, dict) and request.get("action") == "image":
+        import aistudio_image
+        return aistudio_image.handle(request, announce)
     import aistudio_music as music
     if (not isinstance(request, dict) or not valid(request.get("model"))
             or not re.fullmatch(r"[a-z0-9.-]{1,64}", request["model"])

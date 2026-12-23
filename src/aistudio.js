@@ -7,6 +7,7 @@ import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { createMusicTool } from './aistudio-music.js';
+import { createImageTool } from './aistudio-image.js';
 import { environmentKeys, recordTiming } from './gemini/direct.js';
 import { stagedBytes, withStage } from './gemini/direct/media.js';
 import { inspectMedia, maxMediaBytes } from './gemini/features/media-bytes.js';
@@ -335,5 +336,6 @@ export function createStudioTools(home, gemini, { spawnProcess = spawn, timeoutM
       });
     },
   }, createMusicTool(home, { common, work, budgetMs: longBudgetMs, StudioError }),
-  createTranscribeTool(home, { common, work, requestId, accountId, StudioError })];
+  createTranscribeTool(home, { common, work, requestId, accountId, StudioError }),
+  createImageTool(home, { common, work, StudioError, requestId, accountId, budgetMs: longBudgetMs })];
 }
