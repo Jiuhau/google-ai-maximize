@@ -53,6 +53,7 @@ node src/main.js tools --available
 - 代理取 `GAM_PROXY`（未设置时沿用 `HTTPS_PROXY`）；`direct-check.cmd` 在未设置时默认 `http://127.0.0.1:7897`，不用代理或端口不同请先设 `GAM_PROXY`。
 - 会话过期时服务从专用浏览器目录无界面重取，仍失败才报 `LOGIN_REQUIRED`，这时重新登录。
 - 详见[直连账号管理](docs/direct-accounts.md)和[直连说明](docs/direct-sdk.md)。登录自启和接入各 AI 客户端见[正式开通](docs/release-direct.md)。
+- 要用 AI Studio 的网页额度，账号启用后由本人在终端再跑一条 `node src/accounts-cli.js aistudio-setup personal`：它把要同意的内容原文列出来，本人输入 YES 才替你点。可选，先看[说明](docs/aistudio.md#开通)。
 - 建提醒（`gemini.schedule`）另需账号关联 Google Tasks，可选，授权范围很大，先看[说明](docs/accounts.md#首次使用前的准备)。
 
 ## 用命令行
@@ -106,7 +107,7 @@ args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
 | AI Studio 文字生成 `aistudio.generate` | Markdown 文本，可选模型、思考档位和联网搜索；可附本机文件、可按 JSON schema 回答 |
 | AI Studio 语音合成 `aistudio.speech` | WAV 音频，单人或两人对话，可选声音和风格，一次最多约 11 分钟 |
 
-这两个工具用订阅在 AI Studio 网页的每日额度，查不到剩余；靠程序操作网页，有账号被限制的风险，默认不开。附文件前要本人在网页上同意一次上传声明。[说明和开通](docs/aistudio.md)
+这两个工具用订阅在 AI Studio 网页的每日额度，查不到剩余；靠程序操作网页，有账号被限制的风险，默认不开。条款和上传声明在开通命令里由本人确认一次。[说明和开通](docs/aistudio.md)
 
 另有一套网页账号（BrowserSkill 操作网页）实现，尚未通过真实账号验收，见[号池接入](docs/pool-connect.md)。
 

@@ -193,11 +193,18 @@ def blocked(nodes):
         return Failure("LOGIN_REQUIRED", "AI Studio 要求重新登录。")
     if "/sorry/" in address.path:
         return Failure("VERIFICATION_REQUIRED", "Google 要求人机验证。")
-    if address.hostname == HOST and address.path.startswith("/welcome"):
-        return Failure("CONSENT_REQUIRED", "账号还没走完 AI Studio 的欢迎页。")
+    if address.hostname == HOST and address.path.startswith(("/welcome", "/onboarding")):
+        return Onboarding()
     if welcome(nodes):
         return Welcome()
     return None
+
+
+class Onboarding(Failure):
+    """A new account's first pages, with terms to agree to. Only aistudio_setup.py does, when told."""
+
+    def __init__(self):
+        super().__init__("CONSENT_REQUIRED", "账号还没走完 AI Studio 的欢迎页。")
 
 
 class Welcome(Failure):
@@ -442,6 +449,12 @@ class Window:
                 return True
         return False
 
+    def ticked(self, choose):
+        """Whether a check box is ticked."""
+        element = self.element(choose)
+        pattern = element and self._pattern(element, 10015, "IUIAutomationTogglePattern")
+        return pattern.CurrentToggleState == 1 if pattern else None
+
     def fill(self, text, box=prompt_box):
         element = self.element(box)
         pattern = element and self._pattern(element, 10002, "IUIAutomationValuePattern")
@@ -577,6 +590,10 @@ def load(window, model, arrived):
             raise Failure("MODEL_UNAVAILABLE", f"AI Studio 没有切到模型 {model}。")
         raise Failure("PAGE_CHANGED", "AI Studio 页面没有出现输入框。")
     time.sleep(1)  # the settings panel still settles after the prompt box appears
+    # A new account sees this page for almost a second before it is sent to its first pages.
+    problem = blocked(window.nodes())
+    if problem:
+        raise problem
 
 
 def ready_to_run(window, model):
