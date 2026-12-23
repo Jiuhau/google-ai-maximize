@@ -6,6 +6,7 @@
 | --- | --- |
 | `aistudio.generate` | 生成文字，可选模型和思考档位；可以附本机文件，可以要求按 JSON schema 回答 |
 | `aistudio.speech` | 把文字读成 WAV 音频，单人或两人对话 |
+| `aistudio.music` | 按文字描述生成一首歌或纯音乐，存成 MP3 |
 
 - 每次都是新对话，不能接着聊。账号没有开启“保存到 Google Drive”时是临时对话，不留历史；本人开启过的话，对话会存进自己的 Drive。**附上的文件一定会存进 Drive**，这是网页的规则。
 - 用程序操作网页不是 Google 支持的用法，账号可能被限制或封停。开通前自行判断。
@@ -81,6 +82,28 @@ MCP 里的工具名是 `aistudio_speech`。字段见[字段表](cli-tools.md#ais
 - 风格只有网页的五种：`whisper` 耳语、`friendly` 亲切、`narration` 旁白、`promote` 推销、`podcast` 播客。网页上手写风格说明那一栏要按真实的回车键才生效，后台操作做不到，所以不支持。想要叹气、停顿这类效果，在文字里插英文标记，如 `<sigh>`。
 - 可选声音（2026-12-23，大小写不限）：Achernar、Achird、Algenib、Algieba、Alnilam、Aoede、Arlo、Autonoe、Bodi、Brio、Callirrhoe、Charon、Cleo、Cruz、Daro、Despina、Elio、Enceladus、Enya、Enzo、Erinome、Fenrir、Finn、Fola、Gacrux、Gero、Hali、Iapetus、Jett、Jori、Kira、Knox、Koda、Kore、Laomedeia、Leda、Lora、Ludo、Lumi、Mako、Milo、Neno、Nika、Nyla、Olin、Orus、Puck、Pulcherrima、Rami、Rasalgethi、Riko、Rina、Sadachbia、Sadaltager、Sami、Schedar、Sola、Sulafat、Tari、Tavi、Tova、Umbriel、Varo、Veda、Vindemiatrix、Zali、Zeno、Zephyr、Zubenelgenubi、Zuri。
 
+## 音乐
+
+```powershell
+'{"requestId":"music-001","prompt":"温暖的钢琴独奏，C 大调，每分钟 70 拍，纯音乐，不要人声，约 45 秒"}' | node src/main.js run aistudio.music - --wait
+'{"requestId":"music-002","model":"lyria-3.5","sections":[{"type":"intro","startSeconds":0,"endSeconds":10,"intensity":3,"description":"木吉他分解和弦，纯音乐"},{"type":"chorus","startSeconds":10,"endSeconds":40,"intensity":6,"description":"加入弦乐和轻鼓"}]}' | node src/main.js run aistudio.music - --wait
+```
+
+MCP 里的工具名是 `aistudio_music`。字段见[字段表](cli-tools.md#aistudiomusic)。和 `gemini.music` 是两个工具、两份额度。
+
+- **页面没有时长、歌词、纯音乐这些单独的设置，都写在 `prompt` 里。** 歌词可以分段写，段前标 `[Verse]`、`[Chorus]`。填字段表以外的字段会在提交时拒绝。
+- `sections` 是旧模型页面上的 Composer 分段编曲，最多 10 段。服务按页面自己的格式拼成文字填进去，效果和手动用 Composer 一样。Lyria 4 的页面没有这一项，填了报 `UNSUPPORTED_SETTING`，不发送。
+- 时长只是要求，不保证。实测 Lyria 4 要 45 秒得到 45.2 秒，Lyria 3.5 的分段写到 40 秒，得到 60.2 秒。以结果里的 `durationMs` 为准（逐帧数出来的，读不出时是 `null`）。
+- 成品在 `artifacts`。页面只有一个下载按钮，不能选格式，试过的都是 MP3。有歌名时带 `title`。页面不单独给歌词。
+
+| 模型 | 页面上的说明 |
+| --- | --- |
+| `lyria-4`（默认） | 48 kHz 立体声，最长 5 分钟 |
+| `lyria-3.5`、`lyria-3-pro-preview` | 上两代完整歌曲模型，可以分段编曲 |
+| `lyria-3-clip-preview` | 低延迟的短片段 |
+
+没有做的：Lyria 4 的参考音频和接着改歌、旧模型的参考图片。
+
 ## 额度和扣费
 
 - **查不到剩余额度。** AI Studio 只在用完时提示，所以这个池不要求额度数字，这是和其他工具不同的例外。`tools` 里各账号的余量是 Gemini Apps 的，和这里无关。
@@ -130,6 +153,16 @@ MCP 里的工具名是 `aistudio_speech`。字段见[字段表](cli-tools.md#ais
 | 2 | 两人三句，指定声音和风格 | 成功，总计 19.5 秒，生成 4.7 秒，音频 7.9 秒 |
 | 3 | 正式服务，命令行，单人，指定声音和风格 | 成功，总计 16.5 秒，生成 3.6 秒，音频 4.1 秒 |
 
+音乐：
+
+| 次序 | 内容 | 结果 |
+| --- | --- | --- |
+| 1 | `lyria-4`，钢琴纯音乐，要求约 45 秒 | 成功，生成约 34 秒，音频 45.2 秒 |
+| 2 | `lyria-3.5`，三段编曲，写到 40 秒 | 成功，生成 25.7 秒，音频 60.2 秒 |
+| 3 | `lyria-4`，中文歌词加女声，要求约 1 分钟 | 成功，总计 59.3 秒，生成 50.9 秒，音频 60.2 秒 |
+
+`lyria-3-pro-preview` 和 `lyria-3-clip-preview` 只确认了能打开、输入区和 3.5 一样，没有真实生成过。额度用完和出错的样子没有遇到过，是从网页脚本里读出来的：用完时弹出“Quota limit reached, change access method to continue”，报 `STUDIO_QUOTA_EXHAUSTED`；其他错误多数时候页面只把描述退回输入框，不说原因，报 `STUDIO_EMPTY`。
+
 附本机文件只测到上传声明那一步：系统的选文件窗口能在后台填好并关上，之后要本人同意，所以没有真的传过文件。上传完成的判断是用网页自带的示例图片看出来的。八个文字模型都确认能打开、能选档位，真实生成只试过 `gemini-4-hydrogen`；`gemini-3.8-flash-lite-tts` 没有试过。
 
 ## 还没有的
@@ -141,6 +174,7 @@ MCP 里的工具名是 `aistudio_speech`。字段见[字段表](cli-tools.md#ais
 - `direct/aistudio.py` 每个请求起一个进程，用 Windows 无障碍接口（UI Automation，库是 comtypes）操作网页。浏览器不开远程调试端口：2026-12-23 实测，用调试端口操作时生成一律被拒（403）。
 - 窗口开在屏幕外，不会抢前台，也不动鼠标、键盘和剪贴板。需要有人登录着的 Windows 桌面，不能在纯后台会话里跑。
 - 上传用系统的选文件窗口，文件名和“打开”都用窗口消息完成；用无障碍接口点它的按钮会把浏览器带到前台。这个窗口出现时会在屏幕上闪一下，随即移到屏幕外。
+- 音乐页在 `direct/aistudio_music.py` 和 `src/aistudio-music.js`，打开、运行、下载设置和其他功能共用。旧模型的页面要先点标题才出现输入框，生成中的按钮叫 Stop composing。
 - 下载前在专用浏览器的配置里设好保存目录、关掉询问和下载气泡，目录是账号专用浏览器目录旁边的 `downloads`，取走后即删。语音页会自动播放，所以静音启动。网页导出的 WAV 文件头里每秒字节数写错了一倍，保存时改正。
 - 和 Gemini Apps 工具共用专用浏览器目录、账号锁和账号队列，同一账号的任务排队执行。用完即关；进程中断时 Windows 一并结束它开的浏览器。
 - 已经同意过条款的账号，打开网页时偶尔还会看到欢迎和条款页（2026-12-23 打开 9 次出现 2 次），一直开着不会消失，重开就正常。服务不点它，发送前遇到就关掉重开，最多开 3 次，仍然出现才报 `CONSENT_REQUIRED`。

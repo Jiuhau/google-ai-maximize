@@ -516,3 +516,25 @@ scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结
 ```powershell
 '{"requestId":"speech-001","text":"你好，欢迎收听今天的节目。","voice":"Kore","style":"friendly"}' | node src/main.js run aistudio.speech - --wait
 ```
+
+## aistudio.music
+
+用订阅在 AI Studio 网页的每日额度按文字描述生成一首歌或纯音乐，存成 MP3；和 gemini.music 的额度分开算。耗时：45 秒的曲子约 1 分钟，越长越久，最多等 10 分钟。
+
+音频文件路径在 result.artifacts，时长在 result.durationMs。返回的 id 是任务号。
+
+| 操作 | 必填 | 可选 |
+| --- | --- | --- |
+| `run` | `requestId` | `prompt`、`sections`、`model`、`accountId` |
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `prompt` | 文本 | 音乐描述，最多 1 万字符。时长、速度、歌词、“纯音乐，不要人声”都写在这里，页面没有单独的设置；和 sections 二选一 |
+| `sections` | 数组（每项对象，1–10 项） | 分段编曲，每项 {"type","startSeconds","endSeconds","intensity","description"}：type 只能是 intro / verse / chorus / bridge / outro / build，intensity 是 1–10 的强度，不填为 5；和 prompt 二选一。lyria-4 不支持 |
+| `model` | 只能是 lyria-4 / lyria-3.5 / lyria-3-pro-preview / lyria-3-clip-preview | 模型，默认 lyria-4 |
+| `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
+
+```powershell
+'{"requestId":"music-001","prompt":"温暖的钢琴独奏，C 大调，每分钟 70 拍，纯音乐，不要人声，约 45 秒"}' | node src/main.js run aistudio.music - --wait
+```

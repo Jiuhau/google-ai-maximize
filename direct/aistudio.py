@@ -1,7 +1,7 @@
 """AI Studio web page worker: one request per process, driven through Windows UI Automation.
 
-A request is a prompt for a text model, with local files and a JSON schema if wanted, or a text
-to be read aloud.
+A request is a prompt for a text model, with local files and a JSON schema if wanted, a text
+to be read aloud, or a description of music (aistudio_music.py).
 
 The account's dedicated browser profile is opened in an ordinary Chrome window outside the
 screen, without a debugging port, and closed again afterwards. One JSON line in; out come an
@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    sys.modules["aistudio"] = sys.modules[__name__]  # for the modules that build on this one
 
 import dedicated_browser as browser
 from vault import Failure, Vault, valid
@@ -929,9 +930,10 @@ def speech_request(request):
 
 
 def handle(request, announce):
+    import aistudio_music as music
     if (not isinstance(request, dict) or not valid(request.get("model"))
             or not re.fullmatch(r"[a-z0-9.-]{1,64}", request["model"])
-            or not {"generate": text_request, "speech": speech_request}.get(request.get("action"), lambda _: False)(request)):
+            or not {"generate": text_request, "speech": speech_request, "music": music.valid_request}.get(request.get("action"), lambda _: False)(request)):
         raise Failure("INVALID_REQUEST", "Invalid AI Studio request.")
     speech = request["action"] == "speech"
     # They were there when the request was accepted, but it may have waited for hours since.
@@ -940,18 +942,21 @@ def handle(request, announce):
     vault = Vault(request.get("accountId"))
     with vault.locked():
         exe, profile = browser.browser_profile(vault)
-        downloads = profile.parent / "downloads" if speech else None
+        downloads = profile.parent / "downloads" if speech or request["action"] == "music" else None
         if downloads:
             downloads.mkdir(exist_ok=True)
         for left in reversed(range(OPENINGS)):
             with opened(exe, profile, PAGE + quote(request["model"], safe=""), downloads) as window:
                 try:
-                    arrive(window, request["model"], speech)
+                    if request["action"] == "music":
+                        load(window, request["model"], music.arrived)
+                    else:
+                        arrive(window, request["model"], speech)
                 except Welcome:
                     if left:
                         continue
                     raise
-                return answered(window, request, announce, downloads)
+                return (music.answered if request["action"] == "music" else answered)(window, request, announce, downloads)
 
 
 def arrive(window, model, speech):

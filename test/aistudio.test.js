@@ -37,6 +37,15 @@ const script = `
       return end({ ok: true, result: { model: request.model, generationSeconds: 1, voices: request.voices.map(v => v ?? 'Fola'),
         file: { name: 'speech.wav', sizeBytes: wav.length, sha256: has('DAMAGED') ? 'x' : crypto.createHash('sha256').update(wav).digest('hex') } } });
     }
+    if (request.action === 'music') {
+      // 192 kbit/s at 48 kHz: 576 bytes for 24 ms.
+      const frame = Buffer.alloc(576);
+      frame.writeUInt32BE(0xfffbb400);
+      const mp3 = has('BROKEN') ? Buffer.alloc(9000, 1) : Buffer.concat(Array(125).fill(frame));
+      fs.writeFileSync(path.join(request.stagingDir, 'song.mp3'), mp3);
+      return end({ ok: true, result: { model: request.model, generationSeconds: 1, title: 'Quiet',
+        file: { name: 'song.mp3', sizeBytes: mp3.length, sha256: has('DAMAGED') ? 'x' : crypto.createHash('sha256').update(mp3).digest('hex') } } });
+    }
     const text = has('JSON') ? '\`\`\`json\\n{"a": 1}\\n\`\`\`' : '# 好';
     end({ ok: true, result: { model: request.model, text, format: 'markdown', sources: [], generationSeconds: 1 } });
   });
@@ -93,6 +102,7 @@ function fixture(t, { configured = true } = {}) {
   return {
     home, tasks, access, chats, spawned, requests, until,
     say: fields => tasks.submit('aistudio.speech', { requestId: 'r' + ++count, ...fields }),
+    compose: fields => tasks.submit('aistudio.music', { requestId: 'r' + ++count, ...fields }),
     ask: (prompt, fields = {}) => tasks.submit('aistudio.generate', { prompt, requestId: 'r' + ++count, ...fields }),
     done: ({ id }) => until(() => !['queued', 'running'].includes(tasks.getTask(id).status) && tasks.getTask(id)),
     row: async () => (await tasks.describe()).tools.find(tool => tool.id === 'aistudio.generate'),
@@ -250,6 +260,42 @@ test('a dialogue is turned into the alternating blocks of the page', async t => 
     [{ speakers, turns: [{ speaker: '甲', text: '长'.repeat(8000) }, turns[0]] }, /8000/],
     [{ text: '好', voice: 'a b' }, /voice/], [{ text: '好', style: 'angry' }, /whisper/]]) {
     await assert.rejects(f.say(fields), error => error.statusCode === 400 && message.test(error.message), JSON.stringify(fields).slice(0, 80));
+  }
+  assert.equal(f.spawned.length, 1);
+});
+
+test('music is saved as an artifact with its length', async t => {
+  const f = fixture(t);
+  const task = await f.done(await f.compose({ prompt: '钢琴独奏，纯音乐' }));
+  assert.equal(task.status, 'succeeded', task.error);
+  const { artifacts: [file], ...result } = task.result;
+  assert.deepEqual(result, { model: 'lyria-4', generationSeconds: 1, title: 'Quiet', format: 'mp3', durationMs: 3000 });
+  assert.equal(readFileSync(file.path).length, file.sizeBytes);
+  assert.deepEqual([file.filename, file.mimeType], ['song.mp3', 'audio/mpeg']);
+  const { stagingDir, ...request } = f.requests()[0];
+  assert.deepEqual(request, { accountId: 'a', action: 'music', model: 'lyria-4', prompt: '钢琴独奏，纯音乐' });
+  assert.ok(!existsSync(stagingDir));
+  const damaged = await f.done(await f.compose({ prompt: 'DAMAGED' }));
+  assert.equal(damaged.remoteState, 'completed');
+  assert.match(damaged.error, /^DOWNLOAD_FAILED: /);
+  // Paid for: a file that cannot be read through is still handed over.
+  assert.equal((await f.done(await f.compose({ prompt: 'BROKEN' }))).result.durationMs, null);
+});
+
+test('sections become the text of the page\'s Composer', async t => {
+  const f = fixture(t);
+  const intro = { type: 'intro', startSeconds: 0, endSeconds: 10, description: '吉他' };
+  const chorus = { type: 'chorus', startSeconds: 10, endSeconds: 75, intensity: 8, description: '鼓加入' };
+  await f.done(await f.compose({ model: 'lyria-3.5', sections: [intro, chorus] }));
+  const { prompt, sections } = f.requests()[0];
+  assert.equal(prompt, '[0:00 - 0:10] Intro: Intensity: 5/10. 吉他\n\n[0:10 - 1:15] Chorus: Intensity: 8/10. 鼓加入');
+  assert.equal(sections, true);
+  for (const [fields, message] of [
+    [{}, /只能填一个/], [{ prompt: '好', sections: [intro] }, /只能填一个/], [{ prompt: ' ' }, /prompt/],
+    [{ sections: [chorus, intro] }, /重叠/], [{ sections: [{ ...intro, endSeconds: 0 }] }, /第 1 段/],
+    [{ sections: [{ ...intro, type: 'solo' }] }, /sections/], [{ sections: Array(11).fill(intro) }, /sections/],
+    [{ prompt: '好', durationSeconds: 45 }, /durationSeconds/], [{ prompt: '好', model: 'lyria-2' }, /model/]]) {
+    await assert.rejects(f.compose(fields), error => error.statusCode === 400 && message.test(error.message), JSON.stringify(fields));
   }
   assert.equal(f.spawned.length, 1);
 });
