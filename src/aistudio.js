@@ -7,6 +7,7 @@ import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { createMusicTool } from './aistudio-music.js';
+import { createImageTool } from './aistudio-image.js';
 import { environmentKeys, recordTiming } from './gemini/direct.js';
 import { stagedBytes, withStage } from './gemini/direct/media.js';
 import { inspectMedia, maxMediaBytes } from './gemini/features/media-bytes.js';
@@ -135,7 +136,7 @@ const reasons = {
   STUDIO_UNCONFIRMED: '已按运行，但没能确认结果。',
   REPLY_TIMEOUT: '已发出，等了 10 分钟还没有生成完。',
   UPLOAD_FAILED: '文件没有传上去。',
-  DOWNLOAD_FAILED: '音频已经生成，但没能下载保存。',
+  DOWNLOAD_FAILED: '成品已经生成，但没能下载保存。',
   WORKER_TIMEOUT: '操作网页的进程中断或超时。',
   WORKER_ERROR: '操作网页的进程出错。',
 };
@@ -325,5 +326,6 @@ export function createStudioTools(home, gemini, { spawnProcess = spawn, timeoutM
           artifacts: [{ path, filename: 'speech.wav', mimeType: 'audio/wav', sizeBytes: bytes.length }] };
       });
     },
-  }, createMusicTool(home, { common, work, budgetMs: longBudgetMs, StudioError })];
+  }, createMusicTool(home, { common, work, budgetMs: longBudgetMs, StudioError }),
+  createImageTool(home, { common, work, StudioError, requestId, accountId, budgetMs: longBudgetMs })];
 }

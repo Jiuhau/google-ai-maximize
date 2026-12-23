@@ -7,6 +7,7 @@
 | `aistudio.generate` | 生成文字，可选模型和思考档位；可以附本机文件，可以要求按 JSON schema 回答 |
 | `aistudio.speech` | 把文字读成 WAV 音频，单人或两人对话 |
 | `aistudio.music` | 按文字描述生成一首歌或纯音乐，存成 MP3 |
+| `aistudio.image` | 按文字生成图片，或附本机图片来改图、融合，可选比例和分辨率 |
 
 - 每次都是新对话，不能接着聊。账号没有开启“保存到 Google Drive”时是临时对话，不留历史；本人开启过的话，对话会存进自己的 Drive。**附上的文件一定会存进 Drive**，这是网页的规则。
 - 用程序操作网页不是 Google 支持的用法，账号可能被限制或封停。开通前自行判断。
@@ -21,7 +22,7 @@
 ```powershell
 uv sync --frozen --project direct --python 3.13   # 旧环境要补装 comtypes
 node src/accounts-cli.js aistudio-on personal     # 指定用哪个账号，服务运行时也能执行
-node src/main.js tools --available                # 应看到 aistudio.generate 和 aistudio.speech
+node src/main.js tools --available                # 应看到 aistudio.generate、aistudio.speech 和 aistudio.image
 ```
 
 `aistudio-off` 关闭。临时停用也可以用 `tool <工具名> off` 或 `pool aistudio off`。没有指定账号时工具不出现在可用清单里。
@@ -104,6 +105,33 @@ MCP 里的工具名是 `aistudio_music`。字段见[字段表](cli-tools.md#aist
 | `lyria-3-clip-preview` | 低延迟的短片段 |
 
 没有做的：Lyria 4 的参考音频和接着改歌、旧模型的参考图片。
+## 图片
+
+```powershell
+'{"requestId":"studio-image-001","prompt":"一只在窗台上睡觉的橘猫，水彩风","aspectRatio":"16:9","resolution":"1K"}' | node src/main.js run aistudio.image - --wait
+'{"requestId":"studio-image-002","prompt":"把背景换成夜晚，其他不变","files":["D:\\图片\\猫.png"]}' | node src/main.js run aistudio.image - --wait
+```
+
+MCP 里的工具名是 `aistudio_image`。字段见[字段表](cli-tools.md#aistudioimage)。
+
+| 模型 | 页面上的名字 | 分辨率 | 特有的 |
+| --- | --- | --- | --- |
+| `gemini-nano-banana-3`（默认） | Nano Banana 3 | `1K`、`2K`、`4K`、`8K`，页面默认 2K | 可选背景 |
+| `gemini-nano-banana-2.1` | Nano Banana 2.1 | `1K`、`2K`、`4K`，页面默认 1K | |
+| `gemini-3.1-flash-image` | Nano Banana 2 | `512`、`1K`、`2K`、`4K`，页面默认 1K | |
+| `gemini-3.1-flash-lite-image` | Nano Banana 2 Lite | 只有 `1K` | 不能联网搜索 |
+| `gemini-3-pro-image` | Nano Banana Pro | `1K`、`2K`、`4K`，页面默认 1K | 没有 4:1、1:4、8:1、1:8 这四种比例 |
+
+设置是 2026-12-23 在 Pro 账号的页面上看到的。选了模型没有的设置报 `UNSUPPORTED_SETTING`，不发送，并列出它支持哪些。
+
+- 比例：`1:1`、`9:16`、`16:9`、`3:4`、`4:3`、`3:2`、`2:3`、`5:4`、`4:5`、`21:9`、`4:1`、`1:4`、`8:1`、`1:8`。不填由模型定。
+- `background` 只有 Nano Banana 3 有：`auto`（默认）、`opaque` 不透明、`transparent` 透明。
+- `webSearch` 不填就是关，和文字生成相反。
+- 改图：`files` 附 1–10 张本机图片（PNG、JPEG、WebP），`prompt` 写怎么改。规矩和[附本机文件](#附本机文件)一样，也要先同意上传声明。
+- 每次都是新对话。要接着改，把上次的成品放进 `files`。
+- 网页没有张数设置，一般一次一张；要几张就分几次。模型自己给了多张时全部取回。有的图没能下载时，结果带 `missingImages`，是缺的张数。
+- 成品在 `artifacts`，每项有 `width`、`height` 和 `mimeType`；模型附带说的话在 `text`。实际尺寸由模型定，和所选比例只是大致相等。
+- 模型只回文字、不给图时报 `STUDIO_EMPTY`，附它说的话。
 
 ## 额度和扣费
 
@@ -122,7 +150,7 @@ MCP 里的工具名是 `aistudio_music`。字段见[字段表](cli-tools.md#aist
 | `MODEL_UNAVAILABLE`、`UNSUPPORTED_SETTING` | 页面上用不了这个模型，或模型没有这个设置、声音或 schema 写法 |
 | `ACCOUNT_BUSY` | 专用浏览器正被别的程序打开 |
 | `UPLOAD_FAILED` | 文件没有传上去，没有发送 |
-| `DOWNLOAD_FAILED` | 音频生成了，但没能下载保存。额度已经用掉，服务没有办法再取 |
+| `DOWNLOAD_FAILED` | 音频或图片生成了，但没能下载保存。额度已经用掉，服务没有办法再取 |
 | `STUDIO_ERROR`、`STUDIO_EMPTY` | 页面报错，或停下来却没有结果 |
 | `STUDIO_UNCONFIRMED`、`REPLY_TIMEOUT` | 点了运行但没能确认结果，或 10 分钟没写完 |
 
