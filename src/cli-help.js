@@ -132,6 +132,16 @@ const guides = {
     },
     examples: { speech: { requestId: 'speech-001', text: '你好，欢迎收听今天的节目。', voice: 'Kore', style: 'friendly' } },
   },
+  'aistudio.music': {
+    time: '45 秒的曲子约 1 分钟，越长越久，最多等 10 分钟。',
+    ids: '音频文件路径在 result.artifacts，时长在 result.durationMs。返回的 id 是任务号。',
+    fields: {
+      prompt: '音乐描述，最多 1 万字符。时长、速度、歌词、“纯音乐，不要人声”都写在这里，页面没有单独的设置；和 sections 二选一',
+      sections: '分段编曲，每项 {"type","startSeconds","endSeconds","intensity","description"}：type 只能是 intro / verse / chorus / bridge / outro / build，intensity 是 1–10 的强度，不填为 5；和 prompt 二选一。lyria-4 不支持',
+      model: '模型，默认 lyria-4',
+    },
+    examples: { music: { requestId: 'music-001', prompt: '温暖的钢琴独奏，C 大调，每分钟 70 拍，纯音乐，不要人声，约 45 秒' } },
+  },
   'gemini.chat': {
     time: '10–60 秒。',
     ids: '续聊：conversationId 填上次的 result.conversationId，expectedTurnId 填上次的 result.turnId。',
