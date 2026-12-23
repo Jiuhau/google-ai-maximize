@@ -475,7 +475,7 @@ scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结
 
 | 操作 | 必填 | 可选 |
 | --- | --- | --- |
-| `run` | `prompt`、`requestId` | `model`、`thinking`、`webSearch`、`files`、`outputSchema`、`accountId` |
+| `run` | `prompt`、`requestId` | `model`、`thinking`、`webSearch`、`systemInstruction`、`temperature`、`files`、`outputSchema`、`accountId` |
 
 | 字段 | 取值 | 说明 |
 | --- | --- | --- |
@@ -484,6 +484,8 @@ scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结
 | `model` | 只能是 gemini-4-hydrogen / gemini-helium / gemini-4-neon / gemini-3.8-flash / gemini-3.5-flash-lite / gemini-3.1-pro-preview / gemini-3.1-flash-lite / gemini-3-flash-preview | 模型，默认 gemini-4-hydrogen |
 | `thinking` | 只能是 minimal / low / medium / high / extraHigh | 思考档位，不填用模型默认；模型不支持该档位时报错并列出支持的 |
 | `webSearch` | true / false | 联网搜索，不填就是开 |
+| `systemInstruction` | 文本 | 系统指令：对整个回答的要求，如语气、语言、角色，最多 10 万字符；不填就是没有 |
+| `temperature` | 数字，0–2 | 温度，0 到 2，步长 0.05，越高越发散；不填用默认的 1。模型没有这项时报错，不发送 |
 | `files` | 数组（每项文本，1–10 项） | 要分析的本机文件，绝对路径。单个最多 100 MB，PDF 最多 50 MB；会存进账号的 Google Drive。本人要先在网页上同意一次上传声明 |
 | `outputSchema` | 对象 | 要求按这个 JSON schema 回答，最外层必须是 object；解析好的结果在 result.data，解析不了时是 null，原文仍在 result.text |
 | `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |

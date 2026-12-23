@@ -115,6 +115,8 @@ const guides = {
     time: '简单问题约 15 秒（开网页占大半），思考档位高或联网搜索时可能 1–2 分钟，最多等 10 分钟。',
     ids: '每次都是新对话，不能接着聊；返回的 id 是任务号。',
     fields: { prompt: '要 AI Studio 做什么，最多 10 万字符', model: '模型，默认 gemini-4-hydrogen',
+      systemInstruction: '系统指令：对整个回答的要求，如语气、语言、角色，最多 10 万字符；不填就是没有',
+      temperature: '温度，0 到 2，步长 0.05，越高越发散；不填用默认的 1。模型没有这项时报错，不发送',
       files: '要分析的本机文件，绝对路径。单个最多 100 MB，PDF 最多 50 MB；会存进账号的 Google Drive。本人要先在网页上同意一次上传声明',
       outputSchema: '要求按这个 JSON schema 回答，最外层必须是 object；解析好的结果在 result.data，解析不了时是 null，原文仍在 result.text' },
     examples: { generate: { requestId: 'studio-001', prompt: '用三句话解释什么是二分查找', thinking: 'low' } },

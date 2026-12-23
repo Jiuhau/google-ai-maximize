@@ -229,6 +229,22 @@ test('unknown fields and models are refused before anything runs', async t => {
   assert.equal(f.spawned.length, 0);
 });
 
+test('a system instruction and a temperature go to the page only when given', async t => {
+  const f = fixture(t);
+  await f.done(await f.ask('写一句', { systemInstruction: 'Answer in English.', temperature: 0 }));
+  await f.done(await f.ask('写一句', { temperature: 0.35 }));
+  await f.done(await f.ask('写一句'));
+  const [both, one, none] = f.requests();
+  assert.deepEqual([both.systemInstruction, both.temperature], ['Answer in English.', 0]);
+  assert.deepEqual([one.systemInstruction, one.temperature], [undefined, 0.35]);
+  assert.ok(!('systemInstruction' in none) && !('temperature' in none));
+  for (const fields of [{ temperature: -0.05 }, { temperature: 2.05 }, { temperature: 0.33 }, { temperature: '1' },
+    { systemInstruction: ' ' }, { systemInstruction: 'x'.repeat(100_001) }]) {
+    await assert.rejects(f.ask('写一句', fields), { statusCode: 400 });
+  }
+  assert.equal(f.spawned.length, 3);
+});
+
 test('files and a schema go to the page, and the answer comes back parsed', async t => {
   const f = fixture(t);
   const file = join(f.home, '材料.txt');
