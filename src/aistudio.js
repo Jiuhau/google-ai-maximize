@@ -17,7 +17,7 @@ const outputLimit = 8 * 1024 * 1024;
 // The worker's own limits: 45 s for the page, 600 s for the reply, and the steps around them.
 // It reports what it knows when one is reached; this only ends a worker that hangs.
 const budgetMs = 12 * 60_000;
-// Uploading may take another 5 minutes, and a long conversation takes a while to type in.
+// Uploading may take another 5 minutes, and speech has settings to make and a file to download.
 const longBudgetMs = 18 * 60_000;
 
 // Text models the page offers to a Pro account without an API key (2026-12-23).
@@ -187,6 +187,12 @@ function parseReply(line, accepts) {
   throw new Error();
 }
 
+// The page's files state twice their real bytes per second (seen 2026-12-23), which makes some
+// players halve the length. Everything else in the header is right.
+function repairRate(bytes) {
+  if (bytes.length >= 44 && bytes.toString('latin1', 12, 16) === 'fmt ') bytes.writeUInt32LE(bytes.readUInt32LE(24) * bytes.readUInt16LE(32), 28);
+}
+
 // The reply as JSON. Undefined when it is not, as when it was cut short: the text is still there.
 function parseData(text) {
   try { return JSON.parse(text.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n?```$/, '$1')); } catch { return undefined; }
@@ -301,16 +307,16 @@ export function createStudioTools(home, gemini, { spawnProcess = spawn, timeoutM
       const { blocks, voices, names } = speechBlocks(input);
       return withStage(home, async stage => {
         const { file, ...result } = await work({ action: 'speech', model: input.model, blocks, voices, stagingDir: stage },
-          isSpeech, context, 'aistudio-speech', blocks.length > 1 ? longBudgetMs : budgetMs);
+          isSpeech, context, 'aistudio-speech', longBudgetMs);
         const failed = () => new StudioError('DOWNLOAD_FAILED', 'completed');
         const bytes = stagedBytes(stage, file, maxMediaBytes);
         if (!bytes) throw failed();
-        let durationMs;
+        repairRate(bytes);
         let path;
-        try {
-          ({ durationMs } = inspectMedia(bytes, 'audio'));
-          path = context.writeArtifact('speech.wav', bytes);
-        } catch { throw failed(); }
+        try { path = context.writeArtifact('speech.wav', bytes); } catch { throw failed(); }
+        // Paid for and saved: a header that cannot be read costs only the length.
+        let durationMs = null;
+        try { ({ durationMs } = inspectMedia(bytes, 'audio')); } catch { /* Left unknown. */ }
         return { ...result, voices: result.voices.map((voice, index) => names[index] ? { speaker: names[index], voice } : { voice }),
           format: 'wav', durationMs,
           // One call makes at most 16,384 tokens of sound, 25 a second; what does not fit is left out without a word.

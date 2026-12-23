@@ -179,6 +179,11 @@ class WorkerCase(unittest.TestCase):
         self.enterContext(patch.object(studio.browser, "browser_profile", return_value=(Path("chrome.exe"), Path("data"))))
         self.announced = 0
 
+    def file(self, name):
+        path = Path(os.environ["GAM_HOME"]) / name
+        path.write_bytes(b"x")
+        return str(path)
+
     def advance(self, seconds):
         self.clock += seconds
 
@@ -274,9 +279,22 @@ class FlowTests(WorkerCase):
 
     def test_a_schema_and_files_are_set_before_anything_is_sent(self):
         window = ToolWindow(["answered"])
-        result = self.ask(window, schema='{"type":"object"}', files=["C:\\a.pdf", "C:\\b.png"], webSearch=False)
+        files = [self.file("a.pdf"), self.file("b.png")]
+        result = self.ask(window, schema='{"type":"object"}', files=files, webSearch=False)
         self.assertTrue(result["ok"], result)
-        self.assertEqual((window.schema, window.files, window.sent), ('{"type":"object"}', ["C:\\a.pdf", "C:\\b.png"], 1))
+        self.assertEqual((window.schema, window.files, window.sent), ('{"type":"object"}', files, 1))
+
+    def test_a_schema_left_on_is_replaced_or_turned_off(self):
+        for wanted in ('{"type":"object"}', None):
+            window = ToolWindow(["answered"])
+            window.schema = "old"
+            self.assertTrue(self.ask(window, schema=wanted)["ok"])
+            self.assertEqual(window.schema, wanted)
+
+    def test_a_file_gone_since_opens_no_browser(self):
+        window = ToolWindow(["answered"])
+        error = self.ask(window, files=[self.file("a.pdf") + ".gone"])["error"]
+        self.assertEqual((error["code"], error["remoteState"], window.pressed), ("UPLOAD_FAILED", "notStarted", []))
 
     def test_a_schema_the_page_refuses_is_reported_in_its_words(self):
         window = ToolWindow(["answered"], refusal='Unknown key "foo"')
@@ -289,7 +307,7 @@ class FlowTests(WorkerCase):
                              ("stuck", "UPLOAD_FAILED")]:
             with self.subTest(upload):
                 window = ToolWindow(["answered"], upload=upload)
-                error = self.ask(window, files=["C:\\a.pdf"])["error"]
+                error = self.ask(window, files=[self.file("a.pdf")])["error"]
                 self.assertEqual((error["code"], error["remoteState"], window.sent), (code, "notStarted", 0))
                 self.assertNotIn("Agree", window.pressed)
         self.assertLess(self.clock, 1000)
@@ -327,7 +345,7 @@ class ToolWindow(FakeWindow):
         if node and node.name in ("Structured outputs", "Code Editor", "Save", "Insert files"):
             self.pressed.append(node.name)
             if node.name == "Structured outputs":
-                self.editor = "visual"
+                self.schema, self.editor = None, None if self.schema else "visual"
             elif node.name == "Code Editor":
                 self.editor = "code"
             elif node.name == "Save":
@@ -384,7 +402,7 @@ class SpeechWindow:
         if self.sent:
             step = self.steps.pop(0) if len(self.steps) > 1 else self.steps[0]
         shown += [button("Add speech block", "add-speech-block-button"), button("No API key selected", "paid-api-key-button"),
-                  *([button("下载", "download-button", step == "done")] if self.sent else []),
+                  *([button("下载", "download-button", step == "done")] if self.sent and step != "ignored" else []),
                   button("Stop" if step == "Stop" else "Run Ctrl", "ctrl-enter-submits", any(p["text"] for p in self.parts)), card]
         if step not in ("idle", "Stop", "done"):
             shown.append(Node(TEXT, step))
@@ -469,10 +487,12 @@ class SpeechTests(WorkerCase):
             window = SpeechWindow(self.downloads, wav=wav)
             error = self.say(window, [dict(text="甲")], [None])["error"]
             self.assertEqual((error["code"], error["remoteState"], window.sent, window.saves), ("DOWNLOAD_FAILED", "completed", 1, 2))
+            self.assertEqual(list(self.downloads.iterdir()), [])
 
     def test_speech_errors_after_run_are_final(self):
         for step, code, state in [("You've reached your daily limit", "STUDIO_QUOTA_EXHAUSTED", "completed"),
-                                  ("quiet", "STUDIO_EMPTY", "completed"), ("Stop", "REPLY_TIMEOUT", "unknown")]:
+                                  ("quiet", "STUDIO_EMPTY", "completed"), ("ignored", "STUDIO_UNCONFIRMED", "unknown"),
+                                  ("Stop", "REPLY_TIMEOUT", "unknown")]:
             window = SpeechWindow(self.downloads, steps=[step])
             error = self.say(window, [dict(text="quota 说明")], [None])["error"]
             self.assertEqual((error["code"], error["remoteState"], window.sent), (code, state, 1))

@@ -31,7 +31,7 @@ const script = `
     if (request.action === 'speech') {
       const wav = Buffer.alloc(44 + 48000);
       wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16);
-      wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(24000, 24); wav.writeUInt32LE(48000, 28);
+      wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(24000, 24); wav.writeUInt32LE(96000, 28);
       wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(48000, 40);
       fs.writeFileSync(path.join(request.stagingDir, 'speech.wav'), wav);
       return end({ ok: true, result: { model: request.model, generationSeconds: 1, voices: request.voices.map(v => v ?? 'Fola'),
@@ -217,7 +217,9 @@ test('speech is saved as an artifact with its length', async t => {
   assert.equal(task.status, 'succeeded', task.error);
   const { artifacts: [file], ...result } = task.result;
   assert.deepEqual(result, { model: 'gemini-3.8-flash-tts', generationSeconds: 1, voices: [{ voice: 'Kore' }], format: 'wav', durationMs: 1000 });
-  assert.equal(readFileSync(file.path).length, file.sizeBytes);
+  const saved = readFileSync(file.path);
+  assert.equal(saved.length, file.sizeBytes);
+  assert.equal(saved.readUInt32LE(28), 48000);
   assert.equal(file.mimeType, 'audio/wav');
   const { stagingDir, ...request } = f.requests()[0];
   assert.deepEqual(request, { accountId: 'a', action: 'speech', model: 'gemini-3.8-flash-tts',

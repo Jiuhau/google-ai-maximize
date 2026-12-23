@@ -226,7 +226,7 @@ def attachments(nodes):
     start = next((i for i, n in enumerate(nodes) if has(n, "prompt-box-container")), len(nodes))
     end = next((i for i in range(start, len(nodes)) if has(nodes[i], "ctrl-enter-submits")), len(nodes))
     box = nodes[start:end]
-    return (sum(n.type == BUTTON and has(n, "action-button") for n in box),
+    return (sum(n.type == BUTTON and has(n, "action-button") and n.name.startswith(("Remove", "移除", "删除")) for n in box),
             not any(n.type == TEXT and n.name.startswith(("Loading", "Uploading", "正在")) for n in box))
 
 
@@ -637,7 +637,7 @@ def choose_search(window, wanted):
 def choose_schema(window, schema):
     """Have the reply follow this JSON schema, or none. The page checks the schema itself."""
     switch = schema_switch(window.nodes())
-    if (has(switch, "mdc-switch--selected") if switch else False) and schema is None:
+    if has(switch, "mdc-switch--selected") if switch else False:
         window.press(schema_switch)
         if not wait_for(lambda: (n := schema_switch(window.nodes())) and not has(n, "mdc-switch--selected"), 5):
             raise Failure("PAGE_CHANGED", "结构化输出没有关掉。")
@@ -825,6 +825,9 @@ def speak(window, before):
         done, seen = state
         if seen:
             raise Failure(seen[0], seen[1], "completed")
+        # The player appears as soon as the page takes the request.
+        if not download_button(nodes) and elapsed > START_SECONDS:
+            raise Failure("STUDIO_UNCONFIRMED", "按下运行后页面没有反应。", "unknown")
         if not done and elapsed > START_SECONDS:
             raise Failure("STUDIO_EMPTY", "AI Studio 停下来了，但没有给出音频，也没有说明原因。", "completed")
         return done
@@ -841,19 +844,21 @@ def save_audio(window, downloads, stage):
                 data = file.read_bytes()
                 # The header says how long the whole file is.
                 if data[:4] == b"RIFF" and len(data) >= int.from_bytes(data[4:8], "little") + 8:
-                    return file, data
+                    return data
         return None
 
-    for _ in range(2):
-        attempt(window, download_button)
-        found = wait_for(lambda: quietly(arrived), 20)
-        if found:
-            file, data = found
-            (stage / "speech.wav").write_bytes(data)
+    try:
+        for _ in range(2):
+            attempt(window, download_button)
+            data = wait_for(lambda: quietly(arrived), 20)
+            if data:
+                (stage / "speech.wav").write_bytes(data)
+                return dict(name="speech.wav", sizeBytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+        raise Failure("DOWNLOAD_FAILED", "", "completed")
+    finally:
+        for file in set(downloads.iterdir()) - before:
             with suppress(OSError):
                 file.unlink()
-            return dict(name="speech.wav", sizeBytes=len(data), sha256=hashlib.sha256(data).hexdigest())
-    raise Failure("DOWNLOAD_FAILED", "", "completed")
 
 
 def quietly(check):
@@ -916,6 +921,9 @@ def handle(request, announce):
             or not {"generate": text_request, "speech": speech_request}.get(request.get("action"), lambda _: False)(request)):
         raise Failure("INVALID_REQUEST", "Invalid AI Studio request.")
     speech = request["action"] == "speech"
+    # They were there when the request was accepted, but it may have waited for hours since.
+    if not all(Path(file).is_file() for file in request.get("files") or []):
+        raise Failure("UPLOAD_FAILED", "要附的文件已经不在原处。")
     vault = Vault(request.get("accountId"))
     with vault.locked():
         exe, profile = browser.browser_profile(vault)
