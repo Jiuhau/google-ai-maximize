@@ -3,6 +3,7 @@
 The vault, its encryption and its lock are real; only the last HTTP call and the browser are not.
 """
 
+import html
 import json
 import os
 import sys
@@ -91,6 +92,18 @@ REPLY = turn("假问题一", ANSWER, cards=CARD)
 
 TEXT = ("第一段，链接词是 42。\n\n- 一。甲\n- 乙\n\n1. 先\n2. 后\n\n名 | 值\nx | 1\n\n"
         "if a:\n    b  =  1\n\n公式：\n\n$\\frac{a}{b}  c$\n\n追问：\n问甲\n\n问乙")
+
+
+def record(title, url, *names):
+    """A source record the way the page data keeps one."""
+    return [title, "假摘要", "https://icon.example/i", "https://site.example", list(names or ["假站"]), url, None, 0]
+
+
+def block(data):
+    """Page data as the stream carries it: a comment in an element that is not shown."""
+    written = html.escape(json.dumps(data, ensure_ascii=False).replace("=", "\\u003d"))
+    return (f'<div data-sn-op="2" data-target-container-id="7"><div style="display:none;">'
+            f'<!--TgQPHd|||fake|{written}--></div></div>')
 
 
 class Reply:
@@ -229,6 +242,26 @@ class ReadTests(unittest.TestCase):
             self.assertFails(self.get(), code)
         self.web()
         self.assertFails(self.get("anotherConversation"), "CONVERSATION_NOT_FOUND")
+
+    def test_sources_that_are_only_in_the_page_data_are_read_too(self):
+        data = (
+            block([["fake-uuid-1", [record("甲站的整页标题", "https://a.example/page#:~:text=again")], 0]])
+            + block([["fake-uuid-2", [record("丙站的整页标题", "https://c.example/?v=1&n=2")], 0]])
+            + block([[record("丁视频", "https://d.example/watch", "视频站", "某频道"), {"u": [record("词语那页的标题", "https://word.example/")]}]])
+            # A chip, a footnote and links that are no source records.
+            + block([["fake-uuid-3", None, None, 0, "https://icon.example/i", "假站", 3, "https://chip.example/"]])
+            + block([["fake-uuid-4", ["5"], None, 0, "https://note.example/", "https://icon.example/i", "假摘要"]])
+            + block([["https://map.example/", "假标题", "假摘要", 1, "zh", "CN"], record("不是网页", "/search?q=x")])
+            + '<div><!--TgQPHd|||fake|[[broken--><!--TgQPHd||||[]--><!--other-->正文后</div>')
+        self.web(folwr=Reply(text=turn("假问题一", "<div>答<!--TgQPHd|||fake|[]-->一</div>" + data, cards=CARD)))
+        result = self.get()["result"]
+        self.assertEqual(result["text"], "答一\n\n正文后")
+        self.assertEqual(result["sources"], [
+            {"title": "甲站的整页标题", "url": "https://a.example/page"},
+            {"title": "乙站标题", "url": "https://b.example/"},
+            {"title": "丙站的整页标题", "url": "https://c.example/?v=1&n=2"},
+            {"title": "丁视频", "url": "https://d.example/watch"},
+            {"title": "词语那页的标题", "url": "https://word.example/"}])
 
     def test_several_turns_and_an_unfinished_one(self):
         later = turn("又一个问题", "<div>答二</div>", done=False, column="15", side="17")

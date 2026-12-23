@@ -85,6 +85,15 @@ def conversation(query=QUERY, body=BODY, done=True, history=False, url=THREAD):
             *body, *([BAR, *PANEL] if done else []), BOX, MENU]
 
 
+def cell(words, cls="Vk1lqb"):
+    return Node(aimode.CELL, words, cls=cls)
+
+
+def table(*rows):
+    """A table as the page has it: each row an unnamed entry followed by its cells."""
+    return [Node(aimode.TABLE, ""), *(node for row in rows for node in [cell("", aimode.ROW), *map(cell, row)])]
+
+
 class FakeRange:
     def __init__(self, document, start, end):
         self.document, self.ends = document, [start, end]
@@ -107,7 +116,8 @@ class FakeText:
         self.nodes, self.document, self.spans = nodes, "", []
         for node in nodes:
             start = len(self.document)
-            if node.type in (TEXT, 7) or node.type == LINK or aimode.has(node, "vDOt8c"):
+            if (node.type in (TEXT, 7) or node.type == LINK or aimode.has(node, "vDOt8c")
+                    or node.type == aimode.CELL and node.name or node.name == aimode.EXPORT):
                 self.document += node.name + "\n"
             self.spans.append((start, len(self.document)))
 
@@ -302,6 +312,25 @@ class PageTests(unittest.TestCase):
         self.assertIsNone(aimode.conversation([]))
 
 
+    def test_a_table_is_put_in_rows_without_the_title_and_button_under_it(self):
+        body = [text("二、比较"), *table(["种类", "周期"], ["甲 潮", ""], ["乙潮", "半月"]), text("二、比较"), button(aimode.EXPORT, "vif53e"), text("表后的话。"),
+                *table(["名", "值"], ["x", "1"]), button(aimode.EXPORT, "vif53e"), text("完。")]
+        window = FakeWindow([conversation(body=body)])
+        window.sent = True
+        self.assertEqual(aimode.words_of_reply(window),
+                         "二、比较\n种类 | 周期\n甲 潮 | \n乙潮 | 半月\n表后的话。\n名 | 值\nx | 1\n完。")
+
+    def test_what_cannot_be_told_for_a_table_is_left_as_it_is(self):
+        # Words of the button in an answer without one, and rows of an unknown kind.
+        said = "导出到 Google 表格中\n甲\n乙"
+        self.assertEqual(aimode.tables(said, [text(aimode.EXPORT), text("甲"), text("乙")]), said)
+        self.assertEqual(aimode.tables("甲\n乙", [Node(aimode.TABLE, ""), cell("甲"), cell("丙")]), "甲\n乙")
+        # Text within the last cell is not taken for the title, and no cell means no title.
+        area = [*table(["名", "一 二"]), text("二"), text("题"), button(aimode.EXPORT)]
+        self.assertEqual(aimode.tables("名\n一 二\n题\n导出到 Google 表格中\n后", area), "名 | 一 二\n后")
+        self.assertEqual(aimode.tables("题\n导出到 Google 表格中", [text("题"), button(aimode.EXPORT)]), "题")
+
+
 class RequestTests(unittest.TestCase):
     def setUp(self):
         self.clock = 0.0
@@ -420,8 +449,30 @@ class RequestTests(unittest.TestCase):
         source = (Path(aimode.__file__).resolve().parent.parent / "src" / "aimode.js").read_text(encoding="utf-8")
         minutes = int(re.search(r"const budgetMs = (\d+) \* 60_000;", source)[1])
         # Two windows, the wait for the reply, the history, and a minute for typing, the menu and reading.
-        slowest = 2 * aimode.READY_SECONDS + aimode.REPLY_SECONDS + 2 * 20 + aimode.HISTORY_SECONDS + 60
+        slowest = (aimode.BUSY_SECONDS + 2 * aimode.READY_SECONDS + aimode.REPLY_SECONDS + 2 * 20
+                   + aimode.HISTORY_SECONDS + 60)
         self.assertGreater(minutes * 60, slowest + 30)
+
+    def test_a_question_waits_for_an_account_held_for_a_moment(self):
+        other = Vault("a").locked()
+        other.__enter__()
+        held = [other]
+
+        def advance(seconds):
+            self.clock += seconds
+            if held and self.clock >= 20:
+                held.pop().__exit__(None, None, None)
+
+        with patch.object(aimode.time, "sleep", advance):
+            window = FakeWindow()
+            self.assertTrue(self.ask(window)["ok"])
+        self.assertEqual((window.pressed.count("发送"), self.announced, held), (1, 1, []))
+        self.assertGreaterEqual(self.clock, 20)
+
+    def test_an_account_that_stays_taken_is_refused_after_a_while_with_nothing_sent(self):
+        with Vault("a").locked():
+            self.failed(self.ask(), "ACCOUNT_BUSY", "notStarted")
+        self.assertEqual((self.clock, self.announced, self.looked), (aimode.BUSY_SECONDS, 0, []))
 
     def test_a_human_check_is_told_at_once_and_never_answered(self):
         check = [root("https://www.google.com/sorry/index?continue=x"), button("提交")]

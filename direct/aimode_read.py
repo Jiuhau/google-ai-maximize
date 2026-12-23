@@ -33,6 +33,7 @@ BLOCKS = frozenset("address article aside blockquote caption dd div dl dt figure
                    "header hr li main nav ol p pre section table tbody tfoot thead tr ul".split())
 # The row under each answer: copy, share, feedback. Its presence also says the answer finished.
 TOOLBAR_ID, TOOLBAR_CLASS = "Gd7Hsc", "HN5tSb"
+DATA = "TgQPHd|"  # how a comment with page data begins
 
 
 class Stale(Exception):
@@ -143,6 +144,11 @@ def parse_list(body):
         raise changed("对话列表的字段对不上") from None
 
 
+class Comment:
+    def __init__(self, data):
+        self.data = data
+
+
 class Node:
     def __init__(self, tag, attrs, parent=None):
         self.tag, self.attrs, self.parent, self.children = tag, attrs, parent, []
@@ -179,6 +185,11 @@ class Tree(HTMLParser):
             node = node.parent
         if node is not None and node.parent is not None:
             self.current = node.parent
+
+    def handle_comment(self, data):
+        # The page keeps what it has not drawn yet as data in comments, see `records`.
+        if data.startswith(DATA):
+            self.current.children.append(Comment(data))
 
     def handle_data(self, data):
         if self.current.tag == "style":
@@ -246,6 +257,8 @@ def plain(node):
     """The visible text of an element, without layout."""
     if isinstance(node, str):
         return node
+    if isinstance(node, Comment):
+        return ""
     return "" if hidden(node) else "".join(plain(child) for child in node.children)
 
 
@@ -257,6 +270,8 @@ def render(node, displays):
     def visit(item):
         if isinstance(item, str):
             out.append(re.sub(r"[ \t\r\n\f]+", " ", item))
+            return
+        if isinstance(item, Comment):
             return
         if hidden(item) or is_toolbar(item) or item.attrs.get("data-xid", "").startswith("aim-aside"):
             return
@@ -313,10 +328,48 @@ def address_of(link):
     return link.split("#:~:text=")[0]
 
 
+def _is_address(value):
+    return isinstance(value, str) and re.match(r"https?://", value) is not None
+
+
+def records(data):
+    """(title, address) of every source record in a piece of page data, whatever it is nested in:
+    [title, snippet, icon, site address, [site name, ...], page address, ...]."""
+    if isinstance(data, list):
+        if (len(data) > 5 and isinstance(data[0], str) and data[0].strip() and not _is_address(data[0])
+                and _is_address(data[2]) and _is_address(data[3]) and isinstance(data[4], list)
+                and data[4] and all(isinstance(name, str) for name in data[4]) and _is_address(data[5])):
+            yield data[0].strip(), data[5]
+            return
+        for item in data:
+            yield from records(item)
+    elif isinstance(data, dict):
+        for item in data.values():
+            yield from records(item)
+
+
+def data_sources(turn):
+    """The sources in the page data of a turn, hidden or not. A reply with many sources draws only
+    some of them as links; the page makes the rest from this data."""
+    for node in turn.walk():
+        for child in node.children:
+            if not isinstance(child, Comment) or "[" not in child.data:
+                continue
+            try:
+                data = json.loads(html.unescape(child.data[child.data.index("["):]))
+            except (ValueError, RecursionError):
+                continue
+            for title, url in records(data):
+                url = address_of(url)
+                if _is_address(url):
+                    yield url, title
+
+
 def sources_of(turn):
     """The same three kinds, in the same order, as the reading of the web page: site markers beside
     the sentences, links on words of the answer, then the cards of the source panel, which have the
-    pages' own titles. Markers and cards are empty links that carry their title in `aria-label`."""
+    pages' own titles. Markers and cards are empty links that carry their title in `aria-label`.
+    Last come the sources that are only in the page data, whose titles are the pages' own too."""
     marks, words, cards = [], [], []
 
     def visit(item, column):
@@ -343,6 +396,7 @@ def sources_of(turn):
     for url, title in marks + words:
         found.setdefault(url, title)
     found.update(cards)
+    found.update(data_sources(turn))
     return [{"title": title, "url": url} for url, title in found.items()]
 
 
