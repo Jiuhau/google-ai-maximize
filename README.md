@@ -113,7 +113,7 @@ args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
 
 这些工具用订阅在 AI Studio 网页的每日额度，查不到剩余；靠程序操作网页，有账号被限制的风险，默认不开。条款和上传声明在开通命令里由本人确认一次。[说明和开通](docs/aistudio.md)
 
-第三个池是 Google 搜索的 AI Mode（`aimode.search`）：开关和账号清单已做好，接 Google 的部分还没写，现在用不了。[说明](docs/aimode.md)
+第三个池是 Google 搜索的 AI Mode（`aimode.search`）：开关和账号清单已做好，现在只能用 `get` 读取账号里已有的对话，提问还没接上。[说明](docs/aimode.md)
 
 另有一套网页账号（BrowserSkill 操作网页）实现，尚未通过真实账号验收，见[号池接入](docs/pool-connect.md)。
 
@@ -138,7 +138,7 @@ args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
 ## 更多文档
 
 - 直连：[账号](docs/direct-accounts.md)、[登录与进程](docs/direct-sdk.md)、[额度读取](docs/direct-quota.md)、[进程适配层](docs/direct-transport.md)
-- [AI Studio 网页额度池](docs/aistudio.md)、[AI Mode 池](docs/aimode.md)（传输层未接）
+- [AI Studio 网页额度池](docs/aistudio.md)、[AI Mode 池](docs/aimode.md)（只能读已有对话，提问未接）
 - 通用：[账号与未决提交](docs/accounts.md)、[任务与错误码](docs/runtime.md)、[一次性授权](docs/consent.md)、[素材导入](docs/assets.md)
 - 网页账号：[登记](docs/onboard.md)、[浏览器适配](docs/browser.md)、[号池接入](docs/pool-connect.md)、[调度与对象](docs/pool-access.md)、[对话排障](docs/chat-troubleshooting.md)、[回执核对](docs/reconcile.md)、[调研](docs/research.md)、[搜索与分析](docs/find.md)、[媒体](docs/media.md)、[画布等](docs/studio.md)、[任务与计划](docs/automation.md)、[文件传输](docs/transfer.md)、[本地接口](docs/local-provider.md)
 

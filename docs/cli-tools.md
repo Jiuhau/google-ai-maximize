@@ -618,20 +618,23 @@ scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结
 
 ## aimode.search
 
-在 Google 搜索的 AI Mode 里提问，返回回答和来源链接，每次都是新提问。传输层还没有接上，现在调用只会报 NOT_IMPLEMENTED。耗时：没有数据，接 Google 的传输层还没有接上。
+在 Google 搜索的 AI Mode 里提问，返回回答和来源链接，每次都是新提问。提问的传输层还没有接上，现在提问只会报 NOT_IMPLEMENTED；get 能按对话标识只读取回已有对话。耗时：提问没有数据（传输层还没有接上）；get 实测几秒。
 
-回答在 result.text，链接在 result.sources，实际用的账号在 result.accountId。每次都是新提问，不能追问；返回的 id 是任务号。
+回答在 result.text，链接在 result.sources，实际用的账号在 result.accountId。每次提问都是新对话，不能追问；返回的 id 是任务号。get 的 conversationId 是 AI Mode 对话标识（历史记录地址里的 mtid），只读、不排队。
 
 | 操作 | 必填 | 可选 |
 | --- | --- | --- |
-| `run` | `query`、`requestId` | `accountId` |
+| `search` | `query`、`requestId` | `accountId` |
+| `get` | `conversationId`、`requestId` | `accountId` |
 
 | 字段 | 取值 | 说明 |
 | --- | --- | --- |
 | `query` | 文本 | 要问的问题，最多 8000 字符 |
 | `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
-| `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
+| `accountId` | 文本 | 账号别名；get 在开通了多个账号时必填 |
+| `conversationId` | 文本 | AI Mode 对话标识 |
 
 ```powershell
-'{"requestId":"aimode-001","query":"光合作用的主要产物是什么"}' | node src/main.js run aimode.search - --wait
+'{"operation":"search","requestId":"aimode-001","query":"光合作用的主要产物是什么"}' | node src/main.js run aimode.search - --wait
+'{"operation":"get","requestId":"aimode-002","conversationId":"<result.conversationId>","accountId":"<result.accountId>"}' | node src/main.js run aimode.search - --wait
 ```
