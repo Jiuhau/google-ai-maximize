@@ -19,7 +19,7 @@ const script = `
   let raw = '';
   process.stdin.on('data', d => raw += d).on('end', async () => {
     const request = JSON.parse(raw), home = process.env.GAM_HOME;
-    const how = new RegExp('\\\\b' + request.accountId + '=(\\\\w+)').exec(request.prompt)?.[1];
+    const how = new RegExp('\\\\b' + request.accountId + '=(\\\\w+)').exec(request.prompt ?? request.file ?? request.blocks[0].text)?.[1];
     fs.appendFileSync(path.join(home, 'requests.jsonl'), JSON.stringify({ account: request.accountId, model: request.model, action: request.action }) + '\\n');
     const end = reply => process.stdout.write(JSON.stringify(reply) + '\\n');
     const error = (code, remoteState, message, more) => end({ ok: false, error: { code, remoteState, message, retryable: false, ...more } });
@@ -202,6 +202,21 @@ test('a video goes to the account that saves to Drive', async t => {
   await f.done(await f.film('b=DRIVE'));
   await assert.rejects(f.film('一只纸船'), { message: /^CONSENT_REQUIRED: .*Google Drive/ });
   assert.equal((await f.done(await f.ask('写一句'))).accountId, 'a');
+});
+
+test('every tool of the pool moves on from a used-up account', async t => {
+  const f = fixture(t);
+  const file = join(f.home, 'a=QUOTA.wav');
+  writeFileSync(file, 'x');
+  const inputs = { speech: { text: 'a=QUOTA' }, music: { prompt: 'a=QUOTA' }, image: { prompt: 'a=QUOTA' }, video: { prompt: 'a=QUOTA' }, transcribe: { file } };
+  const names = (await f.tasks.describe()).tools.map(({ id }) => id.split('.')[1]).filter(name => name !== 'generate');
+  assert.deepEqual(names.sort(), Object.keys(inputs).sort());
+  for (const [index, name] of names.entries()) {
+    await f.cli('aistudio-on', 'a', 'b');
+    // Again no product to give: what counts is who was asked.
+    assert.equal((await f.done(await f.tasks.submit('aistudio.' + name, { ...inputs[name], requestId: name }))).accountId, 'b', name);
+    assert.equal(f.sent(), 'ab'.repeat(index + 1), name);
+  }
 });
 
 test('waiting for the other account can be cancelled, and nothing is sent', async t => {
