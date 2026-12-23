@@ -999,16 +999,16 @@ def answered(window, request, announce, downloads):
         raise Failure("WORKER_ERROR", "AI Studio 已提交，读取结果时出错。", "unknown") from None
 
 
-def process(request, announce=lambda: None):
+def process(request, announce=lambda: None, work=None):
     try:
-        return {"ok": True, "result": handle(request, announce)}
+        return {"ok": True, "result": (work or handle)(request, announce)}
     except Failure as exc:
         return {"ok": False, "error": exc.error}
     except Exception:
         return {"ok": False, "error": Failure("WORKER_ERROR", "AI Studio worker failed.").error}
 
 
-def main():
+def main(work=None):
     # Third-party code must not write into the reply.
     out = os.dup(1)
     with open(os.devnull, "wb") as sink:
@@ -1018,7 +1018,7 @@ def main():
         request = json.loads(sys.stdin.buffer.readline().decode("utf-8"))
     except Exception:
         request = None
-    reply = process(request, lambda: os.write(out, b'{"event":"submitted"}\n'))
+    reply = process(request, lambda: os.write(out, b'{"event":"submitted"}\n'), work)
     with os.fdopen(out, "wb") as stream:
         stream.write(json.dumps(reply, ensure_ascii=False).encode() + b"\n")
 

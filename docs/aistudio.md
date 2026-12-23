@@ -7,12 +7,12 @@
 | `aistudio.generate` | 生成文字，可选模型和思考档位；可以附本机文件，可以要求按 JSON schema 回答 |
 | `aistudio.speech` | 把文字读成 WAV 音频，单人或两人对话 |
 | `aistudio.music` | 按文字描述生成一首歌或纯音乐，存成 MP3 |
+| `aistudio.transcribe` | 把长音频转成带时间戳的文字，可区分说话人 |
 
 - 每次都是新对话，不能接着聊。账号没有开启“保存到 Google Drive”时是临时对话，不留历史；本人开启过的话，对话会存进自己的 Drive。**附上的文件一定会存进 Drive**，这是网页的规则。
 - 用程序操作网页不是 Google 支持的用法，账号可能被限制或封停。开通前自行判断。
 - Google 那边偶尔会临时拒绝，见[实测记录](#实测记录)。
 - 网页改版后可能失效，届时报 `PAGE_CHANGED`，不会乱点。
-- 长音视频转写还没有做，见[还没有的](#还没有的)。
 
 ## 开通
 
@@ -116,6 +116,38 @@ MCP 里的工具名是 `aistudio_music`。字段见[字段表](cli-tools.md#aist
 
 没有做的：Lyria 4 的参考音频和接着改歌、旧模型的参考图片。
 
+## 长音频转写
+
+```powershell
+'{"requestId":"transcribe-001","file":"D:/录音/会议.mp3","speakers":true}' | node src/main.js run aistudio.transcribe - --wait
+```
+
+MCP 里的工具名是 `aistudio_transcribe`。字段见[字段表](cli-tools.md#aistudiotranscribe)。和附文件一样，本人要先同意一次[上传声明](#开通)，音频会存进账号的 Drive。
+
+- **长度上限（官方文档写的）**：8 小时；区分说话人时 15 分钟、最多 8 个人。网页读完文件后按它数出的 token 算时长（每秒 32 个），超了报 `UNSUPPORTED_SETTING`，不发送，但文件已经传进 Drive。
+- **只收音频**：wav、mp3、m4a、aac、aiff、flac、ogg、opus，在提交时按扩展名检查。网页会不声不响地忽略 mp4 和 webm，所以视频要先抽出音轨，比如 `ffmpeg -i 视频.mp4 -vn -c:a copy 音频.m4a`。单个文件最大 2 GB 是服务自己定的；网页的上限没有公布，实际传过最大的是 172 MB。
+- **逐词时间戳很占输出，长音频开了会转不完。** 它不填时，10 分钟以内的音频才开。实测 17 分钟连续说话的中文，开着转两次，一次完整，一次停在 11 分 39 秒。没转完时结果带 `cutOff: true`，转到哪里看 `transcribedSeconds`，后面的要自己切出来另转。
+- 上传最多等 20 分钟。转写最多等 5 分钟加音频时长的十分之一，超时报 `TRANSCRIPT_TIMEOUT`，结果取不回来。
+- 语言填 `languages`，可以多个，不填自动识别。
+- 网页还有整理成文（Smart transcription）和自定义词汇。前者不能和时间戳、区分说话人同用，服务每次都关掉；后者没有做。
+
+结果字段：
+
+| 字段 | 含义 |
+| --- | --- |
+| `text` | 全文，不含时间和说话人 |
+| `segments` | 分段，每项有 `start`、`end`（秒）、`text`，区分说话人时还有 `speaker`（`Speaker 0`、`Speaker 1`……） |
+| `artifacts` | `transcript.txt` 是每段一行、带时间和说话人的文字；`words.json` 是逐词（中文是逐字）的起止时间，精确到 0.1 秒，没开逐词时间戳时没有 |
+| `audioSeconds` | 网页读到的音频时长 |
+| `wordTimestamps` | 这次有没有开逐词时间戳 |
+| `cutOff`、`transcribedSeconds` | 只在后面可能没转完时出现：网页说输出到了上限，或最后一句离结尾超过 1 分钟且超过总长的十分之一（结尾是空白也会这样） |
+| `segmentsWithoutWords` | 只在有几段没拿到逐词时间时出现，值是段数；全文不受影响 |
+
+- **时间全靠逐词时间戳。** 没开时网页一点时间都不给，`start`、`end` 是 `null`，`transcript.txt` 里也没有时间。所以 10 分钟以上的音频默认只有文字（区分说话人时仍然分段）；要时间就切成 10 分钟以内的几段分别转，或者填 `wordTimestamps: true`，自己留意 `cutOff`。
+- 区分说话人时一段是一个人连着说的话，起止时间是整秒。不区分时网页只给一整段，开了逐词时间戳的由服务切成句子。
+- 音频很长时 `text` 和 `segments` 会很大，读 `transcript.txt` 更方便。
+- 可选语言（2026-12-23，大小写不限）：English、Afrikaans、Akan、Albanian、Amharic、Arabic、Armenian、Azerbaijani、Basque、Belarusian、Bengali、Bulgarian、Burmese、Catalan、Chinese (Simplified)、Chinese (Traditional)、Croatian、Czech、Danish、Dutch、Estonian、Farsi、Filipino、Finnish、French、Galician、Georgian、German、Greek、Gujarati、Hausa、Hebrew、Hindi、Hungarian、Icelandic、Indonesian、Italian、Japanese、Javanese、Kannada、Kazakh、Khmer、Kinyarwanda、Korean、Lao、Latvian、Lithuanian、Macedonian、Malay、Malayalam、Marathi、Mongolian、Nepali、Norwegian、Polish、Portuguese (Brazil)、Portuguese (Portugal)、Punjabi、Romanian、Russian、Serbian、Sindhi、Sinhala、Slovak、Slovenian、Spanish、Sundanese、Swahili、Swedish、Tamil、Telugu、Thai、Turkish、Ukrainian、Urdu、Uzbek、Vietnamese、Zulu。
+
 ## 额度和扣费
 
 - **查不到剩余额度。** AI Studio 只在用完时提示，所以这个池不要求额度数字，这是和其他工具不同的例外。`tools` 里各账号的余量是 Gemini Apps 的，和这里无关。
@@ -136,6 +168,7 @@ MCP 里的工具名是 `aistudio_music`。字段见[字段表](cli-tools.md#aist
 | `DOWNLOAD_FAILED` | 音频生成了，但没能下载保存。额度已经用掉，服务没有办法再取 |
 | `STUDIO_ERROR`、`STUDIO_EMPTY` | 页面报错，或停下来却没有结果 |
 | `STUDIO_UNCONFIRMED`、`REPLY_TIMEOUT` | 点了运行但没能确认结果，或 10 分钟没写完 |
+| `TRANSCRIPT_TIMEOUT` | 发了，到时限还没有转写完 |
 
 ## 实测记录
 
@@ -184,20 +217,31 @@ MCP 里的工具名是 `aistudio_music`。字段见[字段表](cli-tools.md#aist
 | 同一账号，已开启“保存到 Google Drive” | 成功，不提问，没有多出弹窗，总计 60.6 秒，生成 5.7 秒 |
 | 没开通过的 Ultra 账号 | 走到条款页，原文、必选和可选都认对，不同意就退出、没有点。同意之后的步骤没有在真实新账号上走过 |
 
-附本机文件只测到上传声明那一步：系统的选文件窗口能在后台填好并关上，之后要本人同意，所以没有真的传过文件。上传完成的判断是用网页自带的示例图片看出来的。八个文字模型都确认能打开、能选档位，真实生成只试过 `gemini-4-hydrogen`；`gemini-3.8-flash-lite-tts` 没有试过。
+附本机文件（默认模型，低档思考、不联网）：一次请求附一张 PNG、一个 PDF 和一段 23 秒的 WAV，总计 29 秒，生成 7.5 秒。图里的形状、颜色和文字，PDF 里的数字，音频里说的时间和数量都答对了。
 
-## 还没有的
+长音频转写（`gemini-3.5-transcribe`），都是用语音合成做的中文音频：
 
-**长音视频转写**卡在同一个上传声明：不同意就传不了文件，也就看不到结果页是什么样。网页上的设置已经确认能在后台操作：语言（可多选，默认自动识别）、逐词时间戳（默认开）、区分说话人（默认关）。官方写明的上限是音频 8 小时；区分说话人时 15 分钟、最多 8 个人。网页对文件大小的限制没有公布。
+| 音频 | 设置 | 结果 |
+| --- | --- | --- |
+| 两人对话，25 秒，6 句 | 区分说话人、逐词（转了 3 次） | 说话人 6 句全对。约 120 字，每次最多错 3 个字（“早上好”有两次成了“大家好”）。每句结尾的时间误差在 0.1 秒内，有 3 句开头晚了 0.4–0.6 秒。最后一次总计约 20 秒，转写 4.5 秒 |
+| 同上 | 区分说话人、不要逐词 | 文字和说话人全对，没有时间。总计 15 秒，转写 3.8 秒 |
+| 单人，23 秒 | 逐字 | 一字不差（“三十”写成了 30） |
+| 单人，17 分钟，约 3200 字 | 逐词 | 两次：一次（指定中文）完整，转写 39 秒，错字约 0.8%；一次（自动识别）停在 11 分 39 秒，转写 80 秒 |
+| 单人，17 分钟 | 不要逐词 | 完整，转写 18 秒，总计 26 秒。错字约 0.8%，但 110 个条目编号大多写成了 ①、⑵ 这类符号 |
+
+只上传、没有转写的：8 种格式的短音频，以及一个 7 小时 59 分、172 MB 的 mp3，80 秒传完，页面算出的时长正确。`gemini-transcribe-1` 只看过页面，没有试过。
+
+八个文字模型都确认能打开、能选档位，真实生成只试过 `gemini-4-hydrogen`；`gemini-3.8-flash-lite-tts` 没有试过。
 
 ## 实现
 
 - `direct/aistudio_setup.py` 是开通命令，和日常请求共用打开、填写和生成的代码；点同意的代码只在这里。点之前重新读一遍页面，和本人看过的原文不一样就停下。上次浏览器被强行关掉时，Chrome 会多弹一个“要恢复页面吗？”小窗，开通命令打开前先清掉这个标记。
-- `direct/aistudio.py` 每个请求起一个进程，用 Windows 无障碍接口（UI Automation，库是 comtypes）操作网页。浏览器不开远程调试端口：2026-12-23 实测，用调试端口操作时生成一律被拒（403）。
+- `direct/aistudio.py`（转写是 `direct/aistudio_transcribe.py`）每个请求起一个进程，用 Windows 无障碍接口（UI Automation，库是 comtypes）操作网页。浏览器不开远程调试端口：2026-12-23 实测，用调试端口操作时生成一律被拒（403）。
 - 窗口开在屏幕外，不会抢前台，也不动鼠标、键盘和剪贴板。需要有人登录着的 Windows 桌面，不能在纯后台会话里跑。
 - 上传用系统的选文件窗口，文件名和“打开”都用窗口消息完成；用无障碍接口点它的按钮会把浏览器带到前台。这个窗口出现时会在屏幕上闪一下，随即移到屏幕外。
 - 音乐页在 `direct/aistudio_music.py` 和 `src/aistudio-music.js`，打开、运行、下载设置和其他功能共用。旧模型的页面要先点标题才出现输入框，生成中的按钮叫 Stop composing。
 - 下载前在专用浏览器的配置里设好保存目录、关掉询问和下载气泡，目录是账号专用浏览器目录旁边的 `downloads`，取走后即删。语音页会自动播放，所以静音启动。网页导出的 WAV 文件头里每秒字节数写错了一倍，保存时改正。
+- 转写页的设置会从上次留下来，所以语言和三个开关每次都重新设，发送前再核一遍。逐词时间要在结果里一段一段点开才有，点一下读一段。
 - 和 Gemini Apps 工具共用专用浏览器目录、账号锁和账号队列，同一账号的任务排队执行。用完即关；进程中断时 Windows 一并结束它开的浏览器。
 - 已经同意过条款的账号，打开网页时偶尔还会看到欢迎和条款页（2026-12-23 打开 9 次出现 2 次），一直开着不会消失，重开就正常。服务不点它，发送前遇到就关掉重开，最多开 3 次，仍然出现才报 `CONSENT_REQUIRED`。
 - 回复写完后页面会问要不要存到 Google Drive，服务选“不存”。其他弹窗一律不点，直接报错。

@@ -538,3 +538,27 @@ scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结
 ```powershell
 '{"requestId":"music-001","prompt":"温暖的钢琴独奏，C 大调，每分钟 70 拍，纯音乐，不要人声，约 45 秒"}' | node src/main.js run aistudio.music - --wait
 ```
+
+## aistudio.transcribe
+
+用订阅在 AI Studio 网页的每日额度把长音频转成文字，可带逐词时间戳、可区分说话人；一次最长 8 小时，区分说话人时最长 15 分钟、最多 8 人；超过 10 分钟的默认不带时间。耗时：17 分钟的音频转写用了 40–80 秒，另加开网页和上传的时间。8 小时的音频没有实际转写过。
+
+全文在 result.text，分段在 result.segments，文件路径在 result.artifacts；有 result.cutOff 说明后面可能没转完。返回的 id 是任务号。
+
+| 操作 | 必填 | 可选 |
+| --- | --- | --- |
+| `run` | `file`、`requestId` | `languages`、`speakers`、`wordTimestamps`、`model`、`accountId` |
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `file` | 文本 | 要转写的本机音频，绝对路径。支持 wav、mp3、m4a、aac、aiff、flac、ogg、opus，单个最大 2 GB，最长 8 小时；会存进账号的 Google Drive。本人要先在网页上同意一次上传声明。视频要先抽出音轨 |
+| `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `languages` | 数组（每项文本，1–10 项） | 音频里的语言，用页面上的英文名，如 ["Chinese (Simplified)","English"]，名单见 docs/aistudio.md；不填自动识别 |
+| `speakers` | true / false | 区分说话人，默认 false。打开时音频最长 15 分钟、最多 8 人 |
+| `wordTimestamps` | true / false | 逐词时间戳，存在 words.json。不填时音频 10 分钟以内才开：它占模型的输出上限，长音频开了容易转不完。没开就没有任何时间，只有文字 |
+| `model` | 只能是 gemini-3.5-transcribe / gemini-transcribe-1 | 模型，默认 gemini-3.5-transcribe |
+| `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
+
+```powershell
+'{"requestId":"transcribe-001","file":"D:/录音/会议.mp3","speakers":true}' | node src/main.js run aistudio.transcribe - --wait
+```
