@@ -18,7 +18,7 @@ const script = `
   const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
   let raw = '';
   process.stdin.on('data', d => raw += d).on('end', async () => {
-    const request = JSON.parse(raw), has = word => (request.prompt ?? request.blocks[0].text).includes(word);
+    const request = JSON.parse(raw), has = word => (request.prompt ?? request.file ?? request.blocks[0].text).includes(word);
     fs.appendFileSync(path.join(process.env.GAM_HOME, 'requests.jsonl'), raw);
     const end = reply => process.stdout.write(JSON.stringify(reply) + '\\n');
     const error = (code, remoteState, message) => end({ ok: false, error: { code, remoteState, message, retryable: false } });
@@ -36,6 +36,14 @@ const script = `
       fs.writeFileSync(path.join(request.stagingDir, 'speech.wav'), wav);
       return end({ ok: true, result: { model: request.model, generationSeconds: 1, voices: request.voices.map(v => v ?? 'Fola'),
         file: { name: 'speech.wav', sizeBytes: wav.length, sha256: has('DAMAGED') ? 'x' : crypto.createHash('sha256').update(wav).digest('hex') } } });
+    }
+    if (request.action === 'transcribe') {
+      const segments = [{ start: 0.1, end: 4, text: '你好。', speaker: 'Speaker 0' }, { start: 3725, end: 3730.5, text: '再见。', speaker: 'Speaker 1' }];
+      const words = request.wordTimestamps ? [{ start: 0.1, end: 4, text: '你好。', speaker: 'Speaker 0' }] : [];
+      const data = Buffer.from(JSON.stringify({ text: '你好。\\n再见。', segments: has('EMPTY') ? [] : segments, words }));
+      fs.writeFileSync(path.join(request.stagingDir, 'transcript.json'), data);
+      return end({ ok: true, result: { model: request.model, generationSeconds: 1, audioSeconds: 3731,
+        file: { name: 'transcript.json', sizeBytes: data.length, sha256: crypto.createHash('sha256').update(data).digest('hex') } } });
     }
     const text = has('JSON') ? '\`\`\`json\\n{"a": 1}\\n\`\`\`' : '# 好';
     end({ ok: true, result: { model: request.model, text, format: 'markdown', sources: [], generationSeconds: 1 } });
@@ -93,6 +101,7 @@ function fixture(t, { configured = true } = {}) {
   return {
     home, tasks, access, chats, spawned, requests, until,
     say: fields => tasks.submit('aistudio.speech', { requestId: 'r' + ++count, ...fields }),
+    hear: fields => tasks.submit('aistudio.transcribe', { requestId: 'r' + ++count, ...fields }),
     ask: (prompt, fields = {}) => tasks.submit('aistudio.generate', { prompt, requestId: 'r' + ++count, ...fields }),
     done: ({ id }) => until(() => !['queued', 'running'].includes(tasks.getTask(id).status) && tasks.getTask(id)),
     row: async () => (await tasks.describe()).tools.find(tool => tool.id === 'aistudio.generate'),
@@ -251,5 +260,40 @@ test('a dialogue is turned into the alternating blocks of the page', async t => 
     [{ text: '好', voice: 'a b' }, /voice/], [{ text: '好', style: 'angry' }, /whisper/]]) {
     await assert.rejects(f.say(fields), error => error.statusCode === 400 && message.test(error.message), JSON.stringify(fields).slice(0, 80));
   }
+  assert.equal(f.spawned.length, 1);
+});
+
+test('a transcript comes back as text, segments and two files', async t => {
+  const f = fixture(t);
+  const file = join(f.home, '会议.mp3');
+  writeFileSync(file, 'x');
+  const task = await f.done(await f.hear({ file, speakers: true, languages: ['English'] }));
+  assert.equal(task.status, 'succeeded', task.error);
+  const { artifacts: [lines, words], ...result } = task.result;
+  assert.deepEqual(result, { model: 'gemini-3.5-transcribe', generationSeconds: 1, audioSeconds: 3731, text: '你好。\n再见。', segments: [
+    { start: 0.1, end: 4, text: '你好。', speaker: 'Speaker 0' }, { start: 3725, end: 3730.5, text: '再见。', speaker: 'Speaker 1' }] });
+  assert.equal(readFileSync(lines.path, 'utf8'), '[00:00:00 - 00:00:04] Speaker 0: 你好。\n[01:02:05 - 01:02:10] Speaker 1: 再见。\n');
+  assert.deepEqual(JSON.parse(readFileSync(words.path, 'utf8')), [{ start: 0.1, end: 4, text: '你好。', speaker: 'Speaker 0' }]);
+  const { stagingDir, ...request } = f.requests()[0];
+  assert.deepEqual(request, { accountId: 'a', action: 'transcribe', model: 'gemini-3.5-transcribe', file, speakers: true,
+    wordTimestamps: true, languages: ['English'] });
+  assert.ok(!existsSync(stagingDir));
+  assert.match(f.spawned[0][1], /direct[\\/]aistudio_transcribe\.py$/);
+  const plain = await f.done(await f.hear({ file, wordTimestamps: false }));
+  assert.equal(plain.result.artifacts.length, 1);
+});
+
+test('files that cannot be transcribed are refused, and an unusable transcript is not sent again', async t => {
+  const f = fixture(t);
+  const make = (name, content = 'x') => { writeFileSync(join(f.home, name), content); return join(f.home, name); };
+  for (const [file, message] of [[make('a.mp4'), /抽出音轨/], [make('a.webm'), /抽出音轨/], [make('a.wav', ''), /空文件/],
+    [join(f.home, 'missing.wav'), /找不到/], ['a.wav', /file/]]) {
+    await assert.rejects(f.hear({ file }), error => error.statusCode === 400 && message.test(error.message), file);
+  }
+  await assert.rejects(f.hear({ file: make('a.wav'), languages: [] }), { statusCode: 400 });
+  assert.equal(f.spawned.length, 0);
+  const task = await f.done(await f.hear({ file: make('EMPTY.wav') }));
+  assert.equal(task.status, 'failed');
+  assert.equal(task.remoteState, 'completed');
   assert.equal(f.spawned.length, 1);
 });
