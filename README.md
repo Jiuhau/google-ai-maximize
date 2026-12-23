@@ -109,6 +109,7 @@ args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
 | AI Studio 语音合成 `aistudio.speech` | WAV 音频，单人或两人对话，可选声音和风格，一次最多约 11 分钟 |
 | AI Studio 音乐 `aistudio.music` | MP3 歌曲或纯音乐，时长和歌词写在描述里，旧模型可以分段编曲 |
 | AI Studio 长音频转写 `aistudio.transcribe` | 文字，可区分说话人，10 分钟以内默认带时间戳；一次最长 8 小时，区分说话人时 15 分钟 |
+| AI Studio 图片 `aistudio.image` | 图片文件；按文字生成，或附本机图片来改图、融合，可选模型、比例和分辨率 |
 
 这些工具用订阅在 AI Studio 网页的每日额度，查不到剩余；靠程序操作网页，有账号被限制的风险，默认不开。条款和上传声明在开通命令里由本人确认一次。[说明和开通](docs/aistudio.md)
 

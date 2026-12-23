@@ -9,6 +9,7 @@
 | `aistudio.speech` | 把文字读成 WAV 音频，单人或两人对话 |
 | `aistudio.music` | 按文字描述生成一首歌或纯音乐，存成 MP3 |
 | `aistudio.transcribe` | 把长音频转成带时间戳的文字，可区分说话人 |
+| `aistudio.image` | 按文字生成图片，或附本机图片来改图、融合，可选比例和分辨率 |
 
 - 每次都是新对话，不能接着聊。账号没有开启“保存到 Google Drive”时是临时对话，不留历史；本人开启过的话，对话会存进自己的 Drive。**附上的文件一定会存进 Drive**，这是网页的规则。
 - 用程序操作网页不是 Google 支持的用法，账号可能被限制或封停。开通前自行判断。
@@ -22,7 +23,7 @@
 ```powershell
 uv sync --frozen --project direct --python 3.13   # 旧环境要补装 comtypes
 node src/accounts-cli.js aistudio-setup personal  # 换成自己的账号别名，服务运行时也能执行
-node src/main.js tools --available                # 应看到 aistudio.generate 和 aistudio.speech
+node src/main.js tools --available                # 应看到 aistudio.generate、aistudio.speech 和 aistudio.image
 ```
 
 `aistudio-setup` 在屏幕外打开这个账号的专用浏览器，看还缺哪一项，缺的才问：
@@ -172,6 +173,34 @@ MCP 里的工具名是 `aistudio_transcribe`。字段见[字段表](cli-tools.md
 - 音频很长时 `text` 和 `segments` 会很大，读 `transcript.txt` 更方便。
 - 可选语言（2026-12-23，大小写不限）：English、Afrikaans、Akan、Albanian、Amharic、Arabic、Armenian、Azerbaijani、Basque、Belarusian、Bengali、Bulgarian、Burmese、Catalan、Chinese (Simplified)、Chinese (Traditional)、Croatian、Czech、Danish、Dutch、Estonian、Farsi、Filipino、Finnish、French、Galician、Georgian、German、Greek、Gujarati、Hausa、Hebrew、Hindi、Hungarian、Icelandic、Indonesian、Italian、Japanese、Javanese、Kannada、Kazakh、Khmer、Kinyarwanda、Korean、Lao、Latvian、Lithuanian、Macedonian、Malay、Malayalam、Marathi、Mongolian、Nepali、Norwegian、Polish、Portuguese (Brazil)、Portuguese (Portugal)、Punjabi、Romanian、Russian、Serbian、Sindhi、Sinhala、Slovak、Slovenian、Spanish、Sundanese、Swahili、Swedish、Tamil、Telugu、Thai、Turkish、Ukrainian、Urdu、Uzbek、Vietnamese、Zulu。
 
+## 图片
+
+```powershell
+'{"requestId":"studio-image-001","prompt":"一只在窗台上睡觉的橘猫，水彩风","aspectRatio":"16:9","resolution":"1K"}' | node src/main.js run aistudio.image - --wait
+'{"requestId":"studio-image-002","prompt":"把背景换成夜晚，其他不变","files":["D:\\图片\\猫.png"]}' | node src/main.js run aistudio.image - --wait
+```
+
+MCP 里的工具名是 `aistudio_image`。字段见[字段表](cli-tools.md#aistudioimage)。
+
+| 模型 | 页面上的名字 | 分辨率 | 特有的 |
+| --- | --- | --- | --- |
+| `gemini-nano-banana-3`（默认） | Nano Banana 3 | `1K`、`2K`、`4K`、`8K`，页面默认 2K | 可选背景 |
+| `gemini-nano-banana-2.1` | Nano Banana 2.1 | `1K`、`2K`、`4K`，页面默认 1K | |
+| `gemini-3.1-flash-image` | Nano Banana 2 | `512`、`1K`、`2K`、`4K`，页面默认 1K | |
+| `gemini-3.1-flash-lite-image` | Nano Banana 2 Lite | 只有 `1K` | 不能联网搜索 |
+| `gemini-3-pro-image` | Nano Banana Pro | `1K`、`2K`、`4K`，页面默认 1K | 没有 4:1、1:4、8:1、1:8 这四种比例 |
+
+设置是 2026-12-23 在 Pro 账号的页面上看到的。选了模型没有的设置报 `UNSUPPORTED_SETTING`，不发送，并列出它支持哪些。
+
+- 比例：`1:1`、`9:16`、`16:9`、`3:4`、`4:3`、`3:2`、`2:3`、`5:4`、`4:5`、`21:9`、`4:1`、`1:4`、`8:1`、`1:8`。不填由模型定。
+- `background` 只有 Nano Banana 3 有：`auto`（默认）、`opaque` 不透明、`transparent` 透明。
+- `webSearch` 不填就是关，和文字生成相反。
+- 改图：`files` 附 1–10 张本机图片（PNG、JPEG、WebP），`prompt` 写怎么改。规矩和[附本机文件](#附本机文件)一样，也要先同意上传声明。
+- 每次都是新对话。要接着改，把上次的成品放进 `files`。
+- 网页没有张数设置，一般一次一张；要几张就分几次。模型自己给了多张时全部取回。有的图没能下载时，结果带 `missingImages`，是缺的张数。
+- 成品在 `artifacts`，每项有 `width`、`height` 和 `mimeType`；模型附带说的话在 `text`。实际尺寸由模型定，比例不一定分毫不差：16:9 的 1K 是 1344×756，2K 是 2720×1530，1:1 的 1K 是 1024×1024。普通图是 JPEG，透明背景的是带透明通道的 PNG。
+- 模型只回文字、不给图时报 `STUDIO_EMPTY`，附它说的话。
+
 ## 额度和扣费
 
 - **查不到剩余额度。** AI Studio 只在用完时提示，所以这个池不要求额度数字，这是和其他工具不同的例外。`tools` 里各账号的余量是 Gemini Apps 的，和这里无关。
@@ -189,7 +218,7 @@ MCP 里的工具名是 `aistudio_transcribe`。字段见[字段表](cli-tools.md
 | `MODEL_UNAVAILABLE`、`UNSUPPORTED_SETTING` | 页面上用不了这个模型，或模型没有这个设置、声音或 schema 写法 |
 | `ACCOUNT_BUSY` | 专用浏览器正被别的程序打开 |
 | `UPLOAD_FAILED` | 文件没有传上去，没有发送 |
-| `DOWNLOAD_FAILED` | 音频或视频生成了，但没能下载保存。额度已经用掉，服务没有办法再取 |
+| `DOWNLOAD_FAILED` | 音频、视频或图片生成了，但没能下载保存。额度已经用掉，服务没有办法再取 |
 | `STUDIO_ERROR`、`STUDIO_EMPTY` | 页面报错，或停下来却没有结果 |
 | `STUDIO_UNCONFIRMED`、`REPLY_TIMEOUT` | 点了运行但没能确认结果，或 10 分钟没写完 |
 | `TRANSCRIPT_TIMEOUT` | 发了，到时限还没有转写完 |
@@ -243,6 +272,17 @@ MCP 里的工具名是 `aistudio_transcribe`。字段见[字段表](cli-tools.md
 
 `lyria-3-pro-preview` 和 `lyria-3-clip-preview` 只确认了能打开、输入区和 3.5 一样，没有真实生成过。额度用完和出错的样子没有遇到过，是从网页脚本里读出来的：用完时弹出“Quota limit reached, change access method to continue”，报 `STUDIO_QUOTA_EXHAUSTED`；其他错误多数时候页面只把描述退回输入框，不说原因，报 `STUDIO_EMPTY`。
 
+图片（`gemini-nano-banana-3`）：
+
+| 次序 | 内容 | 结果 |
+| --- | --- | --- |
+| 1 | 摸页面时的文生图，16:9、1K | 成功，生成约 13 秒，1344×756 JPEG |
+| 2 | 改图：附一张 JPEG，把窗外换成夜景，其他不变；比例和分辨率不填 | 成功，总计 31.9 秒，生成 18.8 秒，2720×1530 JPEG，比例跟原图，主体没变 |
+| 3 | 文生图，1:1、1K、透明背景 | 成功，总计 27.6 秒，生成 13.2 秒，1024×1024 PNG |
+| 4 | `gemini-3-pro-image` 选 8:1 | 按预期报 `UNSUPPORTED_SETTING`，没有发送 |
+
+第 2–4 次是账号已同意上传声明之后做的。其他四个图片模型只确认了能打开和有哪些设置，没有真实生成过；一次附多张图、4K 和 8K 也没有试过。额度用完和内容被拒时页面怎么说没有遇到过，按其他功能的提示词识别，认不出时报 `STUDIO_EMPTY`。
+
 开通命令（2026-12-23）：
 
 | 账号 | 结果 |
@@ -273,6 +313,7 @@ MCP 里的工具名是 `aistudio_transcribe`。字段见[字段表](cli-tools.md
 - `direct/aistudio.py`（转写是 `direct/aistudio_transcribe.py`）每个请求起一个进程，用 Windows 无障碍接口（UI Automation，库是 comtypes）操作网页。浏览器不开远程调试端口：2026-12-23 实测，用调试端口操作时生成一律被拒（403）。
 - 窗口开在屏幕外，不会抢前台，也不动鼠标、键盘和剪贴板。需要有人登录着的 Windows 桌面，不能在纯后台会话里跑。
 - 上传用系统的选文件窗口，文件名和“打开”都用窗口消息完成；用无障碍接口点它的按钮会把浏览器带到前台。这个窗口出现时会在屏幕上闪一下，随即移到屏幕外。
+- 图片页在 `direct/aistudio_image.py` 和 `src/aistudio-image.js`。比例、背景和联网搜索每次都重新设一遍；下载等浏览器写完才取，一张最多等 60 秒，不成再点一次下载。
 - 音乐页在 `direct/aistudio_music.py` 和 `src/aistudio-music.js`，打开、运行、下载设置和其他功能共用。旧模型的页面要先点标题才出现输入框，生成中的按钮叫 Stop composing。
 - 下载前在专用浏览器的配置里设好保存目录、关掉询问和下载气泡，目录是账号专用浏览器目录旁边的 `downloads`，取走后即删。语音页会自动播放，所以静音启动。网页导出的 WAV 文件头里每秒字节数写错了一倍，保存时改正。
 - 转写页的设置会从上次留下来，所以语言和三个开关每次都重新设，发送前再核一遍。逐词时间要在结果里一段一段点开才有，点一下读一段。
