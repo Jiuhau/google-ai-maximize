@@ -102,7 +102,11 @@ export function createTasks(store, home, gemini) {
     const byId = new Map(state?.tools.map(item => [item.id, item]));
     for (const row of catalog.tools) {
       if (!row.effective) row.reason = row.enabled ? 'Pool disabled' : 'Tool disabled';
-      if (row.pool !== 'gemini') continue;
+      if (row.pool !== 'gemini') {
+        const reason = row.effective && store.getTool(row.id).unavailable?.();
+        if (reason) Object.assign(row, { effective: false, reason });
+        continue;
+      }
       const detail = byId.get(row.id);
       row.effective = row.effective && detail?.available === true && detail.operations.length > 0;
       row.operations = row.effective ? detail.operations : [];
@@ -123,7 +127,7 @@ export function createTasks(store, home, gemini) {
       }
     }
     const byName = new Map(available.map(tool => [tool.name, tool]));
-    const enabled = store.listTools();
+    const enabled = store.listTools().filter(tool => !tool.unavailable?.());
     const listed = enabled.map(tool => tool.pool === 'gemini' ? byName.get(tool.name) : tool)
       .filter(Boolean);
     if (available.probePending === true && enabled.some(tool => tool.pool === 'gemini')) {
@@ -287,7 +291,7 @@ export function createTasks(store, home, gemini) {
         throw requestError('Invalid account binding', 409);
       }
       checkEnabled(tool);
-    }
+    } else if (tool.bind) accountId = tool.bind(input);
 
     // An account chosen without claim() still counts as occupied from here on.
     if (accountId !== undefined && !claimed.place && !concurrent) Object.assign(claimed, { accountId, place: join(accountId) });

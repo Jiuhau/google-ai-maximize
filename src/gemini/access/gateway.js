@@ -179,6 +179,16 @@ export function createAccess(home, provider, definitions, {
     return next;
   }
 
+  const dedicated = id => read().accounts.find(a => a.id === id && a.enabled && a.transport === 'gemini-webapi');
+
+  // Other work in the account's dedicated browser takes its turn in the same queue.
+  function occupy(id, work) {
+    checkOpen();
+    const account = dedicated(id);
+    if (!account) throw failure(404, 'Account unavailable');
+    return enqueue(account, () => { checkOpen(); return work(); });
+  }
+
   // Count one more for this account. The returned function takes it back, once.
   function count(map, id) {
     map.set(id, (map.get(id) ?? 0) + 1);
@@ -1356,5 +1366,6 @@ export function createAccess(home, provider, definitions, {
   }
 
   return { tools, describe, availableTools, prepare, admissionDiagnostic, pendingDiagnostic, pendingSubmissions, settlePending,
-    lostReplies, recovery, resumeFollow, releasePending, invalidate, removeConversations, close };
+    lostReplies, recovery, resumeFollow, releasePending, invalidate, removeConversations, close,
+    dedicated: id => Boolean(dedicated(id)), occupy };
 }

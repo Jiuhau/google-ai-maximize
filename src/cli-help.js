@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import { directOperations } from './gemini/access/accounts.js';
 import { definitions } from './gemini/contracts.js';
+import { createStudioTool } from './aistudio.js';
 import { echoTool } from './tools/echo.js';
 
 const unsupported = '本机订阅直连账号不支持（只有网页账号实现过），现在调用会被拒';
@@ -87,10 +88,19 @@ const meanings = {
   to: '截止时间（ISO 带时区）',
   timing: '执行时间，如 {"mode":"once","runAt":"2027-01-05T09:00:00+08:00"}；runAt 须晚于现在且秒为 00，时区默认 Asia/Shanghai',
   changes: '要改的内容，title、prompt、timing 至少一项',
+  thinking: '思考档位，不填用模型默认；模型不支持该档位时报错并列出支持的',
+  webSearch: '联网搜索，不填就是开',
   text: '要回显的文字',
   delayMs: '先等多少毫秒',
   writeFile: '同时写一个文本文件',
 };
+
+// Tools with a single action take their fields directly, without `operation`.
+const studioTool = createStudioTool();
+const single = new Map([
+  [echoTool.name, { tool: echoTool, operation: 'echo', description: '回显文字，用来验证服务和命令行。' }],
+  [studioTool.name, { tool: studioTool, operation: 'generate', description: studioTool.description }],
+]);
 
 const fileMeaning = '一个本机 TXT（≤64 KiB）、PDF 或 PNG（≤4 MiB）的绝对路径，或素材引用';
 
@@ -100,6 +110,12 @@ const guides = {
     time: '立刻完成，不耗额度，适合先验证环境。',
     ids: 'run 直接给出结果；返回的 id 是任务号，可用 get <任务号> 再查。',
     examples: { echo: { text: '你好' } },
+  },
+  'aistudio.generate': {
+    time: '简单问题约 15 秒（开网页占大半），思考档位高或联网搜索时可能 1–2 分钟，最多等 10 分钟。',
+    ids: '每次都是新对话，不能接着聊；返回的 id 是任务号。',
+    fields: { prompt: '要 AI Studio 做什么，最多 10 万字符', model: '模型，默认 gemini-4-hydrogen' },
+    examples: { generate: { requestId: 'studio-001', prompt: '用三句话解释什么是二分查找', thinking: 'low' } },
   },
   'gemini.chat': {
     time: '10–60 秒。',
@@ -222,7 +238,7 @@ const guides = {
   },
 };
 
-export const toolNames = [echoTool.name, ...definitions.map(item => item.name)];
+export const toolNames = [echoTool.name, ...definitions.map(item => item.name), studioTool.name];
 
 function distance(a, b) {
   let row = Array.from({ length: b.length + 1 }, (_, i) => i);
@@ -279,8 +295,9 @@ const fieldText = schema => typeText(z.toJSONSchema(schema, { io: 'input', unrep
 
 // Every operation of a tool as the command line can use it with the subscription accounts.
 export function operationsFor(name) {
-  if (name === echoTool.name) {
-    return [{ name: 'echo', supported: true, shape: echoTool.inputSchema.shape }];
+  if (single.has(name)) {
+    const { tool, operation } = single.get(name);
+    return [{ name: operation, supported: true, shape: tool.inputSchema.shape }];
   }
   const definition = definitions.find(item => item.name === name);
   const direct = directOperations[name] ?? [];
@@ -293,7 +310,7 @@ export function operationsFor(name) {
 
 export function exampleInput(name, operation) {
   const fields = guides[name].examples[operation];
-  return fields && (name === echoTool.name ? fields : { operation, ...fields });
+  return fields && (single.has(name) ? fields : { operation, ...fields });
 }
 
 function split(shape) {
@@ -314,8 +331,8 @@ const encodingLines = [
 ];
 
 function describe(name) {
-  return name === echoTool.name ? '回显文字，用来验证服务和命令行。'
-    : definitions.find(item => item.name === name).description;
+  return single.get(name)?.description
+    ?? definitions.find(item => item.name === name).description;
 }
 
 export function helpText(name, operation) {
@@ -324,7 +341,7 @@ export function helpText(name, operation) {
   if (!chosen.length) throw new Error(`${name} 没有操作 ${operation}。可用操作：${all.map(item => item.name).join('、')}`);
   const lines = [`${name}：${describe(name)}`, `耗时：${guides[name].time}`, `ID：${guides[name].ids}`];
   for (const item of chosen) {
-    lines.push('', name === echoTool.name ? '参数' : `操作 ${item.name}${item.supported ? '' : `（${unsupported}）`}`);
+    lines.push('', single.has(name) ? '参数' : `操作 ${item.name}${item.supported ? '' : `（${unsupported}）`}`);
     const { required, optional } = split(item.shape);
     for (const [label, entries] of [['必填', required], ['可选', optional]]) {
       if (!entries.length) continue;
@@ -369,7 +386,7 @@ export function renderMarkdown() {
     for (const item of all.filter(item => item.supported)) {
       const { required, optional } = split(item.shape);
       const names = entries => entries.map(([field]) => `\`${field}\``).join('、') || '无';
-      lines.push(`| \`${name === echoTool.name ? 'run' : item.name}\` | ${names(required)} | ${names(optional)} |`);
+      lines.push(`| \`${single.has(name) ? 'run' : item.name}\` | ${names(required)} | ${names(optional)} |`);
       for (const [field, schema] of [...required, ...optional]) {
         if (field === 'operation') continue;
         const text = fieldText(schema);

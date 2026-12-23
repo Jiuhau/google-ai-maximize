@@ -3,9 +3,21 @@ import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { manageAccounts, OnboardError } from './gemini/onboard.js';
+import { accountReader } from './gemini/access/accounts.js';
+import { definitions } from './gemini/contracts.js';
+import { setStudioAccount } from './aistudio.js';
 import { dataHome } from './data-home.js';
 
-const usage = 'Usage: accounts-cli.js list | add <alias> --browser <unique-label> [--profile 0] | direct-check <alias> | direct-add <alias> | check <alias> | enable <alias> | disable <alias> | tasks-connect <alias> | tasks-reset <alias> | prioritize <alias> | accept <alias> <tool> <operation> --record <reference> | revoke <alias> <tool> <operation>';
+const usage = 'Usage: accounts-cli.js list | add <alias> --browser <unique-label> [--profile 0] | direct-check <alias> | direct-add <alias> | check <alias> | enable <alias> | disable <alias> | tasks-connect <alias> | tasks-reset <alias> | prioritize <alias> | aistudio-on <alias> | aistudio-off | accept <alias> <tool> <operation> --record <reference> | revoke <alias> <tool> <operation>';
+
+// Its own small file, read on every use: works while the service runs.
+function manageStudio(home, id) {
+  if (id !== undefined && !accountReader(home, definitions)().accounts.some(a => a.id === id && a.transport === 'gemini-webapi' && a.enabled)) {
+    throw new OnboardError('AI Studio needs an enabled account with a dedicated SDK login.');
+  }
+  setStudioAccount(home, id);
+  return { aistudio: id ?? null };
+}
 
 async function confirmAcceptance(scope) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) return false;
@@ -42,12 +54,18 @@ export async function runAccountsCli(args, {
         && positionals.length === 2 && !options.length;
       const accept = action === 'accept' && positionals.length === 4 && options.length === 1 && values.record;
       const revoke = action === 'revoke' && positionals.length === 4 && !options.length;
-      if (!add && !list && !manage && !accept && !revoke) throw new Error();
+      const studio = !options.length && ((action === 'aistudio-on' && positionals.length === 2)
+        || (action === 'aistudio-off' && positionals.length === 1));
+      if (!studio && !add && !list && !manage && !accept && !revoke) throw new Error();
       command = { action, id, name, operation, ...values };
     } catch {
       throw new OnboardError(usage);
     }
     home ??= dataHome();
+    if (command.action.startsWith('aistudio-')) {
+      stdout(JSON.stringify(manageStudio(home, command.id), null, 2));
+      return 0;
+    }
     stdout(JSON.stringify(await manageAccounts(home, command,
       { open, inspect, probeModes, directProvider, confirm, connectTasks }), null, 2));
     return 0;
