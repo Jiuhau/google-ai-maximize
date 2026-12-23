@@ -26,17 +26,17 @@ LIMIT = [root(), Node(TEXT, "Quota limit reached, change access method to contin
 
 
 class VideoWindow:
-    """Plays the video page: its slider moves the number beside it, but not the other way round."""
+    """Plays the video page. Moving its slider would keep the video from ever coming."""
 
-    def __init__(self, downloads, steps=("Stop", "Stop", "done"), drive=True, stuck=False, consent=False,
+    def __init__(self, downloads, steps=("Stop", "Stop", "done"), drive=True, seconds=10, consent=False,
                  resolutions=("360p", "720p", "1080p", "4k"), key="No API key selected", data=MP4, late=False):
-        self.downloads, self.steps, self.drive, self.stuck, self.consent = downloads, list(steps), drive, stuck, consent
+        self.downloads, self.steps, self.drive, self.consent = downloads, list(steps), drive, consent
         self.options = {"Aspect ratio": ("Auto", "16:9", "9:16"), "Video Resolution": resolutions,
                         "Video Task": ("Unspecified", "Edit Video")}
         # As an earlier visit may have left them.
         self.shown = {"Aspect ratio": "9:16", "Video Resolution": "360p", "Video Task": "Edit Video"}
         self.key, self.data, self.late = key, data, late
-        self.seconds = {video.SLIDER: 10, video.NUMBER: 10}
+        self.seconds = {video.SLIDER: seconds, video.NUMBER: seconds}
         self.open, self.menu, self.refused, self.text, self.files = None, False, False, "", []
         self.sent, self.saves, self.pressed = 0, 0, []
 
@@ -107,8 +107,7 @@ class VideoWindow:
 
     def _pattern(self, element, number, name):
         def put(value):
-            if not self.stuck:
-                self.seconds.update({element.type: value, video.NUMBER: value})
+            raise AssertionError("The length must be left alone.")
         return SimpleNamespace(CurrentValue=float(self.seconds[element.type]), SetValue=put)
 
 
@@ -129,7 +128,7 @@ class VideoTests(WorkerCase):
         def announce():
             self.assertEqual(window.sent, 0)
             self.announced += 1
-        request = dict(action="video", accountId="personal", model=MODEL, prompt="quota 说明", durationSeconds=4,
+        request = dict(action="video", accountId="personal", model=MODEL, prompt="quota 说明", durationSeconds=10,
                        aspectRatio="16:9", resolution="720p", stagingDir=str(self.stage))
         with patch.object(studio, "opened", opened):
             return studio.process(request | fields, announce, video.handle)
@@ -146,7 +145,7 @@ class VideoTests(WorkerCase):
         answer = self.make(window, files=[image])
         self.assertTrue(answer["ok"], answer)
         self.assertEqual(window.shown, {"Aspect ratio": "16:9", "Video Resolution": "720p", "Video Task": "Unspecified"})
-        self.assertEqual((set(window.seconds.values()), window.files, window.text), ({4}, [image], "quota 说明"))
+        self.assertEqual((set(window.seconds.values()), window.files, window.text), ({10}, [image], "quota 说明"))
         self.assertEqual((window.sent, window.saves, self.announced, self.opened), (1, 1, 1, 2))
         file = answer["result"]["file"]
         self.assertEqual((self.stage / file["name"]).read_bytes(), MP4)
@@ -159,7 +158,7 @@ class VideoTests(WorkerCase):
             self.assertNotIn("Enable Google Drive", window.pressed)
 
     def test_nothing_is_sent_when_the_page_is_not_as_asked(self):
-        for options, code in [(dict(resolutions=("360p",)), "UNSUPPORTED_SETTING"), (dict(stuck=True), "PAGE_CHANGED"),
+        for options, code in [(dict(resolutions=("360p",)), "UNSUPPORTED_SETTING"), (dict(seconds=5), "PAGE_CHANGED"),
                               (dict(key="My key"), "PAID_KEY"), (dict(consent=True), "CONSENT_REQUIRED")]:
             with self.subTest(code):
                 window = VideoWindow(self.downloads, **options)
@@ -193,7 +192,7 @@ class VideoTests(WorkerCase):
             self.fails(VideoWindow(self.downloads), "WORKER_ERROR", "notStarted", 0)
 
     def test_bad_requests_open_no_browser(self):
-        for change in (dict(durationSeconds=2), dict(durationSeconds=16), dict(durationSeconds=4.0), dict(aspectRatio="1:1"),
+        for change in (dict(durationSeconds=5), dict(durationSeconds=15), dict(durationSeconds=10.0), dict(aspectRatio="1:1"),
                        dict(resolution="8k"), dict(files=["a.png"]), dict(prompt=" "), dict(action="speech"), dict(stagingDir="x")):
             self.fails(VideoWindow(self.downloads), "INVALID_REQUEST", "notStarted", 0, **change)
         self.fails(VideoWindow(self.downloads), "UPLOAD_FAILED", "notStarted", 0, files=[str(self.home / "gone.png")])

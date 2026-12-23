@@ -68,14 +68,14 @@ test('a video is saved with its length and size, and the worker gets the setting
   const image = join(f.home, '图.png');
   writeFileSync(image, 'x');
   f.deliver(mp4());
-  const { artifacts: [file], ...result } = await f.make({ images: [image], durationSeconds: 4, aspectRatio: '16:9', resolution: '720p' });
+  const { artifacts: [file], ...result } = await f.make({ images: [image], durationSeconds: 10, aspectRatio: '16:9', resolution: '720p' });
   assert.deepEqual(result, { model: 'gemini-omni-1.2-flash', generationSeconds: 24.2, format: 'mp4',
     durationMs: 4000, width: 1280, height: 720, hasAudio: false });
   assert.deepEqual([file.filename, file.mimeType, file.sizeBytes], ['video.mp4', 'video/mp4', mp4().length]);
   assert.deepEqual(readFileSync(file.path), mp4());
   const { stagingDir, ...request } = f.request();
   assert.deepEqual(request, { accountId: 'a', action: 'video', model: 'gemini-omni-1.2-flash', prompt: '一只纸船',
-    durationSeconds: 4, aspectRatio: '16:9', resolution: '720p', files: [image] });
+    durationSeconds: 10, aspectRatio: '16:9', resolution: '720p', files: [image] });
   assert.ok(!existsSync(stagingDir));
   assert.match(f.spawned[0][1], /direct[\\/]aistudio_video\.py$/);
   assert.ok(!JSON.stringify(f.spawned).includes('纸船'));
@@ -107,7 +107,7 @@ test('failures say whether it was sent', async t => {
 
 test('settings the page does not have and unusable pictures are refused before anything runs', t => {
   const f = fixture(t);
-  for (const fields of [{ prompt: ' ' }, { durationSeconds: 2 }, { durationSeconds: 16 }, { durationSeconds: 4.5 }, { aspectRatio: '1:1' },
+  for (const fields of [{ prompt: ' ' }, { durationSeconds: 5 }, { durationSeconds: 15 }, { durationSeconds: '10' }, { aspectRatio: '1:1' },
     { resolution: '8k' }, { model: 'veo' }, { images: [] }, { images: ['a.png'] }, { fps: 30 }]) {
     assert.throws(() => f.parse(fields), JSON.stringify(fields));
   }
