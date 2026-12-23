@@ -34,7 +34,7 @@ import os
 import re
 import sys
 import time
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -50,12 +50,16 @@ from vault import Failure, Vault, valid
 PAGE = "https://www.google.com/search?udm=50&hl=zh-CN"
 MODELS = ("Hydrogen", "Helium", "Neon", "Carbon")
 RADIO = 13  # UI Automation control type, minus 50000
+CELL, TABLE = 29, 36  # the same, for the rows and cells of a table and the table
+ROW = "l2uqvb"
+EXPORT = "导出到 Google 表格中"  # the button under each table
 READY_SECONDS = 45
 START_SECONDS = 30
 STALL_SECONDS = 45  # this long without a change and without a toolbar, a notice is taken as one
 REPLY_SECONDS = 180  # src/aimode.js ends the whole process after 6 minutes
 OFFER_SECONDS = 90  # after sending, the window under the offer is not closed before this
 HISTORY_SECONDS = 45  # for a reply that should be there already
+BUSY_SECONDS = 90  # how long a question waits for the account, see `take`
 # After these nothing more is asked of Google: it wants to know who is there, or to be signed in.
 NO_LOOK_BACK = ("VERIFICATION_REQUIRED", "LOGIN_REQUIRED")
 REPLIED = "AI 模式针对"  # the heading of a reply, for screen readers
@@ -319,6 +323,54 @@ def tidy(text):
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
+def loosely(words):
+    """A pattern for words of the page, however they are spaced in its text."""
+    return r"\s*".join(map(re.escape, words.split()))
+
+
+def tables(text, area):
+    """The text of a reply with its tables put in order. The page's text has every cell on a line of
+    its own, and after the table a title for the export (the heading over it once more) and the
+    button. `area` is the nodes of the reply, which say which lines those are. A line that cannot be
+    told for sure is left as it is."""
+    rows, at = [], 0
+    for i, node in enumerate(area):
+        if node.type == TABLE:
+            rows.append([])
+        elif node.type == CELL and rows:
+            if has(node, ROW):
+                rows.append([])
+            else:
+                rows[-1].append(node.name.strip())
+    for row in rows:
+        words = [loosely(cell) for cell in row if cell]
+        if len(row) < 2 or not words:
+            continue
+        found = re.compile(r"\s*\n\s*".join(f"({word})" for word in words)).search(text, at)
+        if found:
+            said = iter(found.groups())
+            line = " | ".join(next(said) if cell else "" for cell in row)
+            text = text[:found.start()] + line + text[found.end():]
+            at = found.start() + len(line)
+    cell = None
+    for i, node in enumerate(area):
+        if node.type == CELL and node.name:
+            cell = compact(node.name)
+        if not (node.type == BUTTON and node.name == EXPORT):
+            continue
+        title, back = [], i - 1
+        # Text within the last cell stands before the title, and is part of the table.
+        while cell and back >= 0 and area[back].type == TEXT and compact(area[back].name) not in cell:
+            title.insert(0, area[back].name)
+            back -= 1
+        for junk in ([*title, EXPORT], [EXPORT]):
+            pattern = r"(?m)^[ \t]*" + r"\s*".join(map(loosely, junk)) + r"[ \t]*(?:\n|$)"
+            text, dropped = re.subn(pattern, "", text, count=1)
+            if dropped:
+                break
+    return text.strip()
+
+
 # ---- Reading and pressing that needs the elements themselves. ----
 
 def words_of_reply(window):
@@ -350,11 +402,12 @@ def words_of_reply(window):
                 cut = node.type == LINK and node.name not in mark.GetText(-1)
                 rest.MoveEndpointByRange(start, mark, start if cut else end)
                 name = node.name if cut else ""
-        text = tidy("".join([*parts, rest.GetText(-1).removeprefix(name)]))
+        text = tables(tidy("".join([*parts, rest.GetText(-1).removeprefix(name)])), nodes[head + 1:bar])
         if text:
             return text
     # It is paid for: better without the words of lists than not at all.
-    return tidy("\n".join(n.name for n in nodes[head + 1:bar] if n.type == TEXT and not has(n, "iMqumd")))
+    said = "\n".join(n.name for n in nodes[head + 1:bar] if n.type == TEXT and not has(n, "iMqumd"))
+    return tables(tidy(said), nodes[head + 1:bar])
 
 
 def radios(window):
@@ -584,6 +637,20 @@ def from_history(window, request, sent_as):
     return read_reply(window, request)
 
 
+def take(vault, held):
+    """The account's lock, given to `held` to keep. A `get` that renews its session takes the lock
+    outside the queue, for some seconds and about a minute at worst, so a question that finds the
+    account taken waits for it, and only then is refused."""
+    deadline = time.monotonic() + BUSY_SECONDS
+    while True:
+        try:
+            return held.enter_context(vault.locked())
+        except Failure as exc:
+            if exc.error["code"] != "ACCOUNT_BUSY" or time.monotonic() >= deadline:
+                raise
+        time.sleep(1)
+
+
 def search(request, announce):
     """Ask AI Mode `request["query"]` on the account `request["accountId"]`.
 
@@ -598,7 +665,8 @@ def search(request, announce):
         announce()
 
     try:
-        with vault.locked():
+        with ExitStack() as held:
+            take(vault, held)
             return ask(vault, request, sending, ids)
     except Exception as exc:
         if not left_at:
