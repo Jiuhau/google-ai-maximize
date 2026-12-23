@@ -34,6 +34,7 @@ STYLES = {name.lower(): name for name in ("Whisper", "Friendly", "Narration", "P
 READY_SECONDS = 45
 START_SECONDS = 20
 REPLY_SECONDS = 600
+OPENINGS = 3
 UPLOAD_SECONDS = 300  # for all files of a request together
 # UI Automation control types, minus 50000.
 BUTTON, COMBO, EDIT, LINK, OPTION, LIST, MENU_ITEM, TAB, TEXT, TOOLBAR = 0, 3, 4, 5, 7, 8, 11, 19, 20, 21
@@ -194,10 +195,24 @@ def blocked(nodes):
         return Failure("VERIFICATION_REQUIRED", "Google 要求人机验证。")
     if address.hostname == HOST and address.path.startswith("/welcome"):
         return Failure("CONSENT_REQUIRED", "账号还没走完 AI Studio 的欢迎页。")
-    # Seen once on an account that had long passed it, and gone the next time.
-    if find(nodes, TEXT, cls="g1-welcome-title"):
-        return Failure("CONSENT_REQUIRED", "AI Studio 又显示了欢迎和条款页，再试一次仍然出现就要本人处理。")
+    if welcome(nodes):
+        return Welcome()
     return None
+
+
+class Welcome(Failure):
+    """The welcome page with its terms, in place of the one asked for.
+
+    Accounts that agreed long ago get it now and then: 2 of 9 visits on 2026-12-23. It stays for
+    as long as the page is open and is usually gone in the next window. It is never agreed to here.
+    """
+
+    def __init__(self):
+        super().__init__("CONSENT_REQUIRED", f"AI Studio 连着 {OPENINGS} 次显示欢迎和条款页。")
+
+
+def welcome(nodes):
+    return find(nodes, TEXT, cls="g1-welcome-title") is not None
 
 
 def shows(nodes, model):
@@ -584,9 +599,8 @@ def enter(window, text, *box):
 
 
 def prepare(window, request):
-    """Open page -> settings as asked and the prompt filled in. Nothing is sent here."""
+    """Settings as asked and the prompt filled in. Nothing is sent here."""
     model = request["model"]
-    load(window, model, lambda nodes: prompt_box(nodes) and run_button(nodes))
     if request.get("thinking"):
         choose_thinking(window, THINKING[request["thinking"]])
     choose_schema(window, request.get("schema"))
@@ -700,9 +714,8 @@ def attach(window, files):
 
 
 def prepare_speech(window, request):
-    """Open page -> every block with its text, voice and style. Nothing is sent here."""
+    """Every block with its text, voice and style. Nothing is sent here."""
     model, parts, voices = request["model"], request["blocks"], request["voices"]
-    load(window, model, new_speech)
     window.press(new_speech)
     if not wait_for(lambda: blocks(window.nodes(), EDIT), 10):
         raise Failure("PAGE_CHANGED", "语音页面没有出现文本框。")
@@ -930,22 +943,38 @@ def handle(request, announce):
         downloads = profile.parent / "downloads" if speech else None
         if downloads:
             downloads.mkdir(exist_ok=True)
-        with opened(exe, profile, PAGE + quote(request["model"], safe=""), downloads) as window:
-            if speech:
-                before, voices = prepare_speech(window, request)
-            else:
-                before = prepare(window, request)
-            announce()
-            try:
-                seconds = (speak if speech else generate)(window, before)
-                result = dict(model=request["model"], generationSeconds=round(seconds, 1))
-                if speech:
-                    return dict(result, voices=voices, file=save_audio(window, downloads, Path(request["stagingDir"])))
-                return dict(result, **read_reply(window))
-            except Failure:
-                raise
-            except Exception:
-                raise Failure("WORKER_ERROR", "AI Studio 已提交，读取结果时出错。", "unknown") from None
+        for left in reversed(range(OPENINGS)):
+            with opened(exe, profile, PAGE + quote(request["model"], safe=""), downloads) as window:
+                try:
+                    arrive(window, request["model"], speech)
+                except Welcome:
+                    if left:
+                        continue
+                    raise
+                return answered(window, request, announce, downloads)
+
+
+def arrive(window, model, speech):
+    load(window, model, new_speech if speech else lambda nodes: prompt_box(nodes) and run_button(nodes))
+
+
+def answered(window, request, announce, downloads):
+    speech = downloads is not None
+    if speech:
+        before, voices = prepare_speech(window, request)
+    else:
+        before = prepare(window, request)
+    announce()
+    try:
+        seconds = (speak if speech else generate)(window, before)
+        result = dict(model=request["model"], generationSeconds=round(seconds, 1))
+        if speech:
+            return dict(result, voices=voices, file=save_audio(window, downloads, Path(request["stagingDir"])))
+        return dict(result, **read_reply(window))
+    except Failure:
+        raise
+    except Exception:
+        raise Failure("WORKER_ERROR", "AI Studio 已提交，读取结果时出错。", "unknown") from None
 
 
 def process(request, announce=lambda: None):
