@@ -279,7 +279,8 @@ export function createStudioTools(home, gemini, { spawnProcess = spawn, timeoutM
   function nobody({ model, video }) {
     const reasons = studioAccounts(home).filter(id => gemini.dedicated(id)).map(id => ({ id, ...closedTo(home, id, { model, video }) }))
       .filter(({ code }) => code);
-    const { code } = reasons.find(reason => reason.code === 'STUDIO_QUOTA_EXHAUSTED') ?? reasons[0];
+    const { code } = reasons.find(reason => reason.code === 'STUDIO_QUOTA_EXHAUSTED') ?? reasons[0]
+      ?? { code: 'ACCOUNT_BUSY' }; // Free again by now: the next try will find it.
     return new StudioError(code, 'notStarted', undefined, undefined, `${reasons.map(({ id, words }) => `${id} ${words}`).join('；')}。`);
   }
 
