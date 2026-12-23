@@ -617,6 +617,19 @@ class SpeechTests(WorkerCase):
             self.assertEqual((error["code"], error["remoteState"], window.sent), (code, "notStarted", 0))
 
 
+class LaunchTests(unittest.TestCase):
+    def test_the_browser_is_started_without_the_offer_to_restore_pages(self):
+        window = studio.Window.__new__(studio.Window)
+        window.exe, window.profile = Path("chrome.exe"), Path("profile")
+        with patch("win32com.client.GetObject") as system:
+            process = system.return_value.Get.return_value
+            process.ExecMethod_.return_value.ReturnValue = 1  # stop once the command is made
+            with self.assertRaises(Failure):
+                window.launch("about:blank", None)
+        command = process.Methods_.return_value.InParameters.SpawnInstance_.return_value.CommandLine
+        self.assertIn(" --hide-crash-restore-bubble ", command)
+
+
 class ProfileTests(unittest.TestCase):
     def test_only_the_download_settings_change(self):
         with tempfile.TemporaryDirectory() as home:

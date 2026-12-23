@@ -376,6 +376,8 @@ class Window:
         command = subprocess.list2cmdline([
             str(self.exe), f"--user-data-dir={self.profile}", "--no-first-run", "--no-default-browser-check",
             "--disable-sync", *browser.proxy_args(), "--force-renderer-accessibility",
+            # After a browser was ended by force, the next one asks to restore its pages, over the page.
+            "--hide-crash-restore-bubble",
             # Off the screen; a window reported as covered would stop drawing.
             "--window-position=-2400,100", "--window-size=1500,1000",
             "--disable-features=CalculateNativeWinOcclusion", *args, url])
