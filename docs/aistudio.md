@@ -90,7 +90,7 @@ MCP 里的工具名是 `aistudio_speech`。字段见[字段表](cli-tools.md#ais
 MCP 里的工具名是 `aistudio_transcribe`。字段见[字段表](cli-tools.md#aistudiotranscribe)。和附文件一样，本人要先同意一次[上传声明](#开通)，音频会存进账号的 Drive。
 
 - **长度上限（官方文档写的）**：8 小时；区分说话人时 15 分钟、最多 8 个人。网页读完文件后按它数出的 token 算时长（每秒 32 个），超了报 `UNSUPPORTED_SETTING`，不发送，但文件已经传进 Drive。
-- **只收音频**：wav、mp3、m4a、aac、aiff、flac、ogg、opus，在提交时按扩展名检查。网页会不声不响地忽略 mp4 和 webm，所以视频要先抽出音轨，比如 `ffmpeg -i 视频.mp4 -vn -c:a copy 音频.m4a`。单个文件最大 2 GB，取自官方接口文档；网页自己的上限没有公布，实际传过最大的是 172 MB。
+- **只收音频**：wav、mp3、m4a、aac、aiff、flac、ogg、opus，在提交时按扩展名检查。网页会不声不响地忽略 mp4 和 webm，所以视频要先抽出音轨，比如 `ffmpeg -i 视频.mp4 -vn -c:a copy 音频.m4a`。单个文件最大 2 GB 是服务自己定的；网页的上限没有公布，实际传过最大的是 172 MB。
 - **逐词时间戳很占输出，长音频开了会转不完。** 它不填时，10 分钟以内的音频才开。实测 17 分钟连续说话的中文，开着转两次，一次完整，一次停在 11 分 39 秒。没转完时结果带 `cutOff: true`，转到哪里看 `transcribedSeconds`，后面的要自己切出来另转。
 - 上传最多等 20 分钟。转写最多等 5 分钟加音频时长的十分之一，超时报 `TRANSCRIPT_TIMEOUT`，结果取不回来。
 - 语言填 `languages`，可以多个，不填自动识别。
@@ -108,7 +108,8 @@ MCP 里的工具名是 `aistudio_transcribe`。字段见[字段表](cli-tools.md
 | `cutOff`、`transcribedSeconds` | 只在后面可能没转完时出现：网页说输出到了上限，或最后一句离结尾超过 1 分钟且超过总长的十分之一（结尾是空白也会这样） |
 | `segmentsWithoutWords` | 只在有几段没拿到逐词时间时出现，值是段数；全文不受影响 |
 
-- 区分说话人时一段是一个人连着说的话，起止时间是整秒。不区分时网页只给一整段，服务按逐词时间切成句子；所以没开逐词时间戳时只有一整段、没有细的时间。长音频要时间，可以切成 10 分钟以内的几段分别转。
+- **时间全靠逐词时间戳。** 没开时网页一点时间都不给，`start`、`end` 是 `null`，`transcript.txt` 里也没有时间。所以 10 分钟以上的音频默认只有文字（区分说话人时仍然分段）；要时间就切成 10 分钟以内的几段分别转，或者填 `wordTimestamps: true`，自己留意 `cutOff`。
+- 区分说话人时一段是一个人连着说的话，起止时间是整秒。不区分时网页只给一整段，开了逐词时间戳的由服务切成句子。
 - 音频很长时 `text` 和 `segments` 会很大，读 `transcript.txt` 更方便。
 - 可选语言（2026-12-23，大小写不限）：English、Afrikaans、Akan、Albanian、Amharic、Arabic、Armenian、Azerbaijani、Basque、Belarusian、Bengali、Bulgarian、Burmese、Catalan、Chinese (Simplified)、Chinese (Traditional)、Croatian、Czech、Danish、Dutch、Estonian、Farsi、Filipino、Finnish、French、Galician、Georgian、German、Greek、Gujarati、Hausa、Hebrew、Hindi、Hungarian、Icelandic、Indonesian、Italian、Japanese、Javanese、Kannada、Kazakh、Khmer、Kinyarwanda、Korean、Lao、Latvian、Lithuanian、Macedonian、Malay、Malayalam、Marathi、Mongolian、Nepali、Norwegian、Polish、Portuguese (Brazil)、Portuguese (Portugal)、Punjabi、Romanian、Russian、Serbian、Sindhi、Sinhala、Slovak、Slovenian、Spanish、Sundanese、Swahili、Swedish、Tamil、Telugu、Thai、Turkish、Ukrainian、Urdu、Uzbek、Vietnamese、Zulu。
 
@@ -169,9 +170,10 @@ MCP 里的工具名是 `aistudio_transcribe`。字段见[字段表](cli-tools.md
 | 音频 | 设置 | 结果 |
 | --- | --- | --- |
 | 两人对话，25 秒，6 句 | 区分说话人、逐词（转了 3 次） | 说话人 6 句全对。约 120 字，每次最多错 3 个字（“早上好”有两次成了“大家好”）。每句结尾的时间误差在 0.1 秒内，有 3 句开头晚了 0.4–0.6 秒。最后一次总计约 20 秒，转写 4.5 秒 |
+| 同上 | 区分说话人、不要逐词 | 文字和说话人全对，没有时间。总计 15 秒，转写 3.8 秒 |
 | 单人，23 秒 | 逐字 | 一字不差（“三十”写成了 30） |
 | 单人，17 分钟，约 3200 字 | 逐词 | 两次：一次（指定中文）完整，转写 39 秒，错字约 0.8%；一次（自动识别）停在 11 分 39 秒，转写 80 秒 |
-| 同上 | 不要逐词 | 完整，转写 18 秒，总计 26 秒。错字约 0.8%，但 110 个条目编号大多写成了 ①、⑵ 这类符号 |
+| 单人，17 分钟 | 不要逐词 | 完整，转写 18 秒，总计 26 秒。错字约 0.8%，但 110 个条目编号大多写成了 ①、⑵ 这类符号 |
 
 只上传、没有转写的：8 种格式的短音频，以及一个 7 小时 59 分、172 MB 的 mp3，80 秒传完，页面算出的时长正确。`gemini-transcribe-1` 只看过页面，没有试过。
 

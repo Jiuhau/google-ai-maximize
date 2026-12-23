@@ -99,13 +99,13 @@ def segments(nodes):
         elif node.type == TEXT and node.name.strip():
             if CUT_OFF.fullmatch(node.name):
                 continue
-            if not found:  # words without times
+            name = re.fullmatch(r"(?:Speaker|说话人|发言人) ?\d{1,2}", node.name.strip())
+            if not found or name and (found[-1]["text"] or "speaker" in found[-1]):  # without times
                 found.append(dict(start=None, end=None, text=""))
-            last = found[-1]
-            if not last["text"] and "speaker" not in last and re.fullmatch(r"(?:Speaker|说话人|发言人) ?\d{1,2}", node.name.strip()):
-                last["speaker"] = node.name.strip()
+            if name:
+                found[-1]["speaker"] = name[0]
             else:
-                last["text"] += node.name
+                found[-1]["text"] += node.name
     for segment in found:
         segment["text"] = segment["text"].strip()
     return [segment for segment in found if segment["text"]]

@@ -139,7 +139,7 @@ const guides = {
       file: '要转写的本机音频，绝对路径。支持 wav、mp3、m4a、aac、aiff、flac、ogg、opus，单个最大 2 GB，最长 8 小时；会存进账号的 Google Drive。本人要先在网页上同意一次上传声明。视频要先抽出音轨',
       languages: '音频里的语言，用页面上的英文名，如 ["Chinese (Simplified)","English"]，名单见 docs/aistudio.md；不填自动识别',
       speakers: '区分说话人，默认 false。打开时音频最长 15 分钟、最多 8 人',
-      wordTimestamps: '逐词时间戳，存在 words.json。不填时音频 10 分钟以内才开：它占模型的输出上限，长音频开了容易转不完。不区分说话人时，分段也靠它',
+      wordTimestamps: '逐词时间戳，存在 words.json。不填时音频 10 分钟以内才开：它占模型的输出上限，长音频开了容易转不完。没开就没有任何时间，只有文字',
       model: '模型，默认 gemini-3.5-transcribe',
     },
     examples: { transcribe: { requestId: 'transcribe-001', file: 'D:/录音/会议.mp3', speakers: true } },

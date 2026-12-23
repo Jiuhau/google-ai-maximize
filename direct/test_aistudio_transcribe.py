@@ -193,6 +193,11 @@ class TranscribeTests(WorkerCase):
         self.assertEqual(self.hear(TranscribeWindow(), file=self.audio + ".gone.wav")["error"]["code"], "UPLOAD_FAILED")
         self.assertEqual(self.opened, 0)
 
+    def test_speakers_without_times_are_still_told_apart(self):
+        said = [Node(TEXT, words) for words in ("Speaker 0", "你好。", "Speaker 1", "再见。")]
+        none = dict(start=None, end=None)
+        self.assertEqual(page.segments([root(), *reply(*said)]), [dict(none, speaker="Speaker 0", text="你好。"), dict(none, speaker="Speaker 1", text="再见。")])
+
     def test_one_long_segment_is_cut_into_sentences(self):
         words = [dict(start=i, end=i + 1, text=text) for i, text in enumerate(["It is", "3.5", "m.", "Good", "bye?", "Yes"])]
         self.assertEqual([row["text"] for row in page.sentences("It is 3.5 m. Good bye? Yes", words)], ["It is 3.5 m.", "Good bye?", "Yes"])

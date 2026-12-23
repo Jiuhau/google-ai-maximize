@@ -11,7 +11,7 @@ const worker = join(fileURLToPath(new URL('../', import.meta.url)), 'direct', 'a
 const models = ['gemini-3.5-transcribe', 'gemini-transcribe-1'];
 // What the page took on 2026-12-23. It drops anything else, such as mp4 and webm, without a word.
 const audioTypes = ['.wav', '.mp3', '.m4a', '.aac', '.aiff', '.flac', '.ogg', '.opus'];
-// Google's limit for one file through its interface; the page's own is not published.
+// A limit of our own: the page's is not published. 172 MB went through.
 const fileLimit = 2 * 1024 ** 3;
 const transcriptLimit = 64 * 1024 * 1024;
 // The worker's own limits for 8 hours of audio: 20 minutes to upload, 53 to transcribe, 10 for the word times.
@@ -22,7 +22,7 @@ const inputSchema = (requestId, accountId) => z.strictObject({
   languages: z.array(z.string().min(2).max(40)).min(1).max(10).optional()
     .describe('音频里的语言，用页面上的英文名，如 Chinese (Simplified)、English；不填自动识别'),
   speakers: z.boolean().default(false).describe('区分说话人，最长 15 分钟、最多 8 人'),
-  wordTimestamps: z.boolean().optional().describe('逐词时间戳；不填时音频 10 分钟以内才开，更长的开了容易转不完'),
+  wordTimestamps: z.boolean().optional().describe('逐词时间戳；不填时音频 10 分钟以内才开，更长的开了容易转不完；没开就没有任何时间'),
   model: z.enum(models).default(models[0]),
   accountId,
   requestId,
@@ -54,7 +54,7 @@ export function createTranscribeTool(home, { common, work, requestId, accountId,
     ...common,
     name: 'aistudio.transcribe',
     group: '对话调研',
-    description: '用订阅在 AI Studio 网页的每日额度把长音频转成带时间戳的文字，可区分说话人；一次最长 8 小时，区分说话人时最长 15 分钟、最多 8 人。',
+    description: '用订阅在 AI Studio 网页的每日额度把长音频转成文字，可带逐词时间戳、可区分说话人；一次最长 8 小时，区分说话人时最长 15 分钟、最多 8 人；超过 10 分钟的默认不带时间。',
     inputSchema: inputSchema(requestId, accountId),
     execute({ file, languages, speakers, wordTimestamps, model }, context) {
       return withStage(home, async stage => {
