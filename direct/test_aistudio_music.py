@@ -121,6 +121,14 @@ class MusicTests(WorkerCase):
             error = self.compose(window)["error"]
             self.assertEqual((error["code"], error["remoteState"], window.sent), (code, state, 1), steps)
 
+    def test_a_limit_after_the_song_began_is_not_sent_to_another_account(self):
+        dialog, words = ("Quota limit reached, change access method to continue",), "You've reached your daily limit"
+        for steps, partial in [(["Stop", dialog], None), (["Stop composing", words], None), (["done", dialog], True), (["done", words], True),
+                               (["Stop"] * 60 + [dialog], True), (["Stop composing"] * 60 + [words], True), ([("Something new daily limit",)], None)]:
+            window = MusicWindow(self.downloads, steps=steps)
+            error = self.compose(window)["error"]
+            self.assertEqual((error["code"], error["remoteState"], error.get("partial"), window.sent), ("STUDIO_QUOTA_EXHAUSTED", "completed", partial, 1), steps[-2:])
+
     def test_words_of_the_prompt_are_not_errors(self):
         self.assertTrue(self.compose(MusicWindow(self.downloads), prompt="A song called daily limit")["ok"])
         nodes = [root(), Node(TEXT, "A song called\ndaily limit")]

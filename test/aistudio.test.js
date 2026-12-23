@@ -99,7 +99,8 @@ function fixture(t, { configured = true } = {}) {
     rmSync(home, { recursive: true, force: true });
   });
   const requests = () => existsSync(join(home, 'requests.jsonl'))
-    ? readFileSync(join(home, 'requests.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+    // Only whole lines: the worker may be writing one right now.
+    ? readFileSync(join(home, 'requests.jsonl'), 'utf8').split('\n').slice(0, -1).map(line => JSON.parse(line)) : [];
   async function until(check) {
     for (const deadline = Date.now() + 15_000; Date.now() < deadline; await delay(10)) {
       const value = check();

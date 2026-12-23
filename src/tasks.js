@@ -225,10 +225,17 @@ export function createTasks(store, home, gemini) {
       const tail = accountQueues.get(accountId) ?? Promise.resolve();
       const next = tail.then(() => {
         left--;
+        // Another queue was first. The place here was given up then; one that is there now belongs
+        // to a later turn, after a change of account.
+        if (done) return;
         // By now the account may have run out. The last one is left to the tool to refuse.
-        if (done || (left && !entry.tool.accounts(entry.task.input).includes(accountId))) return dropPlace(entry, accountId);
+        if (left && !entry.tool.accounts(entry.task.input).includes(accountId)) {
+          dropPlace(entry, accountId);
+          return countOne(entry);
+        }
         done = true;
         for (const other of ids) if (other !== accountId) dropPlace(entry, other);
+        countOne(entry);
         entry.turn = { accountId, over: Promise.withResolvers() };
         holders.set(accountId, entry);
         taken.resolve();
@@ -255,18 +262,18 @@ export function createTasks(store, home, gemini) {
     };
     check();
     endTurn(entry);
-    for (const id of ids) entry.places.set(id, join(id));
-    entry.task = transition(entry.task, 'queued', { accountId: quietest(ids) });
+    const accountId = quietest(ids);
+    for (const id of ids) entry.places.set(id, { waiting: true });
+    countOne(entry);
+    entry.task = transition(entry.task, 'queued', { accountId });
     await takeTurn(entry);
     check();
-    const { accountId } = entry.turn;
-    entry.task = transition(entry.task, 'running', { accountId });
-    return accountId;
+    entry.task = transition(entry.task, 'running', { accountId: entry.turn.accountId });
+    return entry.turn.accountId;
   }
 
   // Take a place on an account. `waiting` turns false once the task no longer keeps others waiting.
-  function join(accountId) {
-    const place = { waiting: true };
+  function join(accountId, place = { waiting: true }) {
     if (!loads.has(accountId)) loads.set(accountId, new Set());
     loads.get(accountId).add(place);
     return place;
@@ -283,15 +290,24 @@ export function createTasks(store, home, gemini) {
     entry.places.delete(accountId);
   }
 
+  // One task is one load, whatever queues it stands in: it counts for the first of its accounts, as
+  // it would if that were the only one, and for the one it got once it has its turn. Counted for
+  // all, it would make every account of its pool look busy to the choice for Gemini requests.
+  function countOne({ places }) {
+    const [first] = places;
+    if (first) join(...first);
+  }
+
   function load(accountId) {
     const places = [...loads.get(accountId) ?? []];
     const waiting = places.filter(place => place.waiting).length;
     return { waiting, background: places.length - waiting };
   }
 
-  // The first of the accounts with the fewest tasks in line.
+  // The first of the accounts with the shortest queue.
   function quietest(ids) {
-    return ids.reduce((best, id) => load(id).waiting < load(best).waiting ? id : best);
+    const inLine = id => [...active.values()].filter(entry => entry.places.get(id)?.waiting).length;
+    return ids.reduce((best, id) => inLine(id) < inLine(best) ? id : best);
   }
 
   function checkEnabled(tool) {
@@ -357,7 +373,8 @@ export function createTasks(store, home, gemini) {
       const ids = tool.accounts?.(input) ?? [];
       if (ids.length > 1) {
         accountId = quietest(ids);
-        for (const id of ids) places.set(id, join(id));
+        for (const id of ids) places.set(id, { waiting: true });
+        countOne({ places });
       }
     }
 
