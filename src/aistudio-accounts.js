@@ -10,7 +10,7 @@ const notesFile = home => join(home, 'aistudio-notes.json');
 // and soon when the page gave no reason.
 const day = 24 * 60 * 60_000;
 
-function replace(file, content) {
+export function replace(file, content) {
   const temporary = `${file}-${randomBytes(6).toString('hex')}.tmp`;
   try {
     writeFileSync(temporary, JSON.stringify(content) + '\n', { mode: 0o600, flag: 'wx' });

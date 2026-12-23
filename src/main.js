@@ -38,6 +38,7 @@ async function serve() {
     { createGemini },
     { createProvider },
     { createStudioTools },
+    { createAiModeTools },
   ] = await Promise.all([
     import('node:sqlite'),
     import('./store.js'),
@@ -48,6 +49,7 @@ async function serve() {
     import('./gemini/index.js'),
     import('./gemini/provider.js'),
     import('./aistudio.js'),
+    import('./aimode.js'),
   ]);
   const home = dataHome();
   mkdirSync(home, { recursive: true });
@@ -68,7 +70,8 @@ async function serve() {
       throw error;
     }
     gemini = createGemini(home, createProvider(home));
-    store = createStore(path.join(home, 'tasks.sqlite'), [echoTool, ...gemini.tools, ...createStudioTools(home, gemini)]);
+    store = createStore(path.join(home, 'tasks.sqlite'), [echoTool, ...gemini.tools, ...createStudioTools(home, gemini),
+      ...createAiModeTools(home, gemini)]);
     store.interrupt();
     tasks = createTasks(store, home, gemini);
     tasks.watchPending();
