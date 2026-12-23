@@ -95,6 +95,7 @@ MCP 里的工具名是 `aistudio_music`。字段见[字段表](cli-tools.md#aist
 - `sections` 是旧模型页面上的 Composer 分段编曲，最多 10 段。服务按页面自己的格式拼成文字填进去，效果和手动用 Composer 一样。Lyria 4 的页面没有这一项，填了报 `UNSUPPORTED_SETTING`，不发送。
 - 时长只是要求，不保证。实测 Lyria 4 要 45 秒得到 45.2 秒，Lyria 3.5 的分段写到 40 秒，得到 60.2 秒。以结果里的 `durationMs` 为准（逐帧数出来的，读不出时是 `null`）。
 - 成品在 `artifacts`。页面只有一个下载按钮，不能选格式，试过的都是 MP3。有歌名时带 `title`。页面不单独给歌词。
+- **音乐不进历史记录。** 账号开启“保存到 Google Drive”后实测，页面没有新弹窗，歌也没有出现在历史记录里，所以下载失败就找不回来。
 
 | 模型 | 页面上的说明 |
 | --- | --- |
@@ -160,6 +161,7 @@ MCP 里的工具名是 `aistudio_music`。字段见[字段表](cli-tools.md#aist
 | 1 | `lyria-4`，钢琴纯音乐，要求约 45 秒 | 成功，生成约 34 秒，音频 45.2 秒 |
 | 2 | `lyria-3.5`，三段编曲，写到 40 秒 | 成功，生成 25.7 秒，音频 60.2 秒 |
 | 3 | `lyria-4`，中文歌词加女声，要求约 1 分钟 | 成功，总计 59.3 秒，生成 50.9 秒，音频 60.2 秒 |
+| 4 | `lyria-4`，吉他纯音乐，要求约 45 秒，账号已开启保存到 Drive | 成功，总计 45.5 秒，生成 34.7 秒，音频 45.6 秒 |
 
 `lyria-3-pro-preview` 和 `lyria-3-clip-preview` 只确认了能打开、输入区和 3.5 一样，没有真实生成过。额度用完和出错的样子没有遇到过，是从网页脚本里读出来的：用完时弹出“Quota limit reached, change access method to continue”，报 `STUDIO_QUOTA_EXHAUSTED`；其他错误多数时候页面只把描述退回输入框，不说原因，报 `STUDIO_EMPTY`。
 
