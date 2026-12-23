@@ -101,7 +101,7 @@ const studioTools = createStudioTools();
 const aiModeTools = createAiModeTools();
 const single = new Map([
   [echoTool.name, { tool: echoTool, operation: 'echo', description: '回显文字，用来验证服务和命令行。' }],
-  ...[...studioTools, ...aiModeTools].map(tool => [tool.name, { tool, operation: tool.name.split('.')[1], description: tool.description }]),
+  ...studioTools.map(tool => [tool.name, { tool, operation: tool.name.split('.')[1], description: tool.description }]),
 ]);
 
 const fileMeaning = '一个本机 TXT（≤64 KiB）、PDF 或 PNG（≤4 MiB）的绝对路径，或素材引用';
@@ -186,11 +186,14 @@ const guides = {
     examples: { image: { requestId: 'studio-image-001', prompt: '一只在窗台上睡觉的橘猫，水彩风', aspectRatio: '16:9', resolution: '1K' } },
   },
   'aimode.search': {
-    time: '实测简单问题约 10 秒，要给来源的问题或选 Neon 约 40 秒；最长等 3 分钟回答。',
-    ids: '回答在 result.text，链接在 result.sources（可能是空的），实际用的账号在 result.accountId。每次都是新提问，不能追问；返回的 id 是任务号，result.conversationId 是 Google 那边这条对话的标识。',
-    fields: { query: '要问的问题，最多 8000 字符', model: '页面上的模型。不填不碰选择器，页面默认 Hydrogen' },
+    time: '提问实测简单问题约 10 秒，要给来源的问题或选 Neon 约 40 秒，最长等 3 分钟回答；get 实测几秒。',
+    ids: '回答在 result.text，链接在 result.sources（可能是空的），实际用的账号在 result.accountId。每次提问都是新对话，不能追问；返回的 id 是任务号，result.conversationId 是 Google 那边这条对话的标识。'
+      + 'get 的 conversationId 就是它（历史记录地址里的 mtid），只读、不排队。',
+    fields: { query: '要问的问题，最多 8000 字符', model: '页面上的模型。不填不碰选择器，页面默认 Hydrogen',
+      conversationId: 'AI Mode 对话标识', accountId: '账号别名；get 在开通了多个账号时必填' },
     examples: { search: { requestId: 'aimode-001', query: '光合作用的主要产物是什么' },
-      model: { requestId: 'aimode-002', query: '潮汐是怎样形成的？请附上可查证的来源链接', model: 'Neon' } },
+      model: { requestId: 'aimode-002', query: '潮汐是怎样形成的？请附上可查证的来源链接', model: 'Neon' },
+      get: { requestId: 'aimode-003', operation: 'get', conversationId: '<result.conversationId>', accountId: '<result.accountId>' } },
   },
   'gemini.chat': {
     time: '10–60 秒。',
@@ -375,8 +378,9 @@ export function operationsFor(name) {
     const { tool, operation } = single.get(name);
     return [{ name: operation, supported: true, shape: tool.inputSchema.shape }];
   }
-  const definition = definitions.find(item => item.name === name);
-  const direct = directOperations[name] ?? [];
+  const own = aiModeTools.find(tool => tool.name === name);
+  const definition = own ?? definitions.find(item => item.name === name);
+  const direct = own ? own.operations : directOperations[name] ?? [];
   return definition.operations.map(operation => ({
     name: operation,
     supported: direct.includes(operation),
@@ -408,7 +412,7 @@ const encodingLines = [
 
 function describe(name) {
   return single.get(name)?.description
-    ?? definitions.find(item => item.name === name).description;
+    ?? [...aiModeTools, ...definitions].find(item => item.name === name).description;
 }
 
 export function helpText(name, operation) {

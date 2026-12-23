@@ -82,6 +82,7 @@ export function createTasks(store, home, gemini) {
   // Accepted and unfinished work per account, from the moment the account is chosen.
   const loads = new Map();
   let closed = false;
+  const shutdown = new AbortController();
   let watch;
   const checking = new Map();
 
@@ -369,6 +370,8 @@ export function createTasks(store, home, gemini) {
       checkEnabled(tool);
     } else if (tool.bind) {
       accountId = tool.bind(input);
+      // A lookup that changes nothing waits for nobody.
+      concurrent = tool.concurrent?.(input) === true;
       // Any of several accounts will do: which one it gets shows when the first is free.
       const ids = tool.accounts?.(input) ?? [];
       if (ids.length > 1) {
@@ -586,10 +589,44 @@ export function createTasks(store, home, gemini) {
     }
   }
 
+  // Once, as the service starts: a tool that can look up what became of a cut-off request does so,
+  // one after another. Reads only, nothing is sent again.
+  async function lookBack() {
+    for (const { id } of store.list()) {
+      if (closed) return;
+      try {
+        const task = store.get(id);
+        const tool = store.getTool(task.tool);
+        if (!tool?.lookBack || !store.isToolEnabled(tool) || active.has(id) || task.remoteState !== 'unknown'
+            || !['failed', 'interrupted'].includes(task.status) || task.lookedBackAt || cancelledByCaller(task)) continue;
+        const look = tool.lookBack(task);
+        if (!look) continue;
+        let result;
+        try {
+          result = await look(shutdown.signal);
+        } catch (error) {
+          // Not found is an answer. Anything else, such as no network yet, is tried at the next start.
+          if (error.code !== 'CONVERSATION_NOT_FOUND') continue;
+        }
+        if (closed) return;
+        const current = store.get(id);
+        if (current.remoteState !== 'unknown') continue;
+        const lookedBackAt = new Date().toISOString();
+        if (result) {
+          transition(current, 'succeeded', { result, error: undefined, remoteState: undefined, retryable: undefined,
+            progress: undefined, lookedBackAt, reconciledAt: lookedBackAt });
+        } else {
+          store.save({ ...current, lookedBackAt });
+        }
+      } catch { /* One task must not keep the others from being looked up. */ }
+    }
+  }
+
   // Runs for as long as the service does. Each round only looks at what is due.
   function watchPending({ everyMs = 10_000, delayFor = checkDelay } = {}) {
     if (watch || closed) return;
     resumeWaiting();
+    lookBack();
     watch = setInterval(() => {
       let rows = [];
       try { rows = [...pendingSubmissions(), ...lostReplies()]; } catch { /* Tried again next round. */ }
@@ -636,6 +673,7 @@ export function createTasks(store, home, gemini) {
     if (closed) return;
     closed = true;
     clearInterval(watch);
+    shutdown.abort();
     for (const entry of active.values()) {
       clearImmediate(entry.immediate);
       entry.controller.abort();

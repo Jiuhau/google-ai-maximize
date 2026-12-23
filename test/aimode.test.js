@@ -34,6 +34,21 @@ const script = `
     fs.appendFileSync(path.join(home, 'requests.jsonl'), raw);
     const end = reply => process.stdout.write(JSON.stringify(reply) + '\\n');
     const error = (code, remoteState, message, more) => end({ ok: false, error: { code, remoteState, message, retryable: false, ...more } });
+    // Looking a question up later ends as "find=..." in it says, and finds it without one.
+    if (request.action === 'find') {
+      const ending = /\\bfind=(\\w+)/.exec(request.query)?.[1];
+      if (ending) return error(ending, 'notStarted', 'x');
+      return end({ ok: true, result: { text: '找回', sources: [], conversationId: 'made-up-thread' } });
+    }
+    // A read says how it ends in the middle of the made-up conversation id.
+    if (request.action === 'get') {
+      const ending = request.conversationId.split('-')[1];
+      if (ending === 'crash') process.exit(1);
+      if (/^[A-Z_]+$/.test(ending)) return error(ending, 'notStarted', 'x');
+      const sources = [{ title: '甲', url: 'https://a.example/1', extra: 1 }];
+      return end({ ok: true, result: { conversationId: request.conversationId, title: '题', createdAt: '2026-01-01T00:00:00Z',
+        text: '好', sources, extra: 1, ...(ending === 'turns' && { complete: false, turns: [{ query: '问', text: '答', sources }] }) } });
+    }
     if (how === 'EARLY') return error('LOGIN_REQUIRED', 'notStarted', 'x');
     if (how === 'CRASH') process.exit(1);
     if (how === 'BLOCKED') return error('VERIFICATION_REQUIRED', 'notStarted', 'unusual traffic');
@@ -84,8 +99,9 @@ function fixture(t, ids = ['a'], { spawnProcess } = {}) {
   }) });
   const store = createStore(join(home, 'tasks.sqlite'), [...access.tools, ...aimode]);
   const tasks = createTasks(store, home, access);
+  const restarted = [];
   t.after(async () => {
-    tasks.close();
+    for (const service of [tasks, ...restarted]) service.close();
     await access.close();
     store.close();
     rmSync(home, { recursive: true, force: true });
@@ -103,6 +119,14 @@ function fixture(t, ids = ['a'], { spawnProcess } = {}) {
   let count = 0;
   return {
     home, tasks, store, access, chats, spawned, requests, until,
+    // As the service starts again on the same data, with what the last one left behind.
+    restart() {
+      const next = createTasks(store, home, access);
+      restarted.push(next);
+      store.interrupt();
+      next.watchPending();
+      return next;
+    },
     sent: () => requests().map(request => request.accountId).join(''),
     go: id => writeFileSync(join(home, 'go-' + id), ''),
     ask: (query, fields = {}) => tasks.submit('aimode.search', { query, requestId: 'r' + ++count, ...fields }),
@@ -326,6 +350,135 @@ test('a queued query is not sent once the pool is turned off', async t => {
   assert.equal(f.requests().length, 1);
 });
 
+const read = (f, ending, fields = {}) => f.tasks.submit('aimode.search',
+  { operation: 'get', conversationId: `fake-${ending}-conversation`, requestId: `get-${ending}-${fields.accountId ?? ''}`, ...fields });
+const source = { title: '甲', url: 'https://a.example/1' };
+
+test('get reads a conversation back, asks nothing and leaves no note', async t => {
+  const f = fixture(t);
+  const task = await f.done(await read(f, 'ok'));
+  assert.equal(task.status, 'succeeded', task.error);
+  assert.deepEqual(task.result, { conversationId: 'fake-ok-conversation', title: '题', createdAt: '2026-01-01T00:00:00Z',
+    text: '好', sources: [source], accountId: 'a' });
+  assert.deepEqual(f.requests(), [{ accountId: 'a', action: 'get', conversationId: 'fake-ok-conversation' }]);
+  assert.ok(!existsSync(join(f.home, 'aimode-notes.json')));
+  const long = (await f.done(await read(f, 'turns'))).result;
+  assert.deepEqual([long.complete, long.turns], [false, [{ query: '问', text: '答', sources: [source] }]]);
+});
+
+test('get takes its own fields only, and needs to be told the account when there are two', async t => {
+  const f = fixture(t, ['a', 'b']);
+  for (const input of [{ operation: 'get' }, { operation: 'get', conversationId: ' ' },
+    { operation: 'get', conversationId: 'fake-ok-conversation', query: '问' }, { query: '问', conversationId: 'fake-ok-conversation' },
+    { operation: 'search' }, {}, { operation: 'list', query: '问' }]) {
+    await assert.rejects(f.tasks.submit('aimode.search', { requestId: 'bad', ...input }), { statusCode: 400 });
+  }
+  await assert.rejects(read(f, 'ok'), { statusCode: 400, message: /accountId/ });
+  await assert.rejects(read(f, 'ok', { accountId: 'off' }), { statusCode: 404 });
+  assert.equal(f.spawned.length, 0);
+  assert.equal((await f.done(await read(f, 'ok', { accountId: 'b' }))).result.accountId, 'b');
+  // A used-up allowance keeps no one from reading.
+  assert.equal((await f.done(await f.ask('a=QUOTA', { accountId: 'a' }))).status, 'failed');
+  assert.equal((await f.done(await read(f, 'ok', { accountId: 'a' }))).status, 'succeeded');
+});
+
+test('get waits for no one, even with its account busy', async t => {
+  const f = fixture(t);
+  const held = await f.ask('a=HOLD');
+  await f.until(() => f.requests().length === 1);
+  const behind = await f.ask('问');
+  const task = await f.done(await read(f, 'ok'));
+  assert.equal(task.status, 'succeeded', task.error);
+  assert.equal(task.queueReason, undefined);
+  assert.equal(f.tasks.getTask(held.id).status, 'running');
+  f.go('a');
+  assert.equal((await f.done(behind)).status, 'succeeded');
+});
+
+test('a read that fails says so and sends nothing; a human check there rests the pool too', async t => {
+  const f = fixture(t);
+  for (const [ending, message] of [['LOGIN_REQUIRED', /^LOGIN_REQUIRED: /], ['PAGE_CHANGED', /^PAGE_CHANGED: /],
+    ['CONVERSATION_NOT_FOUND', /^CONVERSATION_NOT_FOUND: /], ['READ_FAILED', /^READ_FAILED: /], ['crash', /^WORKER_ERROR: /]]) {
+    const task = await f.done(await read(f, ending));
+    assert.deepEqual([task.status, task.remoteState], ['failed', 'notStarted'], ending);
+    assert.match(task.error, message);
+  }
+  assert.ok(!pausedPool(f.home));
+  assert.match((await f.done(await read(f, 'VERIFICATION_REQUIRED'))).error, /^VERIFICATION_REQUIRED: .*整个池暂停到/);
+  await assert.rejects(read(f, 'ok'), { code: 'VERIFICATION_REQUIRED' });
+  await assert.rejects(f.ask('问'), { code: 'VERIFICATION_REQUIRED' });
+});
+
+const finds = f => f.requests().filter(request => request.action === 'find');
+
+test('a question cut off with the service is looked up once after the restart, and not sent again', async t => {
+  const f = fixture(t);
+  const task = await f.ask('a=HOLD', { model: 'Neon' });
+  const running = await f.until(() => f.tasks.getTask(task.id).progress);
+  assert.equal(running.sentTo, 'a');
+  const queued = await f.ask('问');
+  f.tasks.close();
+  assert.deepEqual([f.store.get(task.id).status, f.store.get(task.id).remoteState], ['interrupted', 'unknown']);
+  const next = f.restart();
+  const done = await f.until(() => next.getTask(task.id).status === 'succeeded' && next.getTask(task.id));
+  assert.deepEqual(done.result, { text: '找回', sources: [], accountId: 'a', conversationId: 'made-up-thread' });
+  assert.deepEqual([done.remoteState, done.error, done.progress], [undefined, undefined, undefined]);
+  assert.ok(done.lookedBackAt);
+  assert.deepEqual(finds(f), [{ accountId: 'a', action: 'find', query: 'a=HOLD', sentAt: Date.parse(running.submittedAt) / 1000, model: 'Neon' }]);
+  // What never left has nothing to look up.
+  assert.equal(next.getTask(queued.id).remoteState, 'notStarted');
+  next.close();
+  f.restart();
+  await delay(300);
+  assert.equal(finds(f).length, 1);
+  assert.equal(f.requests().filter(request => request.action === 'search').length, 1);
+});
+
+test('what history does not have stays unknown; a read that fails is tried at the next start', async t => {
+  const f = fixture(t);
+  const none = await f.done(await f.ask('a=LOST find=CONVERSATION_NOT_FOUND'));
+  const later = await f.done(await f.ask('a=LOST find=READ_FAILED'));
+  // Failed and known to be: nothing to look up.
+  await f.done(await f.ask('a=NEW'));
+  await f.done(await f.ask('a=CRASH'));
+  f.tasks.close();
+  const next = f.restart();
+  await f.until(() => finds(f).length === 2 && next.getTask(none.id).lookedBackAt);
+  next.close();
+  const third = f.restart();
+  await f.until(() => finds(f).length === 3);
+  await delay(200);
+  assert.deepEqual(finds(f).map(request => request.query).filter(query => query.includes('NOT_FOUND')).length, 1);
+  for (const { id } of [none, later]) {
+    assert.deepEqual([third.getTask(id).status, third.getTask(id).remoteState], ['failed', 'unknown']);
+  }
+  assert.equal(third.getTask(later.id).lookedBackAt, undefined);
+});
+
+test('nothing is looked up while the pool rests, is off, or for a cancelled task', async t => {
+  const f = fixture(t);
+  const cancelled = await f.ask('a=HOLD');
+  await f.until(() => f.tasks.getTask(cancelled.id).progress);
+  f.tasks.cancel(cancelled.id);
+  await f.done(await f.ask('a=LOST'));
+  await f.done(await f.ask('a=VERIFY'));
+  f.tasks.close();
+  const next = f.restart();
+  await delay(300);
+  assert.equal(finds(f).length, 0);
+  next.close();
+  await f.cli('aimode-off');
+  f.restart().close();
+  await delay(300);
+  assert.equal(finds(f).length, 0);
+  // Back on and rested: the lost one and the one the check interrupted are looked up, not the cancelled one.
+  await f.cli('aimode-on', 'a');
+  f.restart();
+  await f.until(() => finds(f).length === 2);
+  await delay(200);
+  assert.deepEqual(finds(f).map(request => request.query).sort(), ['a=LOST', 'a=VERIFY']);
+});
+
 async function command(home, argv, input) {
   const child = spawn(process.execPath, [main, ...argv], { env: { ...process.env, GAM_HOME: home }, windowsHide: true });
   let stdout = '';
@@ -363,9 +516,14 @@ test('the command line and MCP reach the tool through the service', async t => {
   await f.cli('aimode-on', 'a');
   assert.equal((await row()).effective, true);
   const listed = (await client.listTools()).tools.find(tool => tool.name === 'aimode.search');
-  assert.deepEqual(Object.keys(listed.inputSchema.properties).sort(), ['accountId', 'model', 'query', 'requestId']);
+  assert.deepEqual(Object.keys(listed.inputSchema.properties).sort(),
+    ['accountId', 'conversationId', 'model', 'operation', 'query', 'requestId']);
   assert.deepEqual(listed.inputSchema.properties.model.enum, ['Hydrogen', 'Helium', 'Neon', 'Carbon']);
-  assert.deepEqual(listed.inputSchema.required.sort(), ['query', 'requestId']);
+  assert.deepEqual(listed.inputSchema.required, ['requestId']);
+  const fetched = await command(f.home, ['run', 'aimode.search', '-', '--wait'],
+    JSON.stringify({ requestId: 'cli-get', operation: 'get', conversationId: 'fake-ok-conversation' }));
+  assert.equal(fetched.status, 'succeeded', fetched.error);
+  assert.equal(fetched.result.title, '题');
   const task = await command(f.home, ['run', 'aimode.search', '-', '--wait'], JSON.stringify({ requestId: 'cli-1', query: '问' }));
   assert.equal(task.status, 'succeeded', task.error);
   assert.equal(task.result.sources[0].url, 'https://a.example/1');

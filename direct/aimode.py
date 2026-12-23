@@ -1,9 +1,16 @@
-"""Google AI Mode worker: one request per process, driven through Windows UI Automation.
+"""Google AI Mode worker: one request per process. Asking works the web page through Windows UI
+Automation; reading a conversation that exists is in aimode_read.py, over plain HTTP.
 
 src/aimode.js runs it as `python -I direct/aimode.py`, the same way as direct/aistudio.py:
 
 stdin   one JSON line: {"accountId": "<alias>", "action": "search", "query": "...", "model": "Neon"}
         `model` is optional: without it the page's model menu is not touched.
+        or {"accountId": "<alias>", "action": "get", "conversationId": "..."}, which only reads:
+        no question, no "submitted" line, result as below plus "conversationId", "title",
+        "createdAt", and "turns" when there is more than one
+        or {"accountId": "<alias>", "action": "find", "query": "...", "sentAt": <unix seconds>,
+        "model": "..."}, which only reads too: the answer of the question sent then, as below, or
+        CONVERSATION_NOT_FOUND
 stdout  optionally {"event":"submitted"} on a line of its own, written just before the query leaves
         this machine and never for a request that is not sent; then one reply line, either
         {"ok": true, "result": {"text": "...", "sources": [{"title": "...", "url": "https://..."}],
@@ -18,7 +25,8 @@ environment  GAM_HOME, GAM_PROXY and the usual proxy variables. stderr is not re
 
 The account's dedicated browser is opened as for AI Studio (an ordinary Chrome window outside the
 screen, without a debugging port, closed again afterwards), under the account's lock. No button
-that agrees to anything is ever pressed, and nothing is ever sent a second time.
+that agrees to anything is ever pressed, and nothing is ever sent a second time. When a question
+left and its outcome is unknown, the lock is let go and the account's history is read once for it.
 """
 
 import json
@@ -48,6 +56,8 @@ STALL_SECONDS = 45  # this long without a change and without a toolbar, a notice
 REPLY_SECONDS = 180  # src/aimode.js ends the whole process after 6 minutes
 OFFER_SECONDS = 90  # after sending, the window under the offer is not closed before this
 HISTORY_SECONDS = 45  # for a reply that should be there already
+# After these nothing more is asked of Google: it wants to know who is there, or to be signed in.
+NO_LOOK_BACK = ("VERIFICATION_REQUIRED", "LOGIN_REQUIRED")
 REPLIED = "AI 模式针对"  # the heading of a reply, for screen readers
 MENU = "添加文件、工具并选择模型"
 MORE_SOURCES = "显示所有相关结果"
@@ -580,42 +590,117 @@ def search(request, announce):
     Call `announce()` once, just before sending; return the "result" of the reply, or raise
     Failure(code, message, remoteState).
     """
-    query = request["query"]
     vault = Vault(request["accountId"])
-    with vault.locked():
-        exe, profile = browser.browser_profile(vault)
-        ids = []
-        for left in (True, False):
-            with studio.opened(exe, profile, PAGE) as window:
-                try:
-                    with watched(window, query):
-                        load(window)
-                except Offer:
-                    if left:
-                        continue
-                    raise Failure("CONSENT_REQUIRED", f"页面连着显示“{OFFER_TITLE}”授权页，服务不点它的按钮。") from None
-                try:
-                    with watched(window, query):
-                        prepare(window, request)
-                        nodes = window.nodes()
-                        problem = blocked(nodes)
-                        if problem:
-                            raise problem
-                        announce()
-                        if not studio.attempt(window, send_button):
-                            raise Failure("PAGE_CHANGED", "没有确认发送按钮是否按下。", "unknown")
-                        follow(window, query, time.monotonic(), ids=ids)
-                        return read_reply(window, request)
-                except Offer:
-                    break
-        if not ids:
-            raise lost("发送后没有拿到对话标识，认不出历史里哪条是这次的，")
+    ids, left_at = [], []
+
+    def sending():
+        left_at.append(time.time())
+        announce()
+
+    try:
+        with vault.locked():
+            return ask(vault, request, sending, ids)
+    except Exception as exc:
+        if not left_at:
+            raise
+        failure = exc if isinstance(exc, Failure) else Failure("WORKER_ERROR", "AI Mode worker failed.", "unknown")
+        if failure.error["remoteState"] == "notStarted":
+            failure.error["remoteState"] = "unknown"
+        if failure.error["remoteState"] == "unknown" and failure.error["code"] not in NO_LOOK_BACK:
+            # The account is let go by now: reading its history may need it to renew the session.
+            found = look_back(vault, request, left_at[0], ids[-1] if ids else None)
+            if found:
+                return found
+        raise failure from None
+
+
+def look_back(vault, request, sent_at, conversation_id=None):
+    """The answer to a question that left, read from the account's history; None when that does not
+    settle it. Nothing is asked. Only a human check is passed on: the pool has to hear of it."""
+    try:
+        return recovered(vault, request, sent_at, conversation_id)
+    except Failure as exc:
+        if exc.error["code"] == "VERIFICATION_REQUIRED":
+            raise Failure("VERIFICATION_REQUIRED", exc.error["message"], "unknown") from None
+    except Exception:
+        pass
+    return None
+
+
+def recovered(vault, request, sent_at, conversation_id=None):
+    """As aimode_read.recover, with the model asked for, which was checked before sending."""
+    from aimode_read import recover
+
+    for left in (2, 1, 0):
+        try:
+            found = recover(vault, request["query"], sent_at, conversation_id)
+            break
+        except Failure as exc:
+            # The browser that just closed may not be gone yet.
+            if exc.error["code"] != "ACCOUNT_BUSY" or not left:
+                raise
+            time.sleep(3)
+    if found and request.get("model"):
+        found["model"] = request["model"]
+    return found
+
+
+def ask(vault, request, announce, ids):
+    """The web page part of `search`, with the account held."""
+    query = request["query"]
+    exe, profile = browser.browser_profile(vault)
+    for left in (True, False):
         with studio.opened(exe, profile, PAGE) as window:
-            with watched(window, query):
-                return from_history(window, request, ids[-1])
+            try:
+                with watched(window, query):
+                    load(window)
+            except Offer:
+                if left:
+                    continue
+                raise Failure("CONSENT_REQUIRED", f"页面连着显示“{OFFER_TITLE}”授权页，服务不点它的按钮。") from None
+            try:
+                with watched(window, query):
+                    prepare(window, request)
+                    nodes = window.nodes()
+                    problem = blocked(nodes)
+                    if problem:
+                        raise problem
+                    announce()
+                    if not studio.attempt(window, send_button):
+                        raise Failure("PAGE_CHANGED", "没有确认发送按钮是否按下。", "unknown")
+                    follow(window, query, time.monotonic(), ids=ids)
+                    return read_reply(window, request)
+            except Offer:
+                break
+    if not ids:
+        raise lost("发送后没有拿到对话标识，认不出历史里哪条是这次的，")
+    with studio.opened(exe, profile, PAGE) as window:
+        with watched(window, query):
+            return from_history(window, request, ids[-1])
+
+
+def read(request):
+    from aimode_read import get
+
+    return get(Vault(request["accountId"]), request["conversationId"])
+
+
+def find_again(request):
+    """For a task whose process was ended before it could look for itself."""
+    found = recovered(Vault(request["accountId"]), request, request["sentAt"])
+    if not found:
+        raise Failure("CONVERSATION_NOT_FOUND", "历史记录里没能认定这次的对话。")
+    return found
 
 
 def handle(request, announce):
+    if (isinstance(request, dict) and request.get("action") == "get"
+            and valid(request.get("conversationId")) and valid(request.get("accountId"))):
+        return read(request)
+    if (isinstance(request, dict) and request.get("action") == "find" and valid(request.get("accountId"))
+            and valid(request.get("query")) and type(request.get("sentAt")) in (int, float)
+            and request.get("model") in (None, *MODELS)):
+        return find_again(request)
     if not (isinstance(request, dict) and request.get("action") == "search"
             and valid(request.get("query")) and valid(request.get("accountId"))
             and request.get("model") in (None, *MODELS)):

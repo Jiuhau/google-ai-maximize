@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import aimode
+import aimode_read
 import aistudio as studio
 from aistudio import BUTTON, EDIT, LINK, TEXT, Node
 from vault import Failure, Vault
@@ -313,6 +314,19 @@ class RequestTests(unittest.TestCase):
         vault.path.write_bytes(b"x")
         self.enterContext(patch.object(aimode.browser, "browser_profile", return_value=(Path("chrome.exe"), Path("data"))))
         self.announced = self.closed = 0
+        # The account's history: what it was asked for, and what it has. Nothing, unless a test says so.
+        self.looked, self.history = [], None
+
+        def recover(vault, query, sent_at, conversation_id=None):
+            with vault.locked():  # the account has been let go
+                pass
+            self.looked.append((query, conversation_id))
+            answer = self.history.pop(0) if isinstance(self.history, list) else self.history
+            if isinstance(answer, Exception):
+                raise answer
+            return answer and dict(answer)
+
+        self.enterContext(patch.object(aimode_read, "recover", recover))
 
     def advance(self, seconds):
         self.clock += seconds
@@ -553,6 +567,65 @@ class RequestTests(unittest.TestCase):
         self.failed(self.ask(FakeWindow(redraws=99)), "WORKER_ERROR", "completed")
         with patch.object(aimode, "words_of_reply", lambda window: ""):
             self.failed(self.ask(FakeWindow()), "SEARCH_UNANSWERED", "completed")
+
+
+    SLOW = [conversation(body=[text("从没见过的提示")], done=False)]
+    SAVED = dict(text="历史里的回答", sources=[], conversationId="madeUpThread_1")
+
+    def test_an_unknown_outcome_is_looked_up_once_the_account_is_let_go(self):
+        self.history = self.SAVED
+        window = FakeWindow(list(self.SLOW))
+        self.assertEqual(self.ask(window)["result"], self.SAVED)
+        self.assertEqual(self.looked, [(QUERY, "madeUpThread_1")])
+        self.assertEqual((window.pressed.count("发送"), self.announced), (1, 1))
+        # The model was checked before the question left.
+        reply = self.ask(FakeWindow(list(self.SLOW)), request=dict(REQUEST, model="Neon"))
+        self.assertEqual(reply["result"], dict(self.SAVED, model="Neon"))
+
+    def test_an_offer_that_hides_the_reply_is_looked_up_too(self):
+        self.history = self.SAVED
+        plain = [root("https://www.google.com/search?udm=50"), *OFFER[1:]]
+        self.assertEqual(self.ask(FakeWindow([plain]))["result"], self.SAVED)
+        self.assertEqual(self.looked, [(QUERY, None)])
+
+    def test_a_page_that_stops_being_readable_after_sending_is_looked_up(self):
+        self.history = self.SAVED
+
+        class Gone(FakeWindow):
+            def nodes(self):
+                if self.sent:
+                    raise OSError("gone")
+                return super().nodes()
+
+        self.assertEqual(self.ask(Gone())["result"], self.SAVED)
+        self.history = None
+        self.failed(self.ask(Gone()), "WORKER_ERROR", "unknown")
+
+    def test_what_history_does_not_settle_stays_unknown_and_is_not_sent_again(self):
+        for history in [None, Failure("PAGE_CHANGED", "x"), RuntimeError("x")]:
+            self.history, self.clock = history, 0.0
+            window = FakeWindow(list(self.SLOW))
+            self.assertEqual(self.failed(self.ask(window), "REPLY_TIMEOUT", "unknown"), "从没见过的提示")
+            self.assertEqual(window.pressed.count("发送"), 1)
+        self.assertEqual(len(self.looked), 3)
+
+    def test_the_history_waits_for_the_browser_to_go(self):
+        self.history = [Failure("ACCOUNT_BUSY", "x"), self.SAVED]
+        self.assertTrue(self.ask(FakeWindow(list(self.SLOW)))["ok"])
+        self.assertEqual(len(self.looked), 2)
+
+    def test_a_human_check_while_looking_is_passed_on(self):
+        self.history = Failure("VERIFICATION_REQUIRED", "读取被要求人机验证或被限流。")
+        self.failed(self.ask(FakeWindow(list(self.SLOW))), "VERIFICATION_REQUIRED", "unknown")
+
+    def test_history_is_left_alone_when_the_outcome_is_known_or_google_objects(self):
+        self.history = self.SAVED
+        check = [root("https://www.google.com/sorry/index?continue=x"), button("提交")]
+        self.failed(self.ask(FakeWindow([check])), "VERIFICATION_REQUIRED", "unknown")
+        self.failed(self.ask(FakeWindow([conversation(body=[text("出错了。请稍后重试。")])])), "SEARCH_UNANSWERED", "completed")
+        self.failed(self.ask(FakeWindow(box=False)), "PAGE_CHANGED", "notStarted")
+        self.assertTrue(self.ask(FakeWindow())["ok"])
+        self.assertEqual(self.looked, [])
 
 
 class ProtocolTests(unittest.TestCase):
