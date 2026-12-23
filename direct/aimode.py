@@ -1,8 +1,11 @@
-"""Google AI Mode worker: one request per process. The part that talks to Google is not written yet.
+"""Google AI Mode worker: one request per process. Asking is not written yet; reading is in aimode_read.py.
 
 src/aimode.js runs it as `python -I direct/aimode.py`, the same way as direct/aistudio.py:
 
 stdin   one JSON line: {"accountId": "<alias>", "action": "search", "query": "..."}
+        or {"accountId": "<alias>", "action": "get", "conversationId": "..."}, which only reads
+        (aimode_read.py): no question, no "submitted" line, result as below plus "conversationId",
+        "title", "createdAt", and "turns" when there is more than one
 stdout  optionally {"event":"submitted"} on a line of its own, written just before the query leaves
         this machine and never for a request that is not sent; then one reply line, either
         {"ok": true, "result": {"text": "...", "sources": [{"title": "...", "url": "https://..."}],
@@ -38,7 +41,17 @@ def search(request, announce):
     raise Failure("NOT_IMPLEMENTED", "AI Mode 的传输层还没有接。")
 
 
+def read(request):
+    from aimode_read import get
+    from vault import Vault
+
+    return get(Vault(request["accountId"]), request["conversationId"])
+
+
 def handle(request, announce):
+    if (isinstance(request, dict) and request.get("action") == "get"
+            and valid(request.get("conversationId")) and valid(request.get("accountId"))):
+        return read(request)
     if not (isinstance(request, dict) and request.get("action") == "search"
             and valid(request.get("query")) and valid(request.get("accountId"))):
         raise Failure("INVALID_REQUEST", "Invalid AI Mode request.")

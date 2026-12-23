@@ -369,6 +369,8 @@ export function createTasks(store, home, gemini) {
       checkEnabled(tool);
     } else if (tool.bind) {
       accountId = tool.bind(input);
+      // A lookup that changes nothing waits for nobody.
+      concurrent = tool.concurrent?.(input) === true;
       // Any of several accounts will do: which one it gets shows when the first is free.
       const ids = tool.accounts?.(input) ?? [];
       if (ids.length > 1) {

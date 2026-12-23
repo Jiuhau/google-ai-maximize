@@ -18,11 +18,27 @@ const budgetMs = 5 * 60_000;
 
 const filled = value => value.trim().length > 0;
 
-const searchSchema = z.strictObject({
-  query: z.string().min(1).max(8000).refine(filled, '不能为空白').describe('要问的问题'),
+const common = {
   accountId: z.string().min(1).optional(),
   requestId: z.string().min(1).max(128).refine(filled, '不能为空白').describe('全局唯一，只有重试同一请求时沿用'),
+};
+// `operation` may be left out: then it is a new question, as before there was a second one.
+const operations = {
+  search: { query: z.string().min(1).max(8000).refine(filled, '不能为空白').describe('要问的问题'), ...common },
+  get: { conversationId: z.string().min(1).max(128).refine(filled, '不能为空白').describe('AI Mode 对话标识'), ...common },
+};
+const searchSchema = z.strictObject({
+  operation: z.enum(Object.keys(operations)).optional()
+    .describe('search（默认）：发一个新问题，必填 query。get：只读取回一条已有对话，不发问，必填 conversationId'),
+  ...common,
+  query: operations.search.query.optional(),
+  conversationId: operations.get.conversationId.optional(),
+}).superRefine((value, ctx) => {
+  const { operation = 'search', ...input } = value;
+  const result = z.strictObject(operations[operation]).safeParse(input);
+  if (!result.success) for (const issue of result.error.issues) ctx.addIssue(issue);
 });
+const reads = input => input.operation === 'get';
 
 const reasons = {
   NOT_IMPLEMENTED: '接 Google 的传输层还没有写。',
@@ -38,6 +54,9 @@ const reasons = {
   VERIFICATION_REQUIRED: 'Google 要求人机验证（或提示 unusual traffic）。',
   QUOTA_EXHAUSTED: 'AI Mode 额度用完或被限速。',
   SEARCH_UNANSWERED: 'AI Mode 没有给出回答。',
+  CONVERSATION_NOT_FOUND: '没有找到这条对话（只查得到列表第一页里的）。',
+  READ_FAILED: '读取没有成功。',
+  BINDING_CHANGED: '专用浏览器里登录的账号和原来的不一致。',
   REPLY_TIMEOUT: '已发出，到时限还没有回答完。',
   WORKER_TIMEOUT: '查询进程中断或超时。',
   WORKER_ERROR: '查询进程出错。',
@@ -144,9 +163,12 @@ export function createAiModeTools(home, gemini, { spawnProcess = spawn, timeoutM
 
   // The accounts that can take it, in order. A single account and one the caller chose are always
   // tried: Google has the last word.
-  function accounts({ accountId }) {
+  function accounts(input) {
+    const { accountId } = input;
     const ids = aiModeAccounts(home);
     if (accountId !== undefined) return [accountId];
+    // A conversation is on one account: no other can take its place.
+    if (reads(input)) return ids.slice(0, 1);
     return ids.length < 2 ? ids : ids.filter(id => gemini.dedicated(id) && !quotaUntil(home, id));
   }
 
@@ -161,6 +183,9 @@ export function createAiModeTools(home, gemini, { spawnProcess = spawn, timeoutM
     if (input.accountId !== undefined && !gemini.dedicated(input.accountId)) {
       throw refusal(404, `AI Mode 指定的账号 ${input.accountId} 不存在、已停用或不是直连账号`);
     }
+    if (reads(input) && input.accountId === undefined && ids.length > 1) {
+      throw refusal(400, `get 要带 accountId（取 search 结果里的那个）：AI Mode 开通了 ${ids.join('、')}`);
+    }
     checkPause();
     const [id] = accounts(input);
     if (id) return id;
@@ -170,11 +195,13 @@ export function createAiModeTools(home, gemini, { spawnProcess = spawn, timeoutM
   }
 
   async function attempt(request, { signal, assertEnabled }) {
-    const { accountId } = request;
+    const { accountId, action } = request;
     const startedAt = Date.now();
     let started = false;
+    // A read changes nothing on the account, so it runs beside whatever holds it.
+    const occupy = action === 'get' ? (_, run) => run() : (id, run) => gemini.occupy(id, run);
     try {
-      return await gemini.occupy(accountId, async () => {
+      return await occupy(accountId, async () => {
         assertEnabled?.();
         // It may have waited for hours: the pool can be off, on another account or resting by now.
         if (!gemini.dedicated(accountId) || !aiModeAccounts(home).includes(accountId)) {
@@ -197,9 +224,22 @@ export function createAiModeTools(home, gemini, { spawnProcess = spawn, timeoutM
       // Without a worker nothing can have been sent.
       throw started ? error : Object.assign(error, { remoteState: 'notStarted' });
     } finally {
-      if (started) recordTiming(home, { at: new Date(startedAt).toISOString(), accountId, action: 'aimode',
+      if (started) recordTiming(home, { at: new Date(startedAt).toISOString(), accountId,
+        action: action === 'get' ? 'aimode-get' : 'aimode',
         totalMs: Date.now() - startedAt });
     }
+  }
+
+  const named = sources => sources.map(({ title, url }) => ({ title, url }));
+
+  // Reads one conversation. No question is asked, so nothing about the allowance is noted.
+  async function read(input, context) {
+    const { accountId } = context;
+    const result = await attempt({ accountId, action: 'get', conversationId: input.conversationId }, context);
+    const { conversationId, title, createdAt, text, sources, complete, turns } = result;
+    return { conversationId, title, createdAt, text, sources: named(sources), accountId,
+      ...(complete === false && { complete }),
+      ...(turns && { turns: turns.map(turn => ({ ...turn, sources: named(turn.sources) })) }) };
   }
 
   // Goes on to the next account only when this one's allowance is certainly used up.
@@ -217,7 +257,7 @@ export function createAiModeTools(home, gemini, { spawnProcess = spawn, timeoutM
         }
         const { text, sources, model } = await attempt({ accountId, action: 'search', query: input.query }, context);
         noteSuccess(home, accountId);
-        return { text, sources: sources.map(({ title, url }) => ({ title, url })), accountId,
+        return { text, sources: named(sources), accountId,
           ...(model && { model }), ...(left.length && { switchedFrom: left }) };
       } catch (error) {
         if (!(error instanceof AiModeError)) throw error;
@@ -242,12 +282,15 @@ export function createAiModeTools(home, gemini, { spawnProcess = spawn, timeoutM
     name: 'aimode.search',
     pool: 'aimode',
     group: '对话调研',
-    description: '在 Google 搜索的 AI Mode 里提问，返回回答和来源链接，每次都是新提问。传输层还没有接上，现在调用只会报 NOT_IMPLEMENTED。',
+    description: '在 Google 搜索的 AI Mode 里提问，返回回答和来源链接，每次都是新提问。提问的传输层还没有接上，现在提问只会报 NOT_IMPLEMENTED；get 能按对话标识只读取回已有对话。',
+    operations: Object.keys(operations),
+    viewOf: operation => ({ shape: operations[operation] }),
     inputSchema: searchSchema,
     unavailable,
     bind,
     accounts,
+    concurrent: reads,
     poolAccounts: () => aiModeStatus(home, id => Boolean(gemini.dedicated(id))),
-    execute: work,
+    execute: (input, context) => (reads(input) ? read : work)(input, context),
   }];
 }
