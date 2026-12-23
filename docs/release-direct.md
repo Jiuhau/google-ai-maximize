@@ -82,7 +82,7 @@ $since; & $ours | Select-Object ProcessId,CreationDate
 
 每个客户端各开一个新会话：
 
-1. 工具清单里有 `test_echo` 和 12 个 `gemini_*`（播客关闭期间没有 `gemini_podcast`）；[开通了 AI Studio 池](aistudio.md)的还有 `aistudio_generate` 和 `aistudio_speech`。
+1. 工具清单里有 `test_echo` 和 12 个 `gemini_*`（播客关闭期间没有 `gemini_podcast`）；[开通了 AI Studio 池](aistudio.md)的还有 `aistudio_generate`、`aistudio_video`、`aistudio_speech`、`aistudio_music`、`aistudio_transcribe` 和 `aistudio_image`（在 `tools` 里关掉的不出现）。
 2. 调 `test_echo` `{"text":"ping"}`，读结果为 `succeeded`。不耗额度。
 3. 调一次 `gemini_chat` `{"operation":"new","prompt":"只回复 OK","requestId":"smoke-<客户端>-1"}`，读结果为 `succeeded`。这是唯一的真实请求。结果不明时不要换 `requestId` 重发，先用 `get` 回读。
 

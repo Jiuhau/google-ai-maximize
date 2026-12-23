@@ -8,6 +8,7 @@
 | `aistudio.video` | 按文字生成 3–15 秒的 MP4 视频，可以附参考图 |
 | `aistudio.speech` | 把文字读成 WAV 音频，单人或两人对话 |
 | `aistudio.music` | 按文字描述生成一首歌或纯音乐，存成 MP3 |
+| `aistudio.image` | 按文字生成图片，或附本机图片来改图、融合，可选比例和分辨率 |
 | `aistudio.transcribe` | 把长音频转成带时间戳的文字，可区分说话人 |
 
 - 每次都是新对话，不能接着聊。账号没有开启“保存到 Google Drive”时是临时对话，不留历史；本人开启过的话，对话会存进自己的 Drive。**附上的文件一定会存进 Drive**，这是网页的规则。
@@ -22,7 +23,7 @@
 ```powershell
 uv sync --frozen --project direct --python 3.13   # 旧环境要补装 comtypes
 node src/accounts-cli.js aistudio-setup personal  # 换成自己的账号别名，服务运行时也能执行
-node src/main.js tools --available                # 应看到 aistudio.generate 和 aistudio.speech
+node src/main.js tools --available                # 应看到 aistudio.generate、video、speech、music、transcribe、image
 ```
 
 `aistudio-setup` 在屏幕外打开这个账号的专用浏览器，看还缺哪一项，缺的才问：
@@ -261,7 +262,8 @@ MCP 里的工具名是 `aistudio_transcribe`。字段见[字段表](cli-tools.md
 | --- | --- |
 | 已开通的 Pro 账号 | 成功，不提问，附小文件验证通过，总计 18.5 秒，生成 5.8 秒 |
 | 同一账号，已开启“保存到 Google Drive” | 成功，不提问，没有多出弹窗，总计 60.6 秒，生成 5.7 秒 |
-| 没开通过的 Ultra 账号 | 走到条款页，原文、必选和可选都认对，不同意就退出、没有点。同意之后的步骤没有在真实新账号上走过 |
+| 没开通过的 Ultra 账号 | 走到条款页，原文、必选和可选都认对，不同意就退出、没有点 |
+| 同一账号，本人同意（2026-12-23 16:09） | 新账号流程走通：欢迎页条款、上传声明、验证消息都过了。免费密钥没有被默认选中，页面一直显示 No API key selected |
 
 附本机文件（默认模型，低档思考、不联网）：一次请求附一张 PNG、一个 PDF 和一段 23 秒的 WAV，总计 29 秒，生成 7.5 秒。图里的形状、颜色和文字，PDF 里的数字，音频里说的时间和数量都答对了。
 
