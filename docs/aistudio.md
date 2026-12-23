@@ -293,11 +293,11 @@ MCP 里的工具名是 `aistudio_image`。字段见[字段表](cli-tools.md#aist
 
 | 内容 | 结果 |
 | --- | --- |
-| 两条 `aistudio.generate` 同时发，做了两次 | 两个账号同时开网页，点运行的时刻相差不到 0.3 秒，约 20 秒都结束。Ultra 两次都成功，生成 6.1 秒和 3.7 秒；Pro 两次都是 service is unavailable，没有换号 |
+| 两条 `aistudio.generate` 同时发，做了三次 | 两个账号同时开网页，点运行的时刻相差不到 0.3 秒。Ultra 三次都成功，生成 3.7–6.1 秒；Pro 前两次是 service is unavailable，没有换号，第三次（隔了约 20 分钟）成功，生成 139 秒 |
 | `gemini-4-carbon`，Pro 排在前面 | Pro 的页面打得开这个模型，但写着要 Ultra 套餐，约 6 秒后没有发送就换到 Ultra，成功，总计 25.5 秒，生成 9 秒 |
 | `aistudio.video`，3 秒，Ultra 排在前面 | Ultra 没开 Drive，页面拒绝，没有发送，7 秒后换到 Pro 点了运行。Pro 那边开始生成后再没有动静，10 分钟到点报 `REPLY_TIMEOUT`，没有再换号 |
 
-那段时间 Pro 账号的文字生成连着 4 次 service is unavailable（正式服务也一样），同一时刻 Ultra 正常，所以是账号那边的问题，原因没有查。额度用完换号没有真实遇到过，只有离线测试；重置时间的写法也是照网页脚本里的提示认的。
+那段时间 Pro 账号的文字生成连着 4 次 service is unavailable（正式服务也一样），同一时刻 Ultra 正常，后来自己恢复，但明显变慢；原因没有查。额度用完换号没有真实遇到过，只有离线测试；重置时间的写法也是照网页脚本里的提示认的。
 
 语音合成（`gemini-3.8-flash-tts`）：
 
