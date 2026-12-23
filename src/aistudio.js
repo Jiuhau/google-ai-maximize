@@ -10,6 +10,7 @@ import { environmentKeys, recordTiming } from './gemini/direct.js';
 import { stagedBytes, withStage } from './gemini/direct/media.js';
 import { inspectMedia, maxMediaBytes } from './gemini/features/media-bytes.js';
 import { refusal } from './refusals.js';
+import { createVideoTool } from './aistudio-video.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const worker = join(root, 'direct', 'aistudio.py');
@@ -134,7 +135,7 @@ const reasons = {
   STUDIO_UNCONFIRMED: '已按运行，但没能确认结果。',
   REPLY_TIMEOUT: '已发出，等了 10 分钟还没有生成完。',
   UPLOAD_FAILED: '文件没有传上去。',
-  DOWNLOAD_FAILED: '音频已经生成，但没能下载保存。',
+  DOWNLOAD_FAILED: '成品已经生成，但没能下载保存。',
   WORKER_TIMEOUT: '操作网页的进程中断或超时。',
   WORKER_ERROR: '操作网页的进程出错。',
 };
@@ -199,7 +200,7 @@ function parseData(text) {
 }
 
 // One request, one process. Killing it also ends its browser.
-function runWorker(home, request, accepts, signal, spawnProcess) {
+function runWorker(home, request, accepts, signal, spawnProcess, script = worker) {
   return new Promise((resolveResult, reject) => {
     let submitted = false;
     const fail = (code, state = submitted ? 'unknown' : 'notStarted', detail) => reject(new StudioError(code, state, detail));
@@ -208,7 +209,7 @@ function runWorker(home, request, accepts, signal, spawnProcess) {
     if (signal.aborted) return fail('WORKER_TIMEOUT');
     let child;
     try {
-      child = spawnProcess(python, ['-I', worker], {
+      child = spawnProcess(python, ['-I', script], {
         cwd: root, windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'ignore'],
         env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => environmentKeys.test(key))),
           GAM_HOME: resolve(home), PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
@@ -260,7 +261,7 @@ export function createStudioTools(home, gemini, { spawnProcess = spawn, timeoutM
     return id;
   }
 
-  async function work(request, accepts, { signal, accountId, assertEnabled }, action, budget) {
+  async function work(request, accepts, { signal, accountId, assertEnabled }, action, budget, script) {
     const startedAt = Date.now();
     let worker;
     try {
@@ -271,7 +272,7 @@ export function createStudioTools(home, gemini, { spawnProcess = spawn, timeoutM
           throw Object.assign(new Error('AI Studio 已关闭或换了账号，没有发送。'), { statusCode: 409 });
         }
         worker = runWorker(home, { accountId, ...request }, accepts,
-          AbortSignal.any([AbortSignal.timeout(timeoutMs ?? budget), ...(signal ? [signal] : [])]), spawnProcess);
+          AbortSignal.any([AbortSignal.timeout(timeoutMs ?? budget), ...(signal ? [signal] : [])]), spawnProcess, script);
         return worker;
       });
     } catch (error) {
@@ -297,7 +298,7 @@ export function createStudioTools(home, gemini, { spawnProcess = spawn, timeoutM
       isAnswer, context, 'aistudio', files ? longBudgetMs : budgetMs);
       return outputSchema ? { ...result, data: parseData(result.text) ?? null } : result;
     },
-  }, {
+  }, createVideoTool(home, { common, work, requestId, accountId, StudioError }), {
     ...common,
     name: 'aistudio.speech',
     group: '创作',
