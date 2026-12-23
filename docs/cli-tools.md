@@ -496,7 +496,7 @@ scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结
 
 ## aistudio.video
 
-用订阅在 AI Studio 网页的每日额度按文字生成 3–15 秒带声音的 MP4 视频，可附参考图，可选比例和分辨率；和 gemini.video 的额度分开算。耗时：10 秒 360p 的视频约生成 25 秒，另加开网页和下载；时长、分辨率越高越久，最多等 10 分钟。
+用订阅在 AI Studio 网页的每日额度按文字生成 10 秒带声音的 MP4 视频，可附参考图，可选比例和分辨率；和 gemini.video 的额度分开算。耗时：10 秒 360p 的视频约生成 25 秒，另加开网页和下载；分辨率更高的没有试成过，最多等 10 分钟。
 
 视频文件路径在 result.artifacts，实际时长和尺寸在 result.durationMs、result.width、result.height。返回的 id 是任务号，不能凭它再取一次视频。
 
@@ -508,15 +508,15 @@ scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结
 | --- | --- | --- |
 | `prompt` | 文本 | 视频内容，最多 1 万字符。镜头、声音、参考图怎么用都写在这里 |
 | `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
-| `images` | 数组（每项文本，1–3 项） | 参考图（2026-12-23 试过两次都等到超时，没有出片），本机 PNG、JPEG 或 WebP 的绝对路径，单个最多 100 MB；会存进账号的 Google Drive。本人要先在网页上同意一次上传声明 |
-| `durationSeconds` | 整数，3–15 | 时长（秒），默认 10 |
+| `images` | 数组（每项文本，1–3 项） | 参考图（到 2026-12-23 还没有成功过，原因见 docs/aistudio.md），本机 PNG、JPEG 或 WebP 的绝对路径，单个最多 100 MB；会存进账号的 Google Drive。本人要先在网页上同意一次上传声明 |
+| `durationSeconds` | 只能是 10 | 时长（秒），可以不填。在网页上改过时长的到 2026-12-23 一次都没有出片，所以只收页面默认的 10 |
 | `aspectRatio` | 只能是 16:9 / 9:16 | 宽:高，不填由页面自动定 |
 | `resolution` | 只能是 360p / 720p / 1080p / 4k | 分辨率，默认 360p |
 | `model` | 只能是 gemini-omni-1.2-flash | 模型，目前只有这一个 |
 | `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
 
 ```powershell
-'{"requestId":"video-001","prompt":"清晨的池塘上漂着一只红色纸船，水声轻柔，一镜到底","durationSeconds":5,"aspectRatio":"16:9"}' | node src/main.js run aistudio.video - --wait
+'{"requestId":"video-001","prompt":"清晨的池塘上漂着一只红色纸船，水声轻柔，一镜到底"}' | node src/main.js run aistudio.video - --wait
 ```
 
 ## aistudio.speech

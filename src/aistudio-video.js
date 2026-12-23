@@ -17,11 +17,15 @@ const videoLimit = 1024 ** 3;
 // The worker's own limits: 5 minutes to upload, 10 to generate, up to 4 to download, and the steps around them.
 const budgetMs = 25 * 60_000;
 
+// The page offers 3 to 15 seconds. On 2026-12-23 it never gave a video once its slider had been
+// moved, while the length it starts with worked, so only that one is taken.
+const seconds = 10;
+
 const inputSchema = (requestId, accountId) => z.strictObject({
   prompt: z.string().min(1).max(10_000).refine(value => value.trim().length > 0, '不能为空白').describe('视频内容，声音和镜头也写在这里'),
   images: z.array(z.string().max(250).regex(/^[A-Za-z]:[\\/][^"\r\n]+$/)).min(1).max(3).optional()
     .describe('参考图，本机图片的绝对路径；会存进账号的 Google Drive'),
-  durationSeconds: z.number().int().min(3).max(15).default(10).describe('时长（秒）'),
+  durationSeconds: z.literal(seconds).default(seconds).describe(`时长（秒），只能是 ${seconds}：在网页上改过时长就一直不出片`),
   aspectRatio: z.enum(['16:9', '9:16']).optional().describe('宽:高，不填由页面自动定'),
   resolution: z.enum(['360p', '720p', '1080p', '4k']).default('360p').describe('分辨率'),
   model: z.enum(models).default(models[0]),
@@ -58,7 +62,7 @@ export function createVideoTool(home, { common, work, requestId, accountId, Stud
     ...common,
     name: 'aistudio.video',
     group: '创作',
-    description: '用订阅在 AI Studio 网页的每日额度按文字生成 3–15 秒带声音的 MP4 视频，可附参考图，可选比例和分辨率；和 gemini.video 的额度分开算。',
+    description: '用订阅在 AI Studio 网页的每日额度按文字生成 10 秒带声音的 MP4 视频，可附参考图，可选比例和分辨率；和 gemini.video 的额度分开算。',
     inputSchema: inputSchema(requestId, accountId),
     bind(input) {
       const id = common.bind(input);
