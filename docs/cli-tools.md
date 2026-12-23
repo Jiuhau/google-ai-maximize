@@ -481,7 +481,7 @@ scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结
 | --- | --- | --- |
 | `prompt` | 文本 | 要 AI Studio 做什么，最多 10 万字符 |
 | `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
-| `model` | 只能是 gemini-4-hydrogen / gemini-helium / gemini-4-neon / gemini-3.8-flash / gemini-3.5-flash-lite / gemini-3.1-pro-preview / gemini-3.1-flash-lite / gemini-3-flash-preview | 模型，默认 gemini-4-hydrogen |
+| `model` | 只能是 gemini-4-hydrogen / gemini-4-carbon / gemini-helium / gemini-4-neon / gemini-3.8-flash / gemini-3.5-flash-lite / gemini-3.1-pro-preview / gemini-3.1-flash-lite / gemini-3-flash-preview | 模型，默认 gemini-4-hydrogen；gemini-4-carbon 要 Ultra 账号，没有这样的账号时报错，不发送 |
 | `thinking` | 只能是 minimal / low / medium / high / extraHigh | 思考档位，不填用模型默认；模型不支持该档位时报错并列出支持的 |
 | `webSearch` | true / false | 联网搜索，不填就是开 |
 | `systemInstruction` | 文本 | 系统指令：对整个回答的要求，如语气、语言、角色，最多 10 万字符；不填就是没有 |
@@ -588,4 +588,30 @@ scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结
 
 ```powershell
 '{"requestId":"transcribe-001","file":"D:/录音/会议.mp3","speakers":true}' | node src/main.js run aistudio.transcribe - --wait
+```
+
+## aistudio.image
+
+用订阅在 AI Studio 网页的每日额度按文字生成图片，或附本机图片来改图、融合，可选模型、比例和分辨率；和 Gemini Apps 的额度分开算。耗时：约 30 秒，开网页占一半；分辨率越高、附图越多越久，最多等 10 分钟。
+
+图片文件路径和宽高在 result.artifacts，模型附带的话在 result.text。每次都是新对话，要接着改就把上次的成品放进 files。返回的 id 是任务号。
+
+| 操作 | 必填 | 可选 |
+| --- | --- | --- |
+| `run` | `prompt`、`requestId` | `files`、`model`、`aspectRatio`、`resolution`、`background`、`webSearch`、`accountId` |
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `prompt` | 文本 | 要画什么；附了图片就写要怎么改，最多 10 万字符 |
+| `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `files` | 数组（每项文本，1–10 项） | 要改、要融合或当参考的本机图片，PNG、JPEG 或 WebP 的绝对路径，单个最多 100 MB；会存进账号的 Google Drive。本人要先在网页上同意一次上传声明 |
+| `model` | 只能是 gemini-nano-banana-3 / gemini-nano-banana-2.1 / gemini-3.1-flash-image / gemini-3.1-flash-lite-image / gemini-3-pro-image | 模型，默认 gemini-nano-banana-3 |
+| `aspectRatio` | 只能是 1:1 / 9:16 / 16:9 / 3:4 / 4:3 / 3:2 / 2:3 / 5:4 / 4:5 / 21:9 / 4:1 / 1:4 / 8:1 / 1:8 | 宽:高，不填由模型定（改图一般跟原图）。gemini-3-pro-image 没有 4:1、1:4、8:1、1:8 |
+| `resolution` | 只能是 512 / 1K / 2K / 4K / 8K | 分辨率，不填用页面默认。各模型有哪些见 docs/aistudio.md，选了没有的会报错并列出支持的 |
+| `background` | 只能是 auto / opaque / transparent | 背景，只有 gemini-nano-banana-3 能选 opaque 和 transparent |
+| `webSearch` | true / false | 画之前联网查资料，不填就是关 |
+| `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
+
+```powershell
+'{"requestId":"studio-image-001","prompt":"一只在窗台上睡觉的橘猫，水彩风","aspectRatio":"16:9","resolution":"1K"}' | node src/main.js run aistudio.image - --wait
 ```

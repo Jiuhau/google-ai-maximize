@@ -222,7 +222,7 @@ test('a queued prompt is not sent once the pool is turned off', async t => {
 
 test('unknown fields and models are refused before anything runs', async t => {
   const f = fixture(t);
-  for (const fields of [{ model: 'gemini-4-carbon' }, { thinking: 'max' }, { operation: 'new' }, { requestId: '' }]) {
+  for (const fields of [{ model: 'gemini-4-argon' }, { thinking: 'max' }, { operation: 'new' }, { requestId: '' }]) {
     await assert.rejects(f.ask('写一句', fields), { statusCode: 400 });
   }
   await assert.rejects(f.ask(' '), { statusCode: 400 });

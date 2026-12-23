@@ -1,12 +1,13 @@
 // The AI Studio web pool: text generation and speech on the subscription's own AI Studio allowance,
 // through the page in the account's dedicated browser. See docs/aistudio.md and direct/aistudio.py.
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
+import { closedTo, noteModel, noteQuota, noteSuccess, noteVideo, setStudioAccounts, studioAccounts, studioStatus } from './aistudio-accounts.js';
 import { createMusicTool } from './aistudio-music.js';
+import { createImageTool } from './aistudio-image.js';
 import { environmentKeys, recordTiming } from './gemini/direct.js';
 import { stagedBytes, withStage } from './gemini/direct/media.js';
 import { inspectMedia, maxMediaBytes } from './gemini/features/media-bytes.js';
@@ -23,8 +24,9 @@ const budgetMs = 12 * 60_000;
 // Uploading may take another 5 minutes, and speech has settings to make and a file to download.
 const longBudgetMs = 18 * 60_000;
 
-// Text models the page offers to a Pro account without an API key (2026-12-23).
-export const studioModels = ['gemini-4-hydrogen', 'gemini-helium', 'gemini-4-neon', 'gemini-3.8-flash',
+// Text models the page offers to a Pro account without an API key (2026-12-23), and Carbon, which
+// takes an Ultra one.
+export const studioModels = ['gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-helium', 'gemini-4-neon', 'gemini-3.8-flash',
   'gemini-3.5-flash-lite', 'gemini-3.1-pro-preview', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview'];
 
 const speechModels = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'];
@@ -153,36 +155,33 @@ const states = {
 };
 
 export class StudioError extends Error {
-  constructor(code, remoteState, detail, account = '<账号别名>') {
+  // `note` is about the accounts: which one was given up for which.
+  constructor(code, remoteState, detail, account = '<账号别名>', note = '') {
     const known = Object.hasOwn(reasons, code) ? code : 'WORKER_ERROR';
     const words = typeof detail === 'string' && detail.trim() ? `页面情况：${detail.trim().slice(0, 300)} ` : '';
-    super(`${known}: ${reasons[known].replace('<账号别名>', account)}${words}${states[remoteState]}`);
+    super(`${known}: ${reasons[known].replace('<账号别名>', account)}${words}${note}${states[remoteState]}`);
     this.code = known;
+    this.detail = detail;
     this.remoteState = remoteState;
     this.statusCode = remoteState === 'unknown' ? 409 : 503;
   }
 }
 
-const settingsFile = home => join(home, 'aistudio.json');
+// One account, or none.
+export const studioAccount = home => studioAccounts(home)[0];
+export const setStudioAccount = (home, accountId) => setStudioAccounts(home, accountId === undefined ? [] : [accountId]);
 
-// Which account this pool may use. Kept apart from the operations accepted in accounts.json:
-// those stand for a readable quota, which AI Studio does not offer.
-export function studioAccount(home) {
-  try {
-    const { accountId } = JSON.parse(readFileSync(settingsFile(home), 'utf8'));
-    return typeof accountId === 'string' && accountId ? accountId : undefined;
-  } catch { return undefined; }
-}
+// The page of an account that does not save its chats, when it is asked for a video.
+const videoTool = 'aistudio.video';
+const driveOff = /Temporary Chat is not supported/;
+// The page said so itself, rather than just not showing the model.
+const notInPlan = /^这个账号的套餐没有这个模型/;
 
-export function setStudioAccount(home, accountId) {
-  const file = settingsFile(home);
-  if (accountId === undefined) return rmSync(file, { force: true });
-  const temporary = `${file}-${randomBytes(6).toString('hex')}.tmp`;
-  try {
-    writeFileSync(temporary, JSON.stringify({ accountId }) + '\n', { mode: 0o600, flag: 'wx' });
-    renameSync(temporary, file);
-  } finally { rmSync(temporary, { force: true }); }
-}
+// Certain that nothing was generated, and that it lies in the account: only then may the same
+// request go to another one.
+const isLimit = error => error.code === 'STUDIO_QUOTA_EXHAUSTED' && !error.partial && error.remoteState !== 'unknown';
+const isClosed = (error, video) => error.remoteState === 'notStarted'
+  && (error.code === 'MODEL_UNAVAILABLE' || video && error.code === 'CONSENT_REQUIRED' && driveOff.test(error.detail));
 
 const isAnswer = result => typeof result?.text === 'string' && Boolean(result.text.trim())
   && ['markdown', 'plain'].includes(result.format) && Array.isArray(result.sources);
@@ -210,7 +209,8 @@ function parseData(text) {
 function runWorker(home, request, accepts, signal, spawnProcess, script = worker) {
   return new Promise((resolveResult, reject) => {
     let submitted = false;
-    const fail = (code, state = submitted ? 'unknown' : 'notStarted', detail) => reject(new StudioError(code, state, detail, request.accountId));
+    const fail = (code, state = submitted ? 'unknown' : 'notStarted', detail, more) =>
+      reject(Object.assign(new StudioError(code, state, detail, request.accountId), more));
     const python = process.env.GAM_DIRECT_PYTHON || join(root, 'direct', '.venv', 'Scripts', 'python.exe');
     if (spawnProcess === spawn && !existsSync(python)) return fail('NOT_INSTALLED');
     if (signal.aborted) return fail('WORKER_TIMEOUT');
@@ -243,7 +243,7 @@ function runWorker(home, request, accepts, signal, spawnProcess, script = worker
       try { reply = parseReply(Buffer.concat(chunks).toString('utf8').trimEnd().split('\n').at(-1), accepts); }
       catch { return fail('WORKER_ERROR'); }
       if (reply.ok) resolveResult(reply.result);
-      else fail(reply.error.code, reply.error.remoteState, reply.error.message);
+      else fail(reply.error.code, reply.error.remoteState, reply.error.message, reply.error.partial === true && { partial: true });
     });
     child.stdin.end(JSON.stringify(request) + '\n', 'utf8');
   });
@@ -251,32 +251,51 @@ function runWorker(home, request, accepts, signal, spawnProcess, script = worker
 
 export function createStudioTools(home, gemini, { spawnProcess = spawn, timeoutMs } = {}) {
   function unavailable() {
-    const id = studioAccount(home);
-    if (!id) return 'AI Studio 未开通：由账号本人在终端运行 node src/accounts-cli.js aistudio-setup <账号别名>';
-    if (!gemini.dedicated(id)) return `AI Studio 指定的账号 ${id} 不存在、已停用或不是直连账号`;
+    const ids = studioAccounts(home);
+    if (!ids.length) return 'AI Studio 未开通：由账号本人在终端运行 node src/accounts-cli.js aistudio-setup <账号别名>';
+    if (!ids.some(id => gemini.dedicated(id))) return `AI Studio 指定的账号 ${ids.join('、')} 不存在、已停用或不是直连账号`;
   }
 
-  // The account the task belongs to, so that it queues with everything else done with it.
+  // Refused before anything is queued.
   function bind(input) {
     const reason = unavailable();
     if (reason) throw refusal(404, reason);
-    const id = studioAccount(home);
-    if (input.accountId !== undefined && input.accountId !== id) {
-      throw refusal(404, `AI Studio 只开通了账号 ${id}`);
+    const ids = studioAccounts(home);
+    if (input.accountId !== undefined && !ids.includes(input.accountId)) {
+      throw refusal(404, `AI Studio 只开通了账号 ${ids.join('、')}`);
+    }
+    if (input.accountId !== undefined && !gemini.dedicated(input.accountId)) {
+      throw refusal(404, `AI Studio 指定的账号 ${input.accountId} 不存在、已停用或不是直连账号`);
     }
     checkFiles(input.files);
     checkAudio(input.file);
-    return id;
   }
 
-  async function work(request, accepts, { signal, accountId, assertEnabled }, action, budget, script) {
+  // The accounts that can take it, in order, going by what is known of them. A single account and
+  // one the caller chose are always tried: the page has the last word.
+  function accounts(name, { accountId, model }) {
+    const ids = studioAccounts(home);
+    if (accountId !== undefined || ids.length < 2) return accountId !== undefined ? [accountId] : ids;
+    return ids.filter(id => gemini.dedicated(id) && !closedTo(home, id, { model, video: name === videoTool }));
+  }
+
+  // Why none can. An allowance comes back, so it goes before what an account never had.
+  function nobody({ model, video }) {
+    const reasons = studioAccounts(home).filter(id => gemini.dedicated(id)).map(id => ({ id, ...closedTo(home, id, { model, video }) }))
+      .filter(({ code }) => code);
+    const { code } = reasons.find(reason => reason.code === 'STUDIO_QUOTA_EXHAUSTED') ?? reasons[0]
+      ?? { code: 'ACCOUNT_BUSY' }; // Free again by now: the next try will find it.
+    return new StudioError(code, 'notStarted', undefined, undefined, `${reasons.map(({ id, words }) => `${id} ${words}`).join('；')}。`);
+  }
+
+  async function attempt(request, accepts, { signal, accountId, assertEnabled }, action, budget, script) {
     const startedAt = Date.now();
     let worker;
     try {
       return await gemini.occupy(accountId, () => {
         assertEnabled?.();
         // It may have waited for hours: the pool can be off or on another account by now.
-        if (unavailable() || studioAccount(home) !== accountId) {
+        if (!gemini.dedicated(accountId) || !studioAccounts(home).includes(accountId)) {
           throw Object.assign(new Error('AI Studio 已关闭或换了账号，没有发送。'), { statusCode: 409 });
         }
         worker = runWorker(home, { accountId, ...request }, accepts,
@@ -292,8 +311,46 @@ export function createStudioTools(home, gemini, { spawnProcess = spawn, timeoutM
     }
   }
 
+  async function work(request, accepts, context, ...rest) {
+    const { changeAccount } = context;
+    const needs = { model: request.model, video: request.action === 'video' };
+    const several = studioAccounts(home).length > 1;
+    const left = [];
+    let { accountId } = context;
+    for (;;) {
+      // Found out while this one was queued.
+      const known = several && changeAccount && closedTo(home, accountId, needs);
+      try {
+        if (known) throw new StudioError(known.code, 'notStarted', undefined, accountId, `${accountId} ${known.words}。`);
+        const result = await attempt(request, accepts, { ...context, accountId }, ...rest);
+        noteSuccess(home, accountId, needs);
+        return several ? { ...result, accountId, ...(left.length && { switchedFrom: left }) } : result;
+      } catch (error) {
+        if (!(error instanceof StudioError)) throw error;
+        const limit = error.code === 'STUDIO_QUOTA_EXHAUSTED';
+        const closed = isClosed(error, needs.video);
+        if (!known) {
+          if (limit) noteQuota(home, accountId, error.detail);
+          else if (closed && error.code === 'MODEL_UNAVAILABLE') noteModel(home, accountId, needs.model, error.detail, notInPlan.test(error.detail));
+          else if (closed) noteVideo(home, accountId, error.detail);
+        }
+        const gone = [...left.map(item => item.accountId), accountId];
+        const next = several && changeAccount && (closed || isLimit(error))
+          ? accounts(needs.video ? videoTool : '', needs).filter(id => !gone.includes(id)) : [];
+        if (next.length) {
+          left.push({ accountId, code: error.code });
+          accountId = await changeAccount(next);
+          continue;
+        }
+        if (!left.length) throw error;
+        throw Object.assign(new StudioError(error.code, error.remoteState, error.detail, accountId,
+          `这是账号 ${accountId} 的结果，之前因 ${left.map(item => `${item.accountId} ${item.code}`).join('、')} 换过号。`), error.partial && { partial: true });
+      }
+    }
+  }
+
   const common = { pool: 'aistudio', unavailable, bind };
-  return [{
+  const tools = [{
     ...common,
     name: 'aistudio.generate',
     group: '对话调研',
@@ -335,5 +392,18 @@ export function createStudioTools(home, gemini, { spawnProcess = spawn, timeoutM
       });
     },
   }, createMusicTool(home, { common, work, budgetMs: longBudgetMs, StudioError }),
-  createTranscribeTool(home, { common, work, requestId, accountId, StudioError })];
+  createTranscribeTool(home, { common, work, requestId, accountId, StudioError }),
+  createImageTool(home, { common, work, StudioError, requestId, accountId, budgetMs: longBudgetMs })];
+  return tools.map(tool => ({
+    ...tool,
+    poolAccounts: () => studioStatus(home, id => Boolean(gemini.dedicated(id))),
+    accounts: input => accounts(tool.name, input),
+    // The account the task belongs to, so that it queues with everything else done with it.
+    bind(input) {
+      tool.bind(input);
+      const [id] = accounts(tool.name, input);
+      if (!id) throw nobody({ model: input.model, video: tool.name === videoTool });
+      return id;
+    },
+  }));
 }

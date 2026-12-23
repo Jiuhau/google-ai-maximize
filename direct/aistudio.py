@@ -1,7 +1,7 @@
 """AI Studio web page worker: one request per process, driven through Windows UI Automation.
 
 A request is a prompt for a text model, with local files and a JSON schema if wanted, a text
-to be read aloud, or a description of music (aistudio_music.py).
+to be read aloud, a description of music (aistudio_music.py) or of a picture (aistudio_image.py).
 
 The account's dedicated browser profile is opened in an ordinary Chrome window outside the
 screen, without a debugging port, and closed again afterwards. One JSON line in; out come an
@@ -178,6 +178,26 @@ def notice(nodes, before=frozenset(), replied=False):
     return None
 
 
+def told(seen, partial=False):
+    """The failure for a notice after Run. `partial` when something was generated all the same:
+    then the limit of one account is no reason to send the request again with another."""
+    failure = Failure(seen[0], seen[1], "completed")
+    if partial:
+        failure.error["partial"] = True
+    return failure
+
+
+def unexpected(nodes, began=False):
+    """The failure for a dialog after Run. The one about the limit stands in the way of the request,
+    unless the reply had begun by then."""
+    title = dialog(nodes)
+    if not began and dict(NOTICES)["STUDIO_QUOTA_EXHAUSTED"].search(title.name):
+        # The time it is over may stand below the title.
+        rest = [n.name for n in nodes[nodes.index(title) + 1:] if n.type == TEXT]
+        return told(("STUDIO_QUOTA_EXHAUSTED", clean(" ".join([title.name, *rest]))))
+    return Failure("STUDIO_UNCONFIRMED", "页面弹出了不认识的窗口：" + clean(title.name), "unknown")
+
+
 def said(turn):
     """The words of a turn, with its sources. An error card has no such text of its own."""
     start = next((i for i, n in enumerate(turn) if has(n, "markdown-wrapper")), None)
@@ -229,6 +249,16 @@ def welcome(nodes):
 def shows(nodes, model):
     card = find(nodes, BUTTON, cls="model-selector-card")
     return bool(card) and model in card.name.split()
+
+
+def locked(nodes):
+    """The failure for a model this account's plan does not have, or None. The page opens it all
+    the same, with an offer to upgrade above a Run button that works (Carbon with Pro, 2026-12-23)."""
+    offer = find(nodes, BUTTON, cls="unlock__action")
+    if offer:
+        words = next((n.name for n in reversed(nodes[:nodes.index(offer)]) if n.type == TEXT and n.name.strip()), offer.name)
+        return Failure("MODEL_UNAVAILABLE", "这个账号的套餐没有这个模型：" + clean(words))
+    return None
 
 
 def unpaid(nodes):
@@ -643,7 +673,8 @@ def load(window, model, arrived):
         raise Failure("PAGE_CHANGED", "AI Studio 页面没有出现输入框。")
     time.sleep(1)  # the settings panel still settles after the prompt box appears
     # A new account sees this page for almost a second before it is sent to its first pages.
-    problem = blocked(window.nodes())
+    nodes = window.nodes()
+    problem = blocked(nodes) or locked(nodes)
     if problem:
         raise problem
 
@@ -655,6 +686,8 @@ def ready_to_run(window, model):
         raise Failure("PAGE_CHANGED", "运行按钮一直不可用。")
     if not shows(nodes, model):
         raise Failure("MODEL_UNAVAILABLE", f"AI Studio 没有切到模型 {model}。")
+    if locked(nodes):
+        raise locked(nodes)
     if not unpaid(nodes):
         raise Failure("PAID_KEY", "页面没有显示“No API key selected”，可能会用付费密钥，未发送。")
     return nodes
@@ -909,10 +942,11 @@ def follow(window, before, look, settled):
     if not window.press(run_button):
         raise Failure("STUDIO_UNCONFIRMED", "没有确认运行按钮是否按下。", "unknown")
     started = time.monotonic()
-    last, quiet, finished = None, 0, 0
+    last, quiet, finished, began = None, 0, 0, False
     while True:
         time.sleep(.5)
         nodes = window.nodes()
+        began = began or bool(turns(nodes, "model"))
         elapsed = time.monotonic() - started
         problem = blocked(nodes)
         if problem:
@@ -923,7 +957,7 @@ def follow(window, before, look, settled):
         if declines_drive(nodes):
             attempt(window, declines_drive)
         elif dialog(nodes):
-            raise Failure("STUDIO_UNCONFIRMED", "页面弹出了不认识的窗口：" + clean(dialog(nodes).name), "unknown")
+            raise unexpected(nodes, began)
         elif run_button(nodes) and not running(nodes):
             state = look(nodes, known)
             quiet, last = quiet + 1 if state == last else 0, state
@@ -949,7 +983,7 @@ def generate(window, before):
         if text and not laid_out and switch_raw(window, False):
             return True
         if seen:
-            raise Failure(seen[0], seen[1], "completed")
+            raise told(seen, partial=bool(text and laid_out))
         if elapsed > START_SECONDS:
             if not turns(nodes, "user"):
                 raise Failure("STUDIO_UNCONFIRMED", "按下运行后页面没有出现这条消息。", "unknown")
@@ -1061,6 +1095,9 @@ def speech_request(request):
 
 
 def handle(request, announce):
+    if isinstance(request, dict) and request.get("action") == "image":
+        import aistudio_image
+        return aistudio_image.handle(request, announce)
     import aistudio_music as music
     if (not isinstance(request, dict) or not valid(request.get("model"))
             or not re.fullmatch(r"[a-z0-9.-]{1,64}", request["model"])

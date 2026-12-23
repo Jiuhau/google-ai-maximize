@@ -39,7 +39,42 @@ node src/main.js tools --available                # 应看到 aistudio.generate�
 - **日常请求什么都不会替你同意。** 遇到条款或声明就报 `CONSENT_REQUIRED`，错误里写明要跑的命令。
 - Google 登录、密码和验证码始终由本人在专用浏览器里输入，见 README 的登录步骤。
 
-同一时间只有一个账号给 AI Studio 用，对另一个账号跑 `aistudio-setup` 会换过去。已经开通的账号之间切换用 `aistudio-on <账号别名>`，不打开网页，也不验证。`aistudio-off` 关闭；临时停用也可以用 `tool <工具名> off` 或 `pool aistudio off`。没有指定账号时工具不出现在可用清单里。
+开通成功的账号加进 AI Studio 的账号清单，排在已有账号后面。`aistudio-off` 关闭整个池（清空清单）；临时停用也可以用 `tool <工具名> off` 或 `pool aistudio off`。清单空着时工具不出现在可用清单里。
+
+## 多个账号
+
+```powershell
+node src/accounts-cli.js aistudio-on personal ultra  # 整份清单，按这个顺序；只写一个就只用一个
+node src/accounts-cli.js aistudio-status             # 各账号现在能不能用，不用开服务
+node src/main.js tools                               # 同样的内容在 pools 里 aistudio 的 accounts
+```
+
+`aistudio-on` 不打开网页，也不验证，服务运行时就能改，马上生效。
+
+**挑哪个账号：** 按清单顺序找能做这件事的，有空闲的优先；都在忙就两边排队，谁先空出来用谁。所以两个账号能同时各跑一个请求，同一个账号仍然一个一个来。排队时 `queueReason` 写着在等哪些账号。
+
+**不挑哪个账号**，按服务记下的情况：
+
+| 记下的事 | 什么时候记 | 记多久 |
+| --- | --- | --- |
+| 额度用完 | 页面说额度用完（`STUDIO_QUOTA_EXHAUSTED`） | 到页面写的重置时间；没写就到下一个太平洋时间零点 |
+| 用不了某个模型 | 页面说套餐里没有这个模型，或者没有切到这个模型（`MODEL_UNAVAILABLE`） | 页面明说的 7 天，否则 1 天，之后再试一次 |
+| 不能做视频 | 页面提示 Temporary Chat is not supported，也就是没开“保存到 Google Drive” | 7 天，之后再试一次 |
+
+记录在数据目录的 `aistudio-notes.json`，重启后还在。账号做成一次，相应的记录就取消。想马上重新试（比如刚升级了订阅、刚开了 Drive），再跑一次 `aistudio-on`，清单里各账号的记录全部清掉。
+
+**换号重发只有这几种情况**，每个账号最多一次：
+
+- 页面明确说额度用完，而且一个字都没生成。已经写出一部分才用完的不换。
+- 还没发送就确定这个账号做不了：用不了这个模型，或者不能做视频。
+
+其他失败一律不换号、不重发，包括结果不明（`unknown`）、超时、`PERMISSION_DENIED`、service is unavailable、账号正忙和要本人同意的条款。换号后要排另一个账号的队，这时任务回到 `queued`，取消的话就没有发送。
+
+清单里有两个以上账号时，结果多两个字段：`accountId` 是最后用的账号；`switchedFrom` 只在换过号时有，按顺序列出放弃的账号和原因。失败时错误里也写明换过哪些号。所有账号都不行时直接拒绝，不建任务，错误里逐个写原因。
+
+- **指定了 `accountId` 就只用它**：不看上面的记录，也不换号。
+- 清单只有一个账号时也不看记录，每次都照常打开网页试，结果字段和以前一样。
+- 额度是按账号记的，不分工具。网页会不会给视频、图片单独设上限，没有查到；真有的话，用完一项会让整个账号歇到重置，可以指定 `accountId` 照常用其他工具。
 
 ## 生成文字
 
@@ -53,11 +88,12 @@ MCP 里的工具名是 `aistudio_generate`。字段见[字段表](cli-tools.md#a
 | 模型 | 可选思考档位 |
 | --- | --- |
 | `gemini-4-hydrogen`（默认）、`gemini-4-neon` | `low`、`medium`、`high`、`extraHigh` |
+| `gemini-4-carbon`（要 Ultra 账号） | `low`、`medium`、`high` |
 | `gemini-helium` | `minimal`、`low`、`medium`、`high`、`extraHigh` |
 | `gemini-3.8-flash`、`gemini-3.1-pro-preview` | `low`、`medium`、`high` |
 | `gemini-3.5-flash-lite`、`gemini-3.1-flash-lite`、`gemini-3-flash-preview` | `minimal`、`low`、`medium`、`high` |
 
-档位是 2026-12-23 在 Pro 账号的页面上看到的。不填 `thinking` 用模型自己的默认档。`webSearch` 不填就是开：页面会记住上次的开关，所以服务每次都重新设一遍。
+档位是 2026-12-23 在 Pro 账号的页面上看到的，Carbon 是在 Ultra 账号上看到的。不填 `thinking` 用模型自己的默认档。`webSearch` 不填就是开：页面会记住上次的开关，所以服务每次都重新设一遍。
 
 ### 系统指令和温度
 
@@ -180,15 +216,43 @@ MCP 里的工具名是 `aistudio_transcribe`。字段见[字段表](cli-tools.md
 - 音频很长时 `text` 和 `segments` 会很大，读 `transcript.txt` 更方便。
 - 可选语言（2026-12-23，大小写不限）：English、Afrikaans、Akan、Albanian、Amharic、Arabic、Armenian、Azerbaijani、Basque、Belarusian、Bengali、Bulgarian、Burmese、Catalan、Chinese (Simplified)、Chinese (Traditional)、Croatian、Czech、Danish、Dutch、Estonian、Farsi、Filipino、Finnish、French、Galician、Georgian、German、Greek、Gujarati、Hausa、Hebrew、Hindi、Hungarian、Icelandic、Indonesian、Italian、Japanese、Javanese、Kannada、Kazakh、Khmer、Kinyarwanda、Korean、Lao、Latvian、Lithuanian、Macedonian、Malay、Malayalam、Marathi、Mongolian、Nepali、Norwegian、Polish、Portuguese (Brazil)、Portuguese (Portugal)、Punjabi、Romanian、Russian、Serbian、Sindhi、Sinhala、Slovak、Slovenian、Spanish、Sundanese、Swahili、Swedish、Tamil、Telugu、Thai、Turkish、Ukrainian、Urdu、Uzbek、Vietnamese、Zulu。
 
+## 图片
+
+```powershell
+'{"requestId":"studio-image-001","prompt":"一只在窗台上睡觉的橘猫，水彩风","aspectRatio":"16:9","resolution":"1K"}' | node src/main.js run aistudio.image - --wait
+'{"requestId":"studio-image-002","prompt":"把背景换成夜晚，其他不变","files":["D:\\图片\\猫.png"]}' | node src/main.js run aistudio.image - --wait
+```
+
+MCP 里的工具名是 `aistudio_image`。字段见[字段表](cli-tools.md#aistudioimage)。
+
+| 模型 | 页面上的名字 | 分辨率 | 特有的 |
+| --- | --- | --- | --- |
+| `gemini-nano-banana-3`（默认） | Nano Banana 3 | `1K`、`2K`、`4K`、`8K`，页面默认 2K | 可选背景 |
+| `gemini-nano-banana-2.1` | Nano Banana 2.1 | `1K`、`2K`、`4K`，页面默认 1K | |
+| `gemini-3.1-flash-image` | Nano Banana 2 | `512`、`1K`、`2K`、`4K`，页面默认 1K | |
+| `gemini-3.1-flash-lite-image` | Nano Banana 2 Lite | 只有 `1K` | 不能联网搜索 |
+| `gemini-3-pro-image` | Nano Banana Pro | `1K`、`2K`、`4K`，页面默认 1K | 没有 4:1、1:4、8:1、1:8 这四种比例 |
+
+设置是 2026-12-23 在 Pro 账号的页面上看到的。选了模型没有的设置报 `UNSUPPORTED_SETTING`，不发送，并列出它支持哪些。
+
+- 比例：`1:1`、`9:16`、`16:9`、`3:4`、`4:3`、`3:2`、`2:3`、`5:4`、`4:5`、`21:9`、`4:1`、`1:4`、`8:1`、`1:8`。不填由模型定。
+- `background` 只有 Nano Banana 3 有：`auto`（默认）、`opaque` 不透明、`transparent` 透明。
+- `webSearch` 不填就是关，和文字生成相反。
+- 改图：`files` 附 1–10 张本机图片（PNG、JPEG、WebP），`prompt` 写怎么改。规矩和[附本机文件](#附本机文件)一样，也要先同意上传声明。
+- 每次都是新对话。要接着改，把上次的成品放进 `files`。
+- 网页没有张数设置，一般一次一张；要几张就分几次。模型自己给了多张时全部取回。有的图没能下载时，结果带 `missingImages`，是缺的张数。
+- 成品在 `artifacts`，每项有 `width`、`height` 和 `mimeType`；模型附带说的话在 `text`。实际尺寸由模型定，比例不一定分毫不差：16:9 的 1K 是 1344×756，2K 是 2720×1530，1:1 的 1K 是 1024×1024。普通图是 JPEG，透明背景的是带透明通道的 PNG。
+- 模型只回文字、不给图时报 `STUDIO_EMPTY`，附它说的话。
+
 ## 额度和扣费
 
 - **查不到剩余额度。** AI Studio 只在用完时提示，所以这个池不要求额度数字，这是和其他工具不同的例外。`tools` 里各账号的余量是 Gemini Apps 的，和这里无关。
-- 用完或被限速时任务失败，错误码 `STUDIO_QUOTA_EXHAUSTED`，附页面原话。
+- 用完或被限速时报 `STUDIO_QUOTA_EXHAUSTED`，附页面原话。登记了几个账号时先自动换号，见[多个账号](#多个账号)。
 - 页面显示“No API key selected”才会发送。选了付费 API 密钥就报 `PAID_KEY`，不发送。
 
 ## 失败时
 
-每个请求最多点一次运行，失败后不自动重发。`remoteState` 说明发没发出去：`notStarted` 没有发；`completed` 发了，页面给出了明确的失败；`unknown` 发了但没拿到结果。`unknown` 的结果服务没有办法取回，要不要用新的 `requestId` 再问由你决定。
+每个请求在一个账号上最多点一次运行，失败后不自动重发，唯一的例外是登记了几个账号时的[换号](#多个账号)。`remoteState` 说明发没发出去：`notStarted` 没有发；`completed` 发了，页面给出了明确的失败；`unknown` 发了但没拿到结果。`unknown` 的结果服务没有办法取回，要不要用新的 `requestId` 再问由你决定。
 
 | 错误码 | 含义 |
 | --- | --- |
@@ -197,7 +261,7 @@ MCP 里的工具名是 `aistudio_transcribe`。字段见[字段表](cli-tools.md
 | `MODEL_UNAVAILABLE`、`UNSUPPORTED_SETTING` | 页面上用不了这个模型，或模型没有这个设置、声音或 schema 写法 |
 | `ACCOUNT_BUSY` | 专用浏览器正被别的程序打开 |
 | `UPLOAD_FAILED` | 文件没有传上去，没有发送 |
-| `DOWNLOAD_FAILED` | 音频或视频生成了，但没能下载保存。额度已经用掉，服务没有办法再取 |
+| `DOWNLOAD_FAILED` | 音频、视频或图片生成了，但没能下载保存。额度已经用掉，服务没有办法再取 |
 | `STUDIO_ERROR`、`STUDIO_EMPTY` | 页面报错，或停下来却没有结果 |
 | `STUDIO_UNCONFIRMED`、`REPLY_TIMEOUT` | 点了运行但没能确认结果，或 10 分钟没写完 |
 | `TRANSCRIPT_TIMEOUT` | 发了，到时限还没有转写完 |
@@ -237,6 +301,16 @@ MCP 里的工具名是 `aistudio_transcribe`。字段见[字段表](cli-tools.md
 
 **附图生成还没有成功过**，两次都是远端开始后不再回应。是图片、720p、4 秒里的哪一个引起的，还是 Google 那边当时出问题，没有查清。纯文字只在摸页面时成功过，正式的工具还没有从头到尾跑成一次；它的下载和存文件是用第 1 次留在历史记录里的对话验的，没有重新生成。
 
+多个账号（2026-12-23 下午，清单是一个 Pro 账号加一个 Ultra 账号，开发代码）：
+
+| 内容 | 结果 |
+| --- | --- |
+| 两条 `aistudio.generate` 同时发，做了三次 | 两个账号同时开网页，点运行的时刻相差不到 0.3 秒。Ultra 三次都成功，生成 3.7–6.1 秒；Pro 前两次是 service is unavailable，没有换号，第三次（隔了约 20 分钟）成功，生成 139 秒 |
+| `gemini-4-carbon`，Pro 排在前面 | Pro 的页面打得开这个模型，但写着要 Ultra 套餐，约 6 秒后没有发送就换到 Ultra，成功，总计 25.5 秒，生成 9 秒 |
+| `aistudio.video`，3 秒，Ultra 排在前面 | Ultra 没开 Drive，页面拒绝，没有发送，7 秒后换到 Pro 点了运行。Pro 那边开始生成后再没有动静，10 分钟到点报 `REPLY_TIMEOUT`，没有再换号 |
+
+那段时间 Pro 账号的文字生成连着 4 次 service is unavailable（正式服务也一样），同一时刻 Ultra 正常，后来自己恢复，但明显变慢；原因没有查。额度用完换号没有真实遇到过，只有离线测试；重置时间的写法也是照网页脚本里的提示认的。
+
 语音合成（`gemini-3.8-flash-tts`）：
 
 | 次序 | 内容 | 结果 |
@@ -255,6 +329,17 @@ MCP 里的工具名是 `aistudio_transcribe`。字段见[字段表](cli-tools.md
 | 4 | `lyria-4`，吉他纯音乐，要求约 45 秒，账号已开启保存到 Drive | 成功，总计 45.5 秒，生成 34.7 秒，音频 45.6 秒 |
 
 `lyria-3-pro-preview` 和 `lyria-3-clip-preview` 只确认了能打开、输入区和 3.5 一样，没有真实生成过。额度用完和出错的样子没有遇到过，是从网页脚本里读出来的：用完时弹出“Quota limit reached, change access method to continue”，报 `STUDIO_QUOTA_EXHAUSTED`；其他错误多数时候页面只把描述退回输入框，不说原因，报 `STUDIO_EMPTY`。
+
+图片（`gemini-nano-banana-3`）：
+
+| 次序 | 内容 | 结果 |
+| --- | --- | --- |
+| 1 | 摸页面时的文生图，16:9、1K | 成功，生成约 13 秒，1344×756 JPEG |
+| 2 | 改图：附一张 JPEG，把窗外换成夜景，其他不变；比例和分辨率不填 | 成功，总计 31.9 秒，生成 18.8 秒，2720×1530 JPEG，比例跟原图，主体没变 |
+| 3 | 文生图，1:1、1K、透明背景 | 成功，总计 27.6 秒，生成 13.2 秒，1024×1024 PNG |
+| 4 | `gemini-3-pro-image` 选 8:1 | 按预期报 `UNSUPPORTED_SETTING`，没有发送 |
+
+第 2–4 次是账号已同意上传声明之后做的。其他四个图片模型只确认了能打开和有哪些设置，没有真实生成过；一次附多张图、4K 和 8K 也没有试过。额度用完和内容被拒时页面怎么说没有遇到过，按其他功能的提示词识别，认不出时报 `STUDIO_EMPTY`。
 
 开通命令（2026-12-23）：
 
@@ -279,7 +364,7 @@ MCP 里的工具名是 `aistudio_transcribe`。字段见[字段表](cli-tools.md
 
 只上传、没有转写的：8 种格式的短音频，以及一个 7 小时 59 分、172 MB 的 mp3，80 秒传完，页面算出的时长正确。`gemini-transcribe-1` 只看过页面，没有试过。
 
-八个文字模型都确认能打开、能选档位，真实生成只试过 `gemini-4-hydrogen` 和 `gemini-3-flash-preview`；`gemini-3.8-flash-lite-tts` 没有试过。
+除 Carbon 外的八个文字模型都确认能打开、能选档位，真实生成只试过 `gemini-4-hydrogen`、`gemini-4-carbon` 和 `gemini-3-flash-preview`；`gemini-3.8-flash-lite-tts` 没有试过。
 
 ## 实现
 
@@ -289,10 +374,13 @@ MCP 里的工具名是 `aistudio_transcribe`。字段见[字段表](cli-tools.md
 - 专用浏览器被强行结束后（服务重启时有请求在跑、请求超时、任务被停），Chrome 下次打开会弹“要恢复页面吗？”，盖住页面后请求找不到控件，报 `PAGE_CHANGED`。启动时带 `--hide-crash-restore-bubble`，不弹这个窗。只加在 AI Studio 的启动参数里。
 - 温度要设在滑块上：填进旁边的数字框，框里的数会变，但网页没有接受。
 - 上传用系统的选文件窗口，文件名和“打开”都用窗口消息完成；用无障碍接口点它的按钮会把浏览器带到前台。这个窗口出现时会在屏幕上闪一下，随即移到屏幕外。
+- 图片页在 `direct/aistudio_image.py` 和 `src/aistudio-image.js`。比例、背景和联网搜索每次都重新设一遍；下载等浏览器写完才取，一张最多等 60 秒，不成再点一次下载。
 - 音乐页在 `direct/aistudio_music.py` 和 `src/aistudio-music.js`，打开、运行、下载设置和其他功能共用。旧模型的页面要先点标题才出现输入框，生成中的按钮叫 Stop composing。
 - 下载前在专用浏览器的配置里设好保存目录、关掉询问和下载气泡，目录是账号专用浏览器目录旁边的 `downloads`，取走后即删。语音页会自动播放，所以静音启动。网页导出的 WAV 文件头里每秒字节数写错了一倍，保存时改正。
 - 转写页的设置会从上次留下来，所以语言和三个开关每次都重新设，发送前再核一遍。逐词时间要在结果里一段一段点开才有，点一下读一段。
 - 视频在 `direct/aistudio_video.py`。时长要改滑块：后台改旁边的数字框，页面看着变了，生成时不认（2026-12-23 填 3 秒，出来 10 秒）。运行前再核对一遍全部设置，对不上就不发。
-- 和 Gemini Apps 工具共用专用浏览器目录、账号锁和账号队列，同一账号的任务排队执行。用完即关；进程中断时 Windows 一并结束它开的浏览器。
+- 账号清单、记录和重置时间在 `src/aistudio-accounts.js`，选号和换号在 `src/aistudio.js` 包在每个工具外面，新工具不用自己处理。换号时任务让出原账号，回到 `queued` 排新账号的队。
+- 账号的套餐没有某个模型时，网页照样能填字、能点运行，只多一个升级按钮。发送前认这个按钮（`unlock__action`），不靠文字。
+- 和 Gemini Apps 工具共用专用浏览器目录、账号锁和账号队列，同一账号的任务排队执行。清单里每加一个账号，它的 Gemini Apps 任务也要和 AI Studio 的任务互相等。用完即关；进程中断时 Windows 一并结束它开的浏览器。
 - 已经同意过条款的账号，打开网页时偶尔还会看到欢迎和条款页（2026-12-23 打开 9 次出现 2 次），一直开着不会消失，重开就正常。服务不点它，发送前遇到就关掉重开，最多开 3 次，仍然出现才报 `CONSENT_REQUIRED`。
 - 回复写完后页面会问要不要存到 Google Drive，服务选“不存”。其他弹窗一律不点，直接报错。

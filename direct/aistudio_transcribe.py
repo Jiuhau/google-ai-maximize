@@ -270,7 +270,7 @@ def transcribe(window, before, length):
     started = time.monotonic()
     # 17 minutes of audio took 39 seconds.
     limit = 300 + length / 10
-    last, quiet, finished = None, 0, 0
+    last, quiet, finished, began = None, 0, 0, False
     while True:
         time.sleep(.5)
         nodes = window.nodes()
@@ -284,8 +284,9 @@ def transcribe(window, before, length):
             studio.attempt(window, studio.declines_drive)
             continue
         if studio.dialog(nodes):
-            raise Failure("STUDIO_UNCONFIRMED", "页面弹出了不认识的窗口：" + clean(studio.dialog(nodes).name), "unknown")
+            raise studio.unexpected(nodes, began)
         found = segments(nodes)
+        began = began or bool(found)
         # The words of a transcript are no error messages, whatever they say. An error has no times.
         sure = any(segment["start"] is not None for segment in found) or sum(len(segment["text"]) for segment in found) > 300
         seen = None if sure else studio.notice(nodes, known)
@@ -296,7 +297,8 @@ def transcribe(window, before, length):
         last = state
         if quiet >= 4:
             if seen:
-                raise Failure(seen[0], seen[1], "completed")
+                # The message itself is read as a segment, too.
+                raise studio.told(seen, partial=clean(" ".join(segment["text"] for segment in found)) not in ("", seen[1]))
             if found:
                 return found, finished, cut_off(nodes, found, length)
             if elapsed > studio.START_SECONDS:
