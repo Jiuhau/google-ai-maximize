@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { runAccountsCli } from '../src/accounts-cli.js';
-import { aiModeAccounts, defaultPauseMinutes, pausedPool, setAiModeAccounts } from '../src/aimode-accounts.js';
+import { aiModeAccounts, defaultPauseMinutes, pausedPool, quotaUntil, setAiModeAccounts } from '../src/aimode-accounts.js';
 import { createAiModeTools } from '../src/aimode.js';
 import { createHandler } from '../src/http.js';
 import { acceptanceBinding } from '../src/gemini/access/accounts.js';
@@ -216,6 +216,8 @@ test('the next account takes over only when an allowance is certainly used up', 
     await f.cli('aimode-on', 'a', 'b');
     const task = await f.done(await f.ask('a=' + how));
     assert.equal(task.status, 'failed', how);
+    // With part of an answer the account is not left out from now on.
+    assert.equal(Boolean(quotaUntil(f.home, 'a')), how === 'MAYBE', how);
   }
   assert.equal(f.sent(), 'abbabaa');
 });

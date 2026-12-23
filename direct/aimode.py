@@ -12,7 +12,7 @@ stdout  optionally {"event":"submitted"} on a line of its own, written just befo
         {"ok": false, "error": {"code": "...", "message": "...", "retryable": false,
                                 "remoteState": "notStarted" | "completed" | "unknown"}}
         An allowance that is used up is QUOTA_EXHAUSTED, with "partial": true in the error when
-        part of an answer came all the same. A human check or "unusual traffic" page is
+        anything of an answer came all the same: the request is then not for another account. A human check or "unusual traffic" page is
         VERIFICATION_REQUIRED, which rests the whole pool: never click or retry it here.
 environment  GAM_HOME, GAM_PROXY and the usual proxy variables. stderr is not read.
 
@@ -26,7 +26,7 @@ import os
 import re
 import sys
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -44,17 +44,41 @@ MODELS = ("Hydrogen", "Helium", "Neon", "Carbon")
 RADIO = 13  # UI Automation control type, minus 50000
 READY_SECONDS = 45
 START_SECONDS = 30
-STALL_SECONDS = 10  # this long without a change, an error message is taken as one
-REPLY_SECONDS = 180  # src/aimode.js ends the whole process after 5 minutes
-HISTORY_SECONDS = 30  # for a reply that is there already
-MESSAGE_LENGTH = 300  # an error message is shorter than this, a reply still being written may not be
+STALL_SECONDS = 45  # this long without a change and without a toolbar, a notice is taken as one
+REPLY_SECONDS = 180  # src/aimode.js ends the whole process after 6 minutes
+OFFER_SECONDS = 90  # after sending, the window under the offer is not closed before this
+HISTORY_SECONDS = 45  # for a reply that should be there already
 REPLIED = "AI 模式针对"  # the heading of a reply, for screen readers
 MENU = "添加文件、工具并选择模型"
 MORE_SOURCES = "显示所有相关结果"
-# The offer to link Google apps, over the whole page. Neither of its buttons is ever pressed.
-OFFER_TITLE, OFFER_DECLINE = "开启个性化智能服务", "不关联内容应用，直接使用"
-ERROR_WORDS = re.compile(r"出错了|请稍后重试|something went wrong|an error (?:has )?occurred", re.I)
-NOTICES = dict(studio.NOTICES)
+# The offer to link Google apps, over the whole page. It is known by its two buttons, since its
+# words may as well stand in a question or a reply. Neither of them is ever pressed.
+OFFER_TITLE, OFFER_BUTTONS = "开启个性化智能服务", {"不关联内容应用，直接使用", "继续"}
+
+# Notices that may stand where a reply would. Each has to be a whole sentence of its own: the same
+# words are ordinary inside an answer about accounts, limits or robots.
+VERIFICATION = re.compile(
+    r"(?:[^。]{0,30}(?:检测到|发现)[^。]{0,30}异常流量[^。]{0,40}"
+    r"|(?:[^。]{0,16}[，,])?请(?:完成|进行)人机身份验证[^。]{0,20}"
+    r"|请(?:确认|验证|证明)(?:您|你)(?:不是机器人|是真人)[^。]{0,20}"
+    r"|our systems have detected unusual traffic[^.]{0,80}"
+    r"|unusual traffic from your computer network[^.]{0,80}"
+    r"|(?:please )?(?:verify|confirm)(?: that)? you(?:'re|’re| are) (?:not a robot|(?:a )?human)[^.]{0,40}"
+    r")[。.！!]?", re.I)
+_LATER = r"(?:请[^。]{0,30}|[^。]{0,12}?(?:后|再)(?:试|重置|使用|来|继续|恢复)[^。]{0,10})"
+QUOTA = re.compile(
+    r"(?:(?:很抱歉|抱歉)[，,]?\s*)?(?:您|你)[^。，,]{0,20}?(?:已达到|已达|达到了|超出了|超过了|用完了|已用完)"
+    rf"[^。，,]{{0,24}}?(?:上限|限额|限制|配额|次数)了?(?:[，,;；]?\s*{_LATER})?[。！!]?"
+    rf"|(?:已达到|已达|已超出)[^。，,]{{0,24}}?(?:上限|限额|配额)[，,;；]\s*{_LATER}[。！!]?"
+    r"|(?:sorry[,.]? )?you(?:'ve|’ve| have)? (?:reached|hit|exceeded) (?:your|the) [^,.]{0,40}?(?:limit|quota)"
+    r"(?: (?:for|of|on) [^,.]{0,40})?(?:[,;]? (?:please|try|come back|wait|it resets?|resets?)[^.]{0,80})?[.!]?", re.I)
+ERROR = re.compile(
+    r"(?:(?:很抱歉|抱歉)[，,]?\s*)?(?:出错了|出了点问题)[。.！!]?"
+    r"|(?:sorry[,.]? )?(?:something went wrong|an error (?:has )?occurred)[^.]{0,40}[.!]?", re.I)
+# What a notice may go on to say.
+ADVICE = re.compile(rf"(?:{_LATER}|(?:please |try |come back |wait |it resets|resets)[^.]{{0,80}})[。.！!]?", re.I)
+# The one error seen from Google (2026-12-23), which is not a reply even with a toolbar under it.
+SEEN_ERROR = "出错了请稍后重试"
 
 
 class Offer(Exception):
@@ -85,8 +109,7 @@ def signed_in(nodes):
 
 
 def offered(nodes):
-    return any(n.type == TEXT and n.name.startswith(OFFER_TITLE)
-               or n.type == BUTTON and n.name == OFFER_DECLINE for n in nodes)
+    return OFFER_BUTTONS <= {n.name for n in nodes if n.type == BUTTON}
 
 
 def blocked(nodes, state="notStarted"):
@@ -107,18 +130,35 @@ def heading(nodes, start):
     return next((i for i, n in enumerate(nodes) if n.type == TEXT and n.name.startswith(start)), None)
 
 
-def asked(nodes, query):
-    """Whether the conversation on the page is the one that begins with this question.
+def compact(text):
+    return "".join(text.split())
 
-    The heading of the reply quotes it, both while it is being written and when it is opened
-    from the history. Only the latter also has a heading of the question itself.
-    """
+
+def quoted(nodes):
+    """The question as the heading of the reply quotes it, without spaces; None without one."""
     at = heading(nodes, REPLIED)
     if at is None:
-        return False
-    shown = nodes[at].name[len(REPLIED):].removesuffix("的回复").strip().removeprefix("“").removesuffix("”")
-    shown, wanted = ("".join(text.split()) for text in (shown, query))
-    return shown[:100] == wanted[:100]
+        return None
+    words = nodes[at].name[len(REPLIED):].removesuffix("的回复").strip().removeprefix("“").removesuffix("”")
+    return compact(words)
+
+
+def shown_in_full(nodes, query):
+    """Whether the page's conversation is about all of this question. It shows the question in the
+    heading of the reply, in the bubble above it and, opened from the history, in one more heading."""
+    wanted = compact(query)
+    return quoted(nodes) is not None and (
+        quoted(nodes) == wanted
+        or any(n.type == TEXT and n.name.startswith("您说：") and compact(n.name[3:]) == wanted for n in nodes)
+        or any(has(n, "VndcI") and compact(n.name) == wanted for n in nodes))
+
+
+def asked(nodes, query):
+    """Whether the conversation on the page is the one that begins with this question. The heading
+    of the reply quotes it, both while it is being written and when it is opened from the history.
+    A long question might be cut short there; then the bubble has to show all of it."""
+    shown = quoted(nodes)
+    return shown is not None and (shown[:100] == compact(query)[:100] or shown_in_full(nodes, query))
 
 
 def bounds(nodes):
@@ -129,26 +169,76 @@ def bounds(nodes):
     return head, next((i for i in range(head, len(nodes)) if has(nodes[i], "HN5tSb")), None)
 
 
-def standing(nodes, query):
-    """The words that stand where a reply would, or that the page adds beside the conversation.
-    The question and the places that repeat it do not count."""
-    squeezed = "".join(query.split())
+def reply_area(nodes):
+    """What stands where the reply is, finished or not."""
     head, bar = bounds(nodes)
-    part = nodes[head + 1:bar] if head is not None else nodes
-    return [n.name for n in part if n.type == TEXT and not has(n, "iMqumd") and n.name.strip()
-            and "".join(n.name.split()) not in squeezed and squeezed not in "".join(n.name.split())]
+    if head is None:
+        return []
+    if bar is None:
+        bar = next((i for i in range(head, len(nodes)) if nodes[i].type == EDIT), len(nodes))
+    return nodes[head + 1:bar]
 
 
-def complaint(words):
-    """What the words say went wrong: (code, the words that say so)."""
-    if sum(map(len, words)) > MESSAGE_LENGTH:
-        return None
-    for code, pattern in (("VERIFICATION_REQUIRED", NOTICES["VERIFICATION_REQUIRED"]),
-                          ("QUOTA_EXHAUSTED", NOTICES["STUDIO_QUOTA_EXHAUSTED"]),
-                          ("SEARCH_UNANSWERED", ERROR_WORDS)):
-        if any(pattern.search(word) for word in words):
-            return code, clean(" ".join(words))
+def marked(area):
+    """Whether this has what only an answer has: sources, linked names, a highlight or a list."""
+    return any(n.type == LINK and (has(n, "PMDqCb") or has(n, "gQWhZ") or has(n, "vIWmYe"))
+               or has(n, "jAOkJc") or n.type == 7 or n.name == "[突显文字开始]" for n in area)
+
+
+def sentences(nodes, query):
+    """The sentences in the text of these nodes, without the headings and the places that repeat
+    the question. A block of the page ends a sentence."""
+    wanted, parts = compact(query), []
+    for node in nodes:
+        if node.type == TEXT:
+            shown = compact(node.name)
+            echo = wanted in shown or len(shown) >= 10 and shown in wanted
+            parts.append("\n" if echo or has(node, "iMqumd") else node.name)
+        elif not node.name:
+            parts.append("\n")
+    return [part for piece in re.split(r"(?<=[。！？!?])|(?<=\.)(?=\s)|\n", "".join(parts)) if (part := piece.strip())]
+
+
+def as_said(parts):
+    """Sentences of the page put together again, to be passed on."""
+    return clean(re.sub(r"(?<=[。！？]) ", "", " ".join(parts)))
+
+
+def human_check(nodes, query):
+    """The sentence in which Google asks who is there, or None. What an answer says is not asked."""
+    area = reply_area(nodes)
+    if area and (bounds(nodes)[1] is not None or marked(area)):
+        answer = {id(node) for node in area}
+        nodes = [node for node in nodes if id(node) not in answer]
+    found = next((part for part in sentences(nodes, query) if VERIFICATION.fullmatch(part)), None)
+    return found and clean(found)
+
+
+def notice(nodes, query):
+    """The failure for what stands on a page whose reply has stopped without a toolbar, or None."""
+    check = human_check(nodes, query)
+    if check:
+        return Failure("VERIFICATION_REQUIRED", check, "unknown")
+    said, area = sentences(nodes, query), reply_area(nodes)
+    for code, pattern in (("QUOTA_EXHAUSTED", QUOTA), ("SEARCH_UNANSWERED", ERROR)):
+        found = next((part for part in said if pattern.fullmatch(part)), None)
+        if found is None:
+            continue
+        more = marked(area) or any(not pattern.fullmatch(part) and not ADVICE.fullmatch(part)
+                                   for part in sentences(area, query))
+        if code == "SEARCH_UNANSWERED" and more:
+            return None  # an answer that says so among other things
+        failure = Failure(code, as_said([found, *(part for part in said if ADVICE.fullmatch(part))]), "completed")
+        if more:
+            failure.error["partial"] = True
+        return failure
     return None
+
+
+def error_for_reply(nodes, query):
+    """Whether a finished reply is nothing but the error Google has been seen to give."""
+    area = reply_area(nodes)
+    return not marked(area) and re.sub(r"\W", "", "".join(sentences(area, query))) == SEEN_ERROR
 
 
 def address_of(link):
@@ -271,6 +361,47 @@ def check_model(window, model):
 
 # ---- One question. ----
 
+def newest(nodes):
+    """The first entry of the recent conversations."""
+    return next((n for n in nodes if n.type == BUTTON and has(n, "qqMZif") and "，第 1 个" in n.name), None)
+
+
+def newest_id(nodes):
+    """What tells that entry from another; "" for a history that says it is empty, None if unknown."""
+    entry = newest(nodes)
+    if entry:
+        return entry.id or entry.name
+    return "" if any("您没有任何对话串" in n.name for n in nodes) else None
+
+
+def instead(window, failure, query):
+    """What the page of a failure shows that matters more: Google asking to sign in or who is there."""
+    with suppress(Exception):
+        nodes = window.nodes()
+        state = failure.error["remoteState"] if isinstance(failure, Failure) else "notStarted"
+        problem = blocked(nodes, state)
+        if problem:
+            return problem
+        check = human_check(nodes, query)
+        if check:
+            return Failure("VERIFICATION_REQUIRED", check, state)
+    return failure
+
+
+@contextmanager
+def watched(window, query):
+    """Every way out of the page with a failure looks for a human check first."""
+    try:
+        yield
+    except Offer:
+        raise
+    except Exception as exc:
+        found = instead(window, exc, query)
+        if found is exc:
+            raise
+        raise found from None
+
+
 def load(window):
     """Wait for the empty conversation page of a signed-in account."""
     def loaded():
@@ -307,8 +438,12 @@ def prepare(window, request):
         raise Failure("PAGE_CHANGED", "发送按钮没有出现。")
 
 
-def follow(window, query, started, seconds=REPLY_SECONDS):
-    """Wait until the reply to `query` is done. Raises for what stands in its place."""
+def follow(window, query, started, seconds=REPLY_SECONDS, patience=OFFER_SECONDS, ids=None):
+    """Wait until the reply to `query` is done. Raises for what stands in its place.
+
+    The id of the conversation is added to `ids` as soon as the address has it. `patience` is how
+    long after `started` an offer over the page is left alone while no finished reply shows.
+    """
     last, since, seen_question = None, time.monotonic(), False
     while True:
         time.sleep(.5)
@@ -317,34 +452,43 @@ def follow(window, query, started, seconds=REPLY_SECONDS):
         problem = blocked(nodes, "unknown")
         if problem:
             raise problem
-        if offered(nodes):
-            raise Offer
+        if ids is not None and conversation(nodes):
+            ids.append(conversation(nodes))
         seen_question = seen_question or asked(nodes, query)
         head, bar = bounds(nodes) if seen_question else (None, None)
+        if offered(nodes):
+            # The reply may still be being made under it: closing the window now could end that.
+            if bar is not None or now - started >= patience:
+                raise Offer
+            continue
         state = (bar is not None, tuple(n.name for n in (nodes[head:bar] if bar is not None else nodes) if n.type == TEXT))
         if state != last:
             last, since = state, now
         if bar is not None:
             if now - since >= 2:
+                if error_for_reply(nodes, query):
+                    raise Failure("SEARCH_UNANSWERED", as_said(sentences(reply_area(nodes), query)), "completed")
                 return
         elif now - since >= STALL_SECONDS:
-            seen = complaint(standing(nodes, query))
-            if seen:
-                raise Failure(seen[0], seen[1], "unknown" if seen[0] == "VERIFICATION_REQUIRED" else "completed")
+            failure = notice(nodes, query)
+            if failure:
+                raise failure
         if not seen_question and now - started > START_SECONDS:
             raise Failure("PAGE_CHANGED", "按下发送后页面没有出现这条问题。", "unknown")
         if now - started > seconds:
-            words = clean(" ".join(standing(nodes, query))) if head is None or bar is None else ""
+            words = as_said(sentences(reply_area(nodes) or nodes, query)) if bar is None else ""
             raise Failure("REPLY_TIMEOUT", words, "unknown")
 
 
-def read_reply(window, request):
+def read_once(window, request):
     if studio.attempt(window, lambda nodes: find(nodes, BUTTON, MORE_SOURCES)):
         time.sleep(1.5)
     text = words_of_reply(window)
     if not text:
         raise Failure("SEARCH_UNANSWERED", "回复区域里没有文字。", "completed")
     nodes = window.nodes()
+    if not nodes:
+        raise Failure("PAGE_CHANGED", "回答读到一半页面读不出来了。", "completed")
     result = dict(text=text, sources=sources(nodes))
     if request.get("model"):
         result["model"] = request["model"]
@@ -353,24 +497,53 @@ def read_reply(window, request):
     return result
 
 
+def read_reply(window, request):
+    """The finished reply. It is there and paid for: a page that is redrawing is read again, and
+    whatever still goes wrong is `completed`."""
+    for left in (2, 1, 0):
+        try:
+            return read_once(window, request)
+        except Failure as exc:
+            if not left:
+                exc.error["remoteState"] = "completed"
+                raise
+        except Exception:
+            if not left:
+                raise Failure("WORKER_ERROR", "回答已经生成，读取时出错。", "completed") from None
+        time.sleep(1)
+
+
 def lost(why):
     return Failure("CONSENT_REQUIRED", f"发送后弹出了“{OFFER_TITLE}”授权页（服务没有点任何按钮），{why}"
-                   "回答在这个账号的 AI Mode 历史记录里。", "unknown")
+                   "回答如果已经生成，在这个账号的 AI Mode 历史记录里。", "unknown")
 
 
-def from_history(window, request):
-    """After the offer: the reply was made all the same, and stands under the recent conversations."""
+def from_history(window, request, before, sent_as):
+    """After the offer: the reply was made all the same, and stands under the recent conversations.
+
+    Only this send's conversation will do, never an earlier one with the same question: it has the
+    id `sent_as` that the address had after sending. Without one, the newest entry has to be another
+    than `before`, the newest one from before sending.
+    """
+    query = request["query"]
+
+    def new(nodes):
+        entry = newest(nodes)
+        return entry if entry and (entry.id or entry.name) != before else None
+
+    def mine():
+        nodes = window.nodes()
+        return shown_in_full(nodes, query) and (not sent_as or conversation(nodes) == sent_as)
+
     try:
         load(window)
-
-        def newest(nodes):
-            return next((n for n in nodes if n.type == BUTTON and has(n, "qqMZif") and "，第 1 个" in n.name), None)
-
-        if not wait_for(lambda: newest(window.nodes()), 20) or not studio.attempt(window, newest):
-            raise lost("历史记录没有列出这条对话，")
-        if not wait_for(lambda: asked(window.nodes(), request["query"]), 20):
-            raise lost("历史记录最新一条不是这个问题，")
-        follow(window, request["query"], time.monotonic(), HISTORY_SECONDS)
+        if before is None and not sent_as:
+            raise lost("发送前没有记下历史记录，认不出哪条是这次的，")
+        if not wait_for(lambda: new(window.nodes()), 20) or not studio.attempt(window, new):
+            raise lost("历史记录里没有出现新的对话，")
+        if not wait_for(mine, 20):
+            raise lost("历史记录最新一条不是这次的对话，")
+        follow(window, query, time.monotonic(), HISTORY_SECONDS, patience=0)
     except Offer:
         raise lost("再次打开时它还在，") from None
     return read_reply(window, request)
@@ -382,28 +555,38 @@ def search(request, announce):
     Call `announce()` once, just before sending; return the "result" of the reply, or raise
     Failure(code, message, remoteState).
     """
+    query = request["query"]
     vault = Vault(request["accountId"])
     with vault.locked():
         exe, profile = browser.browser_profile(vault)
+        ids = []
         for left in (True, False):
             with studio.opened(exe, profile, PAGE) as window:
                 try:
-                    load(window)
+                    with watched(window, query):
+                        load(window)
                 except Offer:
                     if left:
                         continue
                     raise Failure("CONSENT_REQUIRED", f"页面连着显示“{OFFER_TITLE}”授权页，服务不点它的按钮。") from None
-                prepare(window, request)
-                announce()
-                if not studio.attempt(window, send_button):
-                    raise Failure("PAGE_CHANGED", "没有确认发送按钮是否按下。", "unknown")
                 try:
-                    follow(window, request["query"], time.monotonic())
-                    return read_reply(window, request)
+                    with watched(window, query):
+                        prepare(window, request)
+                        nodes = window.nodes()
+                        problem = blocked(nodes)
+                        if problem:
+                            raise problem
+                        before = newest_id(nodes)
+                        announce()
+                        if not studio.attempt(window, send_button):
+                            raise Failure("PAGE_CHANGED", "没有确认发送按钮是否按下。", "unknown")
+                        follow(window, query, time.monotonic(), ids=ids)
+                        return read_reply(window, request)
                 except Offer:
                     break
         with studio.opened(exe, profile, PAGE) as window:
-            return from_history(window, request)
+            with watched(window, query):
+                return from_history(window, request, before, ids[-1] if ids else None)
 
 
 def handle(request, announce):
