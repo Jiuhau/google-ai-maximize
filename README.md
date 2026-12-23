@@ -105,6 +105,7 @@ args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
 | 工具 | 交付物和限制 |
 | --- | --- |
 | AI Studio 文字生成 `aistudio.generate` | Markdown 文本，可选模型、思考档位和联网搜索；可附本机文件、可按 JSON schema 回答 |
+| AI Studio 视频 `aistudio.video` | 3–15 秒带声音的 MP4，可附参考图，可选比例和分辨率；本人要先开启“保存到 Google Drive” |
 | AI Studio 语音合成 `aistudio.speech` | WAV 音频，单人或两人对话，可选声音和风格，一次最多约 11 分钟 |
 | AI Studio 音乐 `aistudio.music` | MP3 歌曲或纯音乐，时长和歌词写在描述里，旧模型可以分段编曲 |
 | AI Studio 长音频转写 `aistudio.transcribe` | 文字，可区分说话人，10 分钟以内默认带时间戳；一次最长 8 小时，区分说话人时 15 分钟 |

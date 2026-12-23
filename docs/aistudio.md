@@ -5,6 +5,7 @@
 | 工具 | 做什么 |
 | --- | --- |
 | `aistudio.generate` | 生成文字，可选模型和思考档位；可以附本机文件，可以要求按 JSON schema 回答 |
+| `aistudio.video` | 按文字生成 3–15 秒的 MP4 视频，可以附参考图 |
 | `aistudio.speech` | 把文字读成 WAV 音频，单人或两人对话 |
 | `aistudio.music` | 按文字描述生成一首歌或纯音乐，存成 MP3 |
 | `aistudio.transcribe` | 把长音频转成带时间戳的文字，可区分说话人 |
@@ -77,6 +78,29 @@ MCP 里的工具名是 `aistudio_generate`。字段见[字段表](cli-tools.md#a
 
 - 可以：最外层 `"type":"object"`，`properties`、`required`、`items`、`enum`、`nullable`、`description`、`propertyOrdering`、`minLength`、`pattern`、`format`、`minimum`。
 - 不行：`additionalProperties`、`$schema`、`$defs` 和 `$ref`、`anyOf`、`const`、类型数组（如 `["string","null"]`），以及最外层是数组。
+
+## 视频
+
+```powershell
+'{"requestId":"video-001","prompt":"清晨的池塘上漂着一只红色纸船，水声轻柔，一镜到底","durationSeconds":5,"aspectRatio":"16:9"}' | node src/main.js run aistudio.video - --wait
+'{"requestId":"video-002","prompt":"从附图开始，镜头慢慢推近，草在微风里摇","images":["C:\\work\\house.png"],"resolution":"720p"}' | node src/main.js run aistudio.video - --wait
+```
+
+MCP 里的工具名是 `aistudio_video`。字段见[字段表](cli-tools.md#aistudiovideo)。
+
+**本人得先开启“保存到 Google Drive”。** 网页规定，只有把对话存进 Drive 的账号才能做视频。没开启时报 `CONSENT_REQUIRED`，不发送，服务不会替你开。做法：和[上传声明](#开通)一样打开专用浏览器，进 AI Studio 的 Video 页，点输入框旁边的上传按钮，网页会弹出“Temporary Chat is not supported”，看过后自己决定点不点“Enable Google Drive”，点了还要在弹出的 Google 窗口里选账号。开启后，**这个账号在 AI Studio 的所有对话都会存进 Drive**，包括 `aistudio.generate` 的提问和回答。关闭它的地方没有找到：网页设置里的 General 和 Privacy 两栏都没有。
+
+| 设置 | 可选 | 不填 |
+| --- | --- | --- |
+| `durationSeconds` | 3–15 整秒 | 10 |
+| `aspectRatio` | `16:9`、`9:16` | 页面自动定（Auto） |
+| `resolution` | `360p`、`720p`、`1080p`、`4k` | `360p` |
+
+- 模型只有 `gemini-omni-1.2-flash`，帧率固定 24fps。页面上还有“编辑视频”“延长视频”等任务类型，工具没有做，一律用不指定（Unspecified），参考图是当第一帧还是只作参考，写在 `prompt` 里。
+- 结果在 `artifacts`，是带声音的 MP4；`durationMs`、`width`、`height`、`hasAudio` 从成品文件里读，读不出时是 `null`。
+- 最多等 10 分钟，到点报 `REPLY_TIMEOUT`，并说明页面有没有显示远端已经开始生成。1080p、4k 和 10 秒以上的没有试过。
+- 模型不肯做、只回了文字时报 `STUDIO_EMPTY`，附它的原话。额度用完的样子没有遇到过，按和文字生成一样的规则识别，弹窗里写的也认。
+- 做成的对话会进 AI Studio 的历史记录（存在 Drive 里），下载失败时本人可以从那里再下载；服务没有做这一步，也不删对话。等到超时的那两次，历史记录里没有。附图会留在 Drive 里。
 
 ## 语音合成
 
@@ -165,7 +189,7 @@ MCP 里的工具名是 `aistudio_transcribe`。字段见[字段表](cli-tools.md
 | `MODEL_UNAVAILABLE`、`UNSUPPORTED_SETTING` | 页面上用不了这个模型，或模型没有这个设置、声音或 schema 写法 |
 | `ACCOUNT_BUSY` | 专用浏览器正被别的程序打开 |
 | `UPLOAD_FAILED` | 文件没有传上去，没有发送 |
-| `DOWNLOAD_FAILED` | 音频生成了，但没能下载保存。额度已经用掉，服务没有办法再取 |
+| `DOWNLOAD_FAILED` | 音频或视频生成了，但没能下载保存。额度已经用掉，服务没有办法再取 |
 | `STUDIO_ERROR`、`STUDIO_EMPTY` | 页面报错，或停下来却没有结果 |
 | `STUDIO_UNCONFIRMED`、`REPLY_TIMEOUT` | 点了运行但没能确认结果，或 10 分钟没写完 |
 | `TRANSCRIPT_TIMEOUT` | 发了，到时限还没有转写完 |
@@ -189,6 +213,16 @@ MCP 里的工具名是 `aistudio_transcribe`。字段见[字段表](cli-tools.md
 第 4、5 次失败多半是 Google 那边临时出问题，不是认出了程序操作。这是推断，没有证实，依据是：12:11 在普通 Chrome 里手动发同样的话，等了 31.6 秒才有回复，说明当时后台明显变慢；两分钟后，没有改过任何东西的正式服务就恢复了。两次带 schema 的请求内容都很短，生成却用了半分钟到一分半，原因没有查。
 
 遇到上面第 4、5 次那类提示，隔几分钟用新的 `requestId` 再试。
+
+视频，账号当天 14:52 开启“保存到 Google Drive”：
+
+| 次序 | 内容 | 结果 |
+| --- | --- | --- |
+| 1 | 摸页面时手动触发，纯文字，默认 10 秒 360p | 成功，生成 24 秒，2 MB，640×360，10.0 秒，有声音 |
+| 2 | 附一张图，4 秒，720p，16:9 | 失败，页面收下了图和设置，8 秒后再没有动静（“No new activity”），10 分钟到点报 `REPLY_TIMEOUT` |
+| 3 | 和第 2 次一样 | 失败，和第 2 次一样，约 25 秒后没有动静，10 分钟到点 |
+
+**附图生成还没有成功过**，两次都是远端开始后不再回应。是图片、720p、4 秒里的哪一个引起的，还是 Google 那边当时出问题，没有查清。纯文字只在摸页面时成功过，正式的工具还没有从头到尾跑成一次；它的下载和存文件是用第 1 次留在历史记录里的对话验的，没有重新生成。
 
 语音合成（`gemini-3.8-flash-tts`）：
 
@@ -242,6 +276,7 @@ MCP 里的工具名是 `aistudio_transcribe`。字段见[字段表](cli-tools.md
 - 音乐页在 `direct/aistudio_music.py` 和 `src/aistudio-music.js`，打开、运行、下载设置和其他功能共用。旧模型的页面要先点标题才出现输入框，生成中的按钮叫 Stop composing。
 - 下载前在专用浏览器的配置里设好保存目录、关掉询问和下载气泡，目录是账号专用浏览器目录旁边的 `downloads`，取走后即删。语音页会自动播放，所以静音启动。网页导出的 WAV 文件头里每秒字节数写错了一倍，保存时改正。
 - 转写页的设置会从上次留下来，所以语言和三个开关每次都重新设，发送前再核一遍。逐词时间要在结果里一段一段点开才有，点一下读一段。
+- 视频在 `direct/aistudio_video.py`。时长要改滑块：后台改旁边的数字框，页面看着变了，生成时不认（2026-12-23 填 3 秒，出来 10 秒）。运行前再核对一遍全部设置，对不上就不发。
 - 和 Gemini Apps 工具共用专用浏览器目录、账号锁和账号队列，同一账号的任务排队执行。用完即关；进程中断时 Windows 一并结束它开的浏览器。
 - 已经同意过条款的账号，打开网页时偶尔还会看到欢迎和条款页（2026-12-23 打开 9 次出现 2 次），一直开着不会消失，重开就正常。服务不点它，发送前遇到就关掉重开，最多开 3 次，仍然出现才报 `CONSENT_REQUIRED`。
 - 回复写完后页面会问要不要存到 Google Drive，服务选“不存”。其他弹窗一律不点，直接报错。

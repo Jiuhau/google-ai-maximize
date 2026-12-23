@@ -492,6 +492,31 @@ scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结
 '{"requestId":"studio-001","prompt":"用三句话解释什么是二分查找","thinking":"low"}' | node src/main.js run aistudio.generate - --wait
 ```
 
+## aistudio.video
+
+用订阅在 AI Studio 网页的每日额度按文字生成 3–15 秒带声音的 MP4 视频，可附参考图，可选比例和分辨率；和 gemini.video 的额度分开算。耗时：10 秒 360p 的视频约生成 25 秒，另加开网页和下载；时长、分辨率越高越久，最多等 10 分钟。
+
+视频文件路径在 result.artifacts，实际时长和尺寸在 result.durationMs、result.width、result.height。返回的 id 是任务号，不能凭它再取一次视频。
+
+| 操作 | 必填 | 可选 |
+| --- | --- | --- |
+| `run` | `prompt`、`requestId` | `images`、`durationSeconds`、`aspectRatio`、`resolution`、`model`、`accountId` |
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `prompt` | 文本 | 视频内容，最多 1 万字符。镜头、声音、参考图怎么用都写在这里 |
+| `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `images` | 数组（每项文本，1–3 项） | 参考图（2026-12-23 试过两次都等到超时，没有出片），本机 PNG、JPEG 或 WebP 的绝对路径，单个最多 100 MB；会存进账号的 Google Drive。本人要先在网页上同意一次上传声明 |
+| `durationSeconds` | 整数，3–15 | 时长（秒），默认 10 |
+| `aspectRatio` | 只能是 16:9 / 9:16 | 宽:高，不填由页面自动定 |
+| `resolution` | 只能是 360p / 720p / 1080p / 4k | 分辨率，默认 360p |
+| `model` | 只能是 gemini-omni-1.2-flash | 模型，目前只有这一个 |
+| `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
+
+```powershell
+'{"requestId":"video-001","prompt":"清晨的池塘上漂着一只红色纸船，水声轻柔，一镜到底","durationSeconds":5,"aspectRatio":"16:9"}' | node src/main.js run aistudio.video - --wait
+```
+
 ## aistudio.speech
 
 用订阅在 AI Studio 网页的每日额度把文字读成 WAV 音频，单人或两人对话，可选声音和风格。耗时：短句约 20 秒，开网页占大半；声音和台词越多越久，最多等 10 分钟。

@@ -119,6 +119,19 @@ const guides = {
       outputSchema: '要求按这个 JSON schema 回答，最外层必须是 object；解析好的结果在 result.data，解析不了时是 null，原文仍在 result.text' },
     examples: { generate: { requestId: 'studio-001', prompt: '用三句话解释什么是二分查找', thinking: 'low' } },
   },
+  'aistudio.video': {
+    time: '10 秒 360p 的视频约生成 25 秒，另加开网页和下载；时长、分辨率越高越久，最多等 10 分钟。',
+    ids: '视频文件路径在 result.artifacts，实际时长和尺寸在 result.durationMs、result.width、result.height。返回的 id 是任务号，不能凭它再取一次视频。',
+    fields: {
+      prompt: '视频内容，最多 1 万字符。镜头、声音、参考图怎么用都写在这里',
+      images: '参考图（2026-12-23 试过两次都等到超时，没有出片），本机 PNG、JPEG 或 WebP 的绝对路径，单个最多 100 MB；会存进账号的 Google Drive。本人要先在网页上同意一次上传声明',
+      durationSeconds: '时长（秒），默认 10',
+      aspectRatio: '宽:高，不填由页面自动定',
+      resolution: '分辨率，默认 360p',
+      model: '模型，目前只有这一个',
+    },
+    examples: { video: { requestId: 'video-001', prompt: '清晨的池塘上漂着一只红色纸船，水声轻柔，一镜到底', durationSeconds: 5, aspectRatio: '16:9' } },
+  },
   'aistudio.speech': {
     time: '短句约 20 秒，开网页占大半；声音和台词越多越久，最多等 10 分钟。',
     ids: '音频文件路径在 result.artifacts，时长在 result.durationMs。返回的 id 是任务号。',

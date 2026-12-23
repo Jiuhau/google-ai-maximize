@@ -12,6 +12,7 @@ import { stagedBytes, withStage } from './gemini/direct/media.js';
 import { inspectMedia, maxMediaBytes } from './gemini/features/media-bytes.js';
 import { checkAudio, createTranscribeTool } from './aistudio-transcribe.js';
 import { refusal } from './refusals.js';
+import { createVideoTool } from './aistudio-video.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const worker = join(root, 'direct', 'aistudio.py');
@@ -137,7 +138,7 @@ const reasons = {
   REPLY_TIMEOUT: '已发出，等了 10 分钟还没有生成完。',
   TRANSCRIPT_TIMEOUT: '已发出，到时限还没有转写完。',
   UPLOAD_FAILED: '文件没有传上去。',
-  DOWNLOAD_FAILED: '音频已经生成，但没能下载保存。',
+  DOWNLOAD_FAILED: '成品已经生成，但没能下载保存。',
   WORKER_TIMEOUT: '操作网页的进程中断或超时。',
   WORKER_ERROR: '操作网页的进程出错。',
 };
@@ -301,7 +302,7 @@ export function createStudioTools(home, gemini, { spawnProcess = spawn, timeoutM
       isAnswer, context, 'aistudio', files ? longBudgetMs : budgetMs);
       return outputSchema ? { ...result, data: parseData(result.text) ?? null } : result;
     },
-  }, {
+  }, createVideoTool(home, { common, work, requestId, accountId, StudioError }), {
     ...common,
     name: 'aistudio.speech',
     group: '创作',
