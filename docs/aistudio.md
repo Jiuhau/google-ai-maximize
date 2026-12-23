@@ -136,6 +136,22 @@ MCP 里的工具名是 `aistudio_speech`。字段见[字段表](cli-tools.md#ais
 
 **长音视频转写**卡在同一个上传声明：不同意就传不了文件，也就看不到结果页是什么样。网页上的设置已经确认能在后台操作：语言（可多选，默认自动识别）、逐词时间戳（默认开）、区分说话人（默认关）。官方写明的上限是音频 8 小时；区分说话人时 15 分钟、最多 8 个人。网页对文件大小的限制没有公布。
 
+**视频**（`gemini-omni-1.2-flash`）卡在账号设置，没有做成工具。2026-12-23 在一个 Pro 账号上试过：
+
+- 看不到付费限制：模型列表里它没有标 Paid，页面显示“No API key selected”，也没有升级提示。但还没有真的生成过，订阅额度够不够用不知道。
+- 点运行后弹窗，没有生成，页面原话：“Temporary Chat is not supported. Video features are only available when saving conversations to Google Drive. Enable Google Drive to continue.” 点“插入图片、视频或文件”也是同一个弹窗。要先开启“保存到 Google Drive”，这会改变账号以后的对话怎么保存，服务不替本人点。
+- 页面上的设置，除参考图外都看过，都能在后台读到：
+
+| 设置 | 取值 |
+| --- | --- |
+| 时长 | 3–15 秒，默认 10 秒 |
+| 比例 | Auto（默认）、16:9、9:16 |
+| 分辨率 | 360p（默认）、720p、1080p、4k |
+| 帧率 | 固定 24fps，不能改 |
+| 任务类型 | Unspecified（默认）、Text to Video、Image to Video、Reference to Video、Edit Video、Extend Video |
+
+- 还不知道：生成要多久、怎么下载、什么格式、失败和额度用完时页面怎么说。
+
 ## 实现
 
 - `direct/aistudio.py` 每个请求起一个进程，用 Windows 无障碍接口（UI Automation，库是 comtypes）操作网页。浏览器不开远程调试端口：2026-12-23 实测，用调试端口操作时生成一律被拒（403）。
