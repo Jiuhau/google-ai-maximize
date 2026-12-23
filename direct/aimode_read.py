@@ -18,7 +18,7 @@ import os
 import re
 from datetime import datetime, timezone
 from html.parser import HTMLParser
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import aimode_session as session
 from vault import Failure, login_required
@@ -306,24 +306,43 @@ def render(node, displays):
     return re.sub("\x00(\\d+)\x00", lambda found: code[int(found[1])], text)
 
 
-def sources_of(node):
-    """Site markers in the answer and the cards of the source panel: both are links that carry
-    their title in `aria-label` and no text of their own. Links on words of the answer are not."""
-    found = {}
+def address_of(link):
+    address = urlsplit(link)
+    if address.path == "/url" and address.hostname in (None, "www.google.com"):
+        link = parse_qs(address.query).get("q", [link])[0]
+    return link.split("#:~:text=")[0]
 
-    def visit(item):
+
+def sources_of(turn):
+    """The same three kinds, in the same order, as the reading of the web page: site markers beside
+    the sentences, links on words of the answer, then the cards of the source panel, which have the
+    pages' own titles. Markers and cards are empty links that carry their title in `aria-label`."""
+    marks, words, cards = [], [], []
+
+    def visit(item, column):
         if hidden(item) or is_toolbar(item):
             return
-        href, title = item.attrs.get("href", ""), item.attrs.get("aria-label", "").strip()
-        if item.tag == "a" and title and re.match(r"https?://", href) and not plain(item).strip():
-            url = href.split("#:~:")[0]
-            if url not in found or len(title) > len(found[url]):
-                found[url] = title
+        if item.attrs.get("data-container-id") == "main-col":
+            column = True
+        if item.attrs.get("data-xid", "").startswith("aim-aside"):
+            column = False
+        if item.tag == "a":
+            url = address_of(item.attrs.get("href", ""))
+            label, text = item.attrs.get("aria-label", "").strip(), plain(item).strip()
+            if re.match(r"https?://", url):
+                if text and column:
+                    words.append((url, text))
+                elif not text and label:
+                    (marks if column else cards).append((url, label))
         for child in item.children:
             if isinstance(child, Node):
-                visit(child)
+                visit(child, column)
 
-    visit(node)
+    visit(turn, False)
+    found = {}
+    for url, title in marks + words:
+        found.setdefault(url, title)
+    found.update(cards)
     return [{"title": title, "url": url} for url, title in found.items()]
 
 

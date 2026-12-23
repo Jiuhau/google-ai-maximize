@@ -25,7 +25,7 @@ const common = {
 // `operation` may be left out: then it is a new question, as before there was a second one.
 const operations = {
   search: { query: z.string().min(1).max(8000).refine(filled, '不能为空白').describe('要问的问题'), ...common },
-  get: { conversationId: z.string().min(1).max(128).refine(filled, '不能为空白').describe('AI Mode 对话标识'), ...common },
+  get: { conversationId: z.string().min(1).max(200).refine(filled, '不能为空白').describe('AI Mode 对话标识'), ...common },
 };
 const searchSchema = z.strictObject({
   operation: z.enum(Object.keys(operations)).optional()

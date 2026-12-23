@@ -165,6 +165,7 @@ class ReadTests(unittest.TestCase):
         self.assertEqual(reply["result"], {
             "conversationId": MTID, "title": "假标题", "createdAt": "2023-11-14T22:13:20Z", "text": TEXT,
             "sources": [{"title": "甲站的整页标题", "url": "https://a.example/page"},
+                        {"title": "链接词", "url": "https://word.example/"},
                         {"title": "乙站标题", "url": "https://b.example/"}]})
         self.assertNotIn(TOKEN, json.dumps(reply))
         self.assertEqual([urlsplit(url).path for url in web.urls],
@@ -236,6 +237,9 @@ class ReadTests(unittest.TestCase):
         self.assertEqual((result["text"], result["sources"], result["complete"]), ("答二", [], False))
         self.assertEqual([(t["query"], t["text"], len(t["sources"])) for t in result["turns"]],
                          [("假问题一", "答一", 2), ("又一个问题", "答二", 0)])
+
+    def test_a_redirect_link_gives_the_address_behind_it(self):
+        self.assertEqual(read.address_of("/url?q=https://c.example/x%23:~:text=y&sa=U"), "https://c.example/x")
 
     def test_without_a_session_the_browser_must_be_free_and_hold_the_same_account(self):
         web = self.web()
