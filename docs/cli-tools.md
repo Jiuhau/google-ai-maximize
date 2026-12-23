@@ -466,3 +466,26 @@ scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结
 ```
 
 本机订阅直连账号不支持（只有网页账号实现过），现在调用会被拒：`history`。
+
+## aistudio.generate
+
+用订阅在 AI Studio 网页的每日额度生成文字，可选模型和思考档位；和 Gemini Apps 的额度分开算，每次都是新对话。耗时：简单问题约 15 秒（开网页占大半），思考档位高或联网搜索时可能 1–2 分钟，最多等 10 分钟。
+
+每次都是新的临时对话，不能接着聊；返回的 id 是任务号。
+
+| 操作 | 必填 | 可选 |
+| --- | --- | --- |
+| `run` | `prompt`、`requestId` | `model`、`thinking`、`webSearch`、`accountId` |
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `prompt` | 文本 | 要 AI Studio 做什么，最多 10 万字符 |
+| `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `model` | 只能是 gemini-4-hydrogen / gemini-helium / gemini-4-neon / gemini-3.8-flash / gemini-3.5-flash-lite / gemini-3.1-pro-preview / gemini-3.1-flash-lite / gemini-3-flash-preview | 模型，默认 gemini-4-hydrogen |
+| `thinking` | 只能是 minimal / low / medium / high / extraHigh | 思考档位，不填用模型默认；模型不支持该档位时报错并列出支持的 |
+| `webSearch` | true / false | 联网搜索，不填就是开 |
+| `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
+
+```powershell
+'{"requestId":"studio-001","prompt":"用三句话解释什么是二分查找","thinking":"low"}' | node src/main.js run aistudio.generate - --wait
+```

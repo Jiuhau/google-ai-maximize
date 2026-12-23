@@ -26,7 +26,7 @@ const limit = 8 * 1024 * 1024;
 // input files, local records and starting the worker. That is usually under a second; 5 s leaves
 // room for a loaded machine and still reuses a snapshot for the first 10 s of its life.
 const reuseMarginMs = 5000;
-const environmentKeys = /^(systemroot|windir|path|temp|tmp|userprofile|appdata|localappdata|programdata|programfiles|programfiles\(x86\)|comspec|pathext|gam_proxy|https?_proxy|all_proxy|no_proxy|ssl_cert_file|ssl_cert_dir)$/i;
+export const environmentKeys = /^(systemroot|windir|path|temp|tmp|userprofile|appdata|localappdata|programdata|programfiles|programfiles\(x86\)|comspec|pathext|gam_proxy|https?_proxy|all_proxy|no_proxy|ssl_cert_file|ssl_cert_dir)$/i;
 const workerCodes = new Map([
   ['BINDING_CHANGED', 'IDENTITY_MISMATCH'], ['QUOTA_UNAVAILABLE', 'QUOTA_UNKNOWN'],
   ['PENDING', 'DUPLICATE_SUBMISSION'], ['DUPLICATE', 'DUPLICATE_SUBMISSION'],
