@@ -143,6 +143,14 @@ class ImageTests(WorkerCase):
             self.assertEqual((error["code"], error["remoteState"], window.sent, self.announced), ("UNSUPPORTED_SETTING", "notStarted", 0, 0))
             self.assertIn(words, error["message"])
 
+    def test_a_limit_after_the_picture_began_is_not_sent_to_another_account(self):
+        used_up = Node(TEXT, "You've reached your daily limit")
+        shown = reply(Node(6, "Generated Image.jpg", cls="loaded-image"))
+        for step, partial in [((ASKED, reply(used_up)), None), ((ASKED, shown, reply(used_up)), True), ((ASKED, reply(LAID_OUT, Node(TEXT, "好的")), [used_up]), True)]:
+            window = ImageWindow(self.downloads, [step])
+            error = self.draw(window)["error"]
+            self.assertEqual((error["code"], error.get("partial"), window.sent), ("STUDIO_QUOTA_EXHAUSTED", partial, 1))
+
     def test_no_picture_is_final_and_says_what_the_model_said(self):
         refused = reply(LAID_OUT, Node(TEXT, "我不能画这个"))
         for step, code, state in [((ASKED, refused), "STUDIO_EMPTY", "completed"),

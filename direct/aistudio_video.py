@@ -165,9 +165,10 @@ def generate(window, before):
     except Failure as exc:
         nodes = window.nodes()
         seen = complaint(nodes, frozenset(n.name for n in before))
-        # A limit is told in a dialog, which `follow` does not know.
+        # A limit told in a dialog when something had begun, or by the words below its title:
+        # `follow` takes neither for sure.
         if exc.error["code"] == "STUDIO_UNCONFIRMED" and studio.dialog(nodes) and seen:
-            raise Failure(seen[0], seen[1], "completed") from None
+            raise studio.told(seen, partial=True) from None
         if exc.error["code"] == "REPLY_TIMEOUT":
             began = "页面显示远端已经开始生成。" if window.started else "页面没有显示远端开始生成。"
             raise Failure("REPLY_TIMEOUT", began + (seen[1] if seen else stalled(nodes)), "unknown") from None

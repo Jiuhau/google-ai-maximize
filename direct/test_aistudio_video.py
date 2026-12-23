@@ -176,6 +176,13 @@ class VideoTests(WorkerCase):
             with self.subTest(step):
                 self.assertIn(words, self.fails(VideoWindow(self.downloads, steps=[step]), code, state, 1))
 
+    def test_a_limit_after_the_video_began_is_not_sent_to_another_account(self):
+        used_up = "You've reached your daily limit"
+        # "Stop" comes with the page's remark that nothing has come from the model for a while.
+        for steps, partial in [([used_up], None), (["limit"], None), (["Stop", used_up], True), (["Stop", "limit"], True)]:
+            error = self.make(VideoWindow(self.downloads, steps=steps))["error"]
+            self.assertEqual((error["code"], error.get("partial")), ("STUDIO_QUOTA_EXHAUSTED", partial), steps)
+
     def test_a_video_that_shows_up_a_little_late_is_still_taken(self):
         steps = ["Stop"] * 60 + ["An internal error has occurred"] * 6 + ["done"]
         self.assertTrue(self.make(VideoWindow(self.downloads, steps=steps))["ok"])

@@ -164,7 +164,8 @@ def notice(nodes, before=frozenset(), replied=False):
         nodes = [n for turn in turns(nodes, "model") for n in turn]
         nodes = [Node(30, "", id="RootWebArea"), *nodes]
     skip = {id(nodes[0])} if nodes else set()
-    skip.update(id(n) for n in nodes if n.type == EDIT or n.id.startswith("scrollbar-item"))
+    skip.update(id(n) for n in nodes if n.type == EDIT or n.id.startswith("scrollbar-item")
+                or has(n, "mode-title"))  # the page names the chat after the prompt
     for role in ("user", "model"):
         for turn in turns(nodes, role):
             skip.update(id(n) for n in said(turn))
@@ -175,18 +176,40 @@ def notice(nodes, before=frozenset(), replied=False):
     return None
 
 
+# What only a reply or a product has: its layout, thoughts, a player or picture, a song's title.
+MADE = ("markdown-wrapper", "steps-header", "download-button", "loaded-image", "song-title")
+
+
+def begun(nodes, known=frozenset()):
+    """Whether the page shows anything of a reply or a product, finished or not.
+
+    The words of an error message, which may stand where the reply would, do not count. The pages
+    for speech and music have no turns: there it is the player, which is there from the start.
+    """
+    replies = turns(nodes, "model")
+    parts = replies or ([] if turns(nodes, "user") else [nodes])
+    if any(has(n, cls) for part in parts for n in part for cls in MADE):
+        return True
+    words = [text for turn in replies if (text := clean(text_of(turn[1:strip(turn)])))]
+    if not words:
+        return False
+    seen = notice(nodes, known)
+    return any(not seen or text != seen[1] for text in words)
+
+
 def told(seen, partial=False):
-    """The failure for a notice after Run. `partial` when something was generated all the same:
-    then the limit of one account is no reason to send the request again with another."""
+    """The failure for a notice after Run. `partial` when something was, or may have been,
+    generated all the same: then the limit of one account is no reason to send the request again
+    with another."""
     failure = Failure(seen[0], seen[1], "completed")
     if partial:
         failure.error["partial"] = True
     return failure
 
 
-def unexpected(nodes, began=False):
+def unexpected(nodes, began):
     """The failure for a dialog after Run. The one about the limit stands in the way of the request,
-    unless the reply had begun by then."""
+    unless something had begun by then."""
     title = dialog(nodes)
     if not began and dict(NOTICES)["STUDIO_QUOTA_EXHAUSTED"].search(title.name):
         # The time it is over may stand below the title.
@@ -825,7 +848,9 @@ def follow(window, before, look, settled):
     """Press Run once and wait for the end. Never presses it again.
 
     `look(nodes, known)` is what must hold still for two seconds once the page has stopped;
-    `settled(state, nodes, elapsed)` is then true when all is done, or raises.
+    `settled(state, nodes, elapsed)` is then true when all is done, or raises. A limit it raises is
+    marked `partial` once anything had begun: something was on the page, or it was at work for
+    longer than a refusal takes. That the button says Stop is not enough, as it does so at once.
     """
     known = frozenset(n.name for n in before)
     if not window.press(run_button):
@@ -835,8 +860,9 @@ def follow(window, before, look, settled):
     while True:
         time.sleep(.5)
         nodes = window.nodes()
-        began = began or bool(turns(nodes, "model"))
         elapsed = time.monotonic() - started
+        busy = (button := run_button(nodes)) and button.name.startswith(("Stop", "停止"))
+        began = began or bool(busy and elapsed > START_SECONDS) or begun(nodes, known)
         problem = blocked(nodes)
         if problem:
             raise Failure(problem.error["code"], problem.error["message"], "unknown")
@@ -852,8 +878,13 @@ def follow(window, before, look, settled):
             quiet, last = quiet + 1 if state == last else 0, state
             finished = finished or elapsed
             # Settled for two seconds: the Drive offer comes about a second after the reply.
-            if quiet >= 4 and settled(state, nodes, elapsed):
-                return finished
+            try:
+                if quiet >= 4 and settled(state, nodes, elapsed):
+                    return finished
+            except Failure as exc:
+                if began and exc.error["code"] == "STUDIO_QUOTA_EXHAUSTED":
+                    exc.error["partial"] = True
+                raise
             continue
         last, quiet, finished = None, 0, 0
 
@@ -869,10 +900,13 @@ def generate(window, before):
         if text and laid_out and not seen:
             return True
         # Raw mode left on by an earlier visit: only a real reply gets laid out again.
-        if text and not laid_out and switch_raw(window, False):
+        switched = switch_raw(window, False) if text and not laid_out else None
+        if switched:
             return True
         if seen:
-            raise told(seen, partial=bool(text and laid_out))
+            # Words are a reply. Only if they are the message and nothing else, and the page did
+            # turn raw mode over without laying them out, are they an error in place of one.
+            raise told(seen, partial=bool(text) and (switched is None or clean(text) != seen[1]))
         if elapsed > START_SECONDS:
             if not turns(nodes, "user"):
                 raise Failure("STUDIO_UNCONFIRMED", "按下运行后页面没有出现这条消息。", "unknown")
@@ -940,14 +974,14 @@ def attempt(window, choose):
 
 
 def switch_raw(window, wanted):
-    """Turn raw mode on or off through the page's menu. True once the reply shows it."""
+    """Turn raw mode on or off through the page's menu. True once the reply shows it, None if the
+    page did not take the press."""
     shown = lambda: (reply := answer(window.nodes())) and text_of(reply) and rendered(reply) != wanted
     if shown():
         return True
     attempt(window, overflow_menu)
-    if not wait_for(lambda: raw_mode(window.nodes()), 5):
-        return False
-    attempt(window, raw_mode)
+    if not wait_for(lambda: raw_mode(window.nodes()), 5) or not attempt(window, raw_mode):
+        return None
     return bool(wait_for(shown, 8))
 
 

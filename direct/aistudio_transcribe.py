@@ -286,7 +286,7 @@ def transcribe(window, before, length):
         if studio.dialog(nodes):
             raise studio.unexpected(nodes, began)
         found = segments(nodes)
-        began = began or bool(found)
+        began = began or studio.begun(nodes, known)
         # The words of a transcript are no error messages, whatever they say. An error has no times.
         sure = any(segment["start"] is not None for segment in found) or sum(len(segment["text"]) for segment in found) > 300
         seen = None if sure else studio.notice(nodes, known)
@@ -297,8 +297,8 @@ def transcribe(window, before, length):
         last = state
         if quiet >= 4:
             if seen:
-                # The message itself is read as a segment, too.
-                raise studio.told(seen, partial=clean(" ".join(segment["text"] for segment in found)) not in ("", seen[1]))
+                # As in studio.follow: a refusal does not take that long.
+                raise studio.told(seen, partial=began or finished > studio.START_SECONDS)
             if found:
                 return found, finished, cut_off(nodes, found, length)
             if elapsed > studio.START_SECONDS:
