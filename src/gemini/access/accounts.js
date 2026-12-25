@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { definitions } from '../contracts.js';
+import { published as modelNames } from '../model-names.js';
 import { featureOperations, featureReads, impliedReads } from '../direct/registry.js';
 import { longrunOperations, longrunReads } from '../longrun/registry.js';
 
@@ -253,7 +254,7 @@ export function assess(account, response, registry = implemented) {
     supportedOperations, ...(model && { model }), ...(reason && { reason }),
     // The models a subscription account may be asked for by name.
     ...(direct && features.data?.model && Array.isArray(response.models)
-      && { models: response.models.filter(name => typeof name === 'string') }),
+      && { models: response.models.filter(name => modelNames.models.includes(name)) }),
   };
 }
 

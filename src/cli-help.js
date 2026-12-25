@@ -104,7 +104,7 @@ const single = new Map([
   ...studioTools.map(tool => [tool.name, { tool, operation: tool.name.split('.')[1], description: tool.description }]),
 ]);
 
-const fileMeaning = '一个本机 TXT（≤64 KiB）、PDF 或 PNG（≤4 MiB）的绝对路径，或素材引用';
+const fileMeaning = '本机文件的绝对路径或素材引用，最多 10 个：TXT、PDF、常见图片、DOCX、PPTX、Markdown、代码和配置文本、MP3、M4A、MP4';
 
 // Per tool: how long it usually takes, which ID carries on, and an example per operation.
 const guides = {
@@ -220,7 +220,7 @@ const guides = {
   },
   'gemini.analyze': {
     time: '实测约 30 秒。',
-    ids: 'followUp 的 conversationId、expectedTurnId 取上次的 result.conversationId、result.turnId，并再给一次同一个文件。',
+    ids: 'followUp 的 conversationId、expectedTurnId 取上次的 result.conversationId、result.turnId，并再给一次同一组文件。',
     fields: { inputRefs: fileMeaning },
     examples: {
       analyze: { requestId: 'analyze-001', prompt: '总结这份文件', inputRefs: ['C:\\work\\notes.txt'] },

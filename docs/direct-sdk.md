@@ -39,7 +39,7 @@ $py = Join-Path (Get-Location) 'direct\.venv\Scripts\python.exe'
 
 ## 选模型
 
-`gemini.chat` 和 `gemini.analyze` 可传 `model`，值是账号模型目录里的名字，如 `gemini-helium`、`gemini-neon`、`gemini-carbon`（哪个账号有哪些以实时目录为准，公布给 AI 的参数表会列出当前可选值）。不传仍是 `Auto`，行为不变。
+`gemini.chat` 和 `gemini.analyze` 可传 `model`。可指定的名字要同时在账号模型目录里和 `src/gemini/model-names.js` 的实测名单里，目前只有 `gemini-helium`；公布给 AI 的参数表只列这些。不传仍是 `Auto`，行为不变。
 
 - 精确匹配。目录里没有、两个模型重名分不清、指定账号没有的，发送前拒绝（`MODEL_UNAVAILABLE` 或参数校验错误，`notStarted`），不换成别的模型。「自动」模式就是 `Auto`，不另列名字。
 - 没指定账号时只在有这个模型的账号里挑，其余挑号规则不变。
@@ -49,7 +49,11 @@ $py = Join-Path (Get-Location) 'direct\.venv\Scripts\python.exe'
 - 搜索、深度调研和其他工具保持 `Auto`。调研带模式标识会被拒；搜索指定 `gemini-helium` 实测一次（2026-12-25），静默约 3 分钟后回复称无法联网，没有开放；其他工具没有实测。
 - 网页的思考档位没有开放：账号目录里没有对应条目，SDK 有扩展思考开关，是否生效没有验证。
 
-已实测的只有 `gemini-helium`（经搜索请求，回复写明 `Helium`）。对话和文件分析指定模型、`gemini-neon`、`gemini-carbon` 只做过离线测试。
+2026-12-25 实测：
+
+- `gemini-helium`：Pro 账号对话正常给出代码，Ultra 账号三文件分析读对，回复都写明 `Helium`。
+- `gemini-neon`、`gemini-carbon`：模型确实切过去了（回复写明 `Neon`、`Carbon`），但对简单的请求一律回套话「无法提供这方面的帮助」，两个账号、两种请求格式共 4 次都这样，原因没查清。没放进名单，指定时发送前拒绝。以后实测能正常回答，把名字加进名单即可。
+- 指定模型开的对话，续聊不传 `model` 能接上。
 
 聊天独立读取一次新额度，要求 5 小时和每周剩余量均大于零，且明确禁止自动使用超额积分。底层发出生成请求前再次检查绑定、快照有效期和当前会话，落盘未决标记。未认证返回 `LOGIN_REQUIRED`。失败统一返回固定错误文案、`remoteState` 和 `retryable=false`。
 

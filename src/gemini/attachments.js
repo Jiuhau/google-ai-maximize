@@ -130,8 +130,12 @@ export function verifyBundle(json, materials, inputRefs) {
   const value = JSON.parse(json);
   if (typeof value?.answer !== 'string' || !value.answer.trim()
       || !Array.isArray(value.evidence) || !value.evidence.length) throw new Error('Material evidence missing');
+  const videos = materials.filter(entry => entry.kind === 'video');
   const evidence = value.evidence.map(item => {
-    const index = materials.findIndex(entry => entry.filename === item?.file);
+    let index = materials.findIndex(entry => entry.filename === item?.file);
+    // The web app renames an attached video to video_<n>; with one video it can only be that one.
+    if (index < 0 && videos.length === 1 && /^video_\d+\./.test(item?.file)
+        && extensionOf(item.file) === extensionOf(videos[0].filename)) index = materials.indexOf(videos[0]);
     const place = index >= 0 && typeof item.quote === 'string' && item.quote.trim()
       && located(item, materials[index]);
     if (!place) throw new Error('Material evidence inconsistent with the attached originals');

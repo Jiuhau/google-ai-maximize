@@ -10,6 +10,7 @@ import { acceptanceBinding } from '../src/gemini/access/accounts.js';
 import { createAccess } from '../src/gemini/access/gateway.js';
 import { importAsset, readLocalFile } from '../src/gemini/assets.js';
 import { published } from '../src/gemini/attachment-types.js';
+import { published as modelNames } from '../src/gemini/model-names.js';
 import { bundle, combined, material, readAttachment, verifyBundle } from '../src/gemini/attachments.js';
 import { definitions } from '../src/gemini/contracts.js';
 import { createDirectProvider } from '../src/gemini/direct.js';
@@ -17,10 +18,12 @@ import { sensitivePath } from '../src/gemini/sensitive.js';
 import { createStore } from '../src/store.js';
 import { createTasks } from '../src/tasks.js';
 
-// The wider types are switched off until they pass live. These tests switch them on, in this
-// process only, to keep the path behind the switch working.
+// What is published depends on live tries. These tests set their own lists, in this process only,
+// so that they cover the paths whatever has passed so far.
 const candidates = ['jpg', 'docx', 'csv', 'py', 'mp3', 'md'];
+const passed = { types: published.types, models: modelNames.models };
 Object.assign(published, { types: candidates, maxFiles: 10 });
+modelNames.models = ['gemini-helium', 'gemini-neon', 'gemini-carbon'];
 
 const identity = { alpha: 'a'.repeat(64), beta: 'b'.repeat(64) };
 const png = Buffer.concat([Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'),
@@ -253,6 +256,21 @@ test('the published fields offer the catalogs where a model may be chosen', asyn
   assert.match(description, /gemini-carbon、gemini-helium、gemini-neon/);
 });
 
+test('the types that passed live are the published ones', () => {
+  assert.equal(['xlsx', 'csv', 'tsv', 'wav', 'mov'].some(type => passed.types.includes(type)), false);
+  assert.equal(['jpg', 'docx', 'pptx', 'md', 'mp3', 'mp4'].every(type => passed.types.includes(type)), true);
+});
+
+test('a video the web app renamed is still found when it is the only one', () => {
+  const materials = [{ filename: 'clip.mp4', kind: 'video' }, { filename: 'a.csv', kind: 'text', lines: ['h'] }];
+  const check = (list, file) => verifyBundle(JSON.stringify({ answer: 'ok',
+    evidence: [{ file, timeRange: '00:00-00:03', quote: 'q' }] }), list, ['1', '2']);
+  assert.equal(check(materials, 'video_1.mp4').evidence[0].inputRef, '1');
+  assert.throws(() => check(materials, 'video_1.mov'));
+  assert.throws(() => check(materials, 'audio_1.mp4'));
+  assert.throws(() => check([materials[0], { filename: 'b.mp4', kind: 'video' }], 'video_1.mp4'));
+});
+
 test('several files go through a staging directory, with evidence per file and a follow-up', async t => {
   const reply = JSON.stringify({ answer: '两个', evidence: [{ file: 'a.csv', line: 1, quote: '甲,1' }] });
   const f = fixture(t, { text: reply });
@@ -289,6 +307,18 @@ test('a sensitive file fails with the reason and nothing is sent', async t => {
     inputRefs: [f.write('.env', 'A=1')] }), /敏感文件/);
   assert.equal(f.sends().length, 0);
 });
+});
+
+test('only models that passed live are published or taken', async t => {
+  const all = modelNames.models;
+  modelNames.models = passed.models;
+  t.after(() => { modelNames.models = all; });
+  const f = fixture(t);
+  const chat = (await f.access.availableTools()).find(tool => tool.name === 'gemini.chat').inputSchema;
+  const named = model => chat.safeParse({ operation: 'new', requestId: 'r', prompt: 'p', model }).success;
+  assert.deepEqual([named('gemini-helium'), named('gemini-neon'), named('gemini-carbon')], [true, false, false]);
+  await assert.rejects(f.run('gemini.chat', { operation: 'new', requestId: 'n-1', prompt: 'p', model: 'gemini-neon' }));
+  assert.equal(f.sends().length, 0);
 });
 
 test('with the switch closed only the old single file is taken', async t => {

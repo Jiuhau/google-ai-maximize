@@ -55,8 +55,8 @@ run 直接给出结果；返回的 id 是任务号，可用 get <任务号> 再�
 | `conversationId` | 文本 | 上次结果的 result.conversationId |
 | `expectedTurnId` | 文本 | 上次结果的 result.turnId |
 
-- `new`：model 默认 Auto，也可指定账号目录里的模型名（如 gemini-neon）；指定时只用有这个模型的账号，没有就不发送
-- `continue`：model 默认 Auto，也可指定账号目录里的模型名（如 gemini-neon）；指定时只用有这个模型的账号，没有就不发送
+- `new`：model 默认 Auto，账号目录里有时还可指定 gemini-helium；指定时只用有这个模型的账号，没有就不发送
+- `continue`：model 默认 Auto，账号目录里有时还可指定 gemini-helium；指定时只用有这个模型的账号，没有就不发送
 
 ```powershell
 '{"operation":"new","requestId":"chat-001","prompt":"用一句话介绍你自己"}' | node src/main.js run gemini.chat - --wait
@@ -132,7 +132,7 @@ get、status、followUp 的 researchId 填 result.researchId（还在跑时看 p
 
 分析指定文件或来源，并继续材料分析会话。耗时：实测约 30 秒。
 
-followUp 的 conversationId、expectedTurnId 取上次的 result.conversationId、result.turnId，并再给一次同一个文件。
+followUp 的 conversationId、expectedTurnId 取上次的 result.conversationId、result.turnId，并再给一次同一组文件。
 
 | 操作 | 必填 | 可选 |
 | --- | --- | --- |
@@ -143,7 +143,7 @@ followUp 的 conversationId、expectedTurnId 取上次的 result.conversationId�
 | --- | --- | --- |
 | `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
 | `prompt` | 文本 | 要 Gemini 做什么 |
-| `inputRefs` | 数组（每项文本，正好 1 项） | 一个本机 TXT（≤64 KiB）、PDF 或 PNG（≤4 MiB）的绝对路径，或素材引用 |
+| `inputRefs` | 数组（每项文本，1–10 项） | 本机文件的绝对路径或素材引用，最多 10 个：TXT、PDF、常见图片、DOCX、PPTX、Markdown、代码和配置文本、MP3、M4A、MP4 |
 | `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
 | `model` | 文本 | 模型名，一般不填（Auto）；直连账号只有对话、文件分析能指定别的，见注意 |
 | `language` | 文本 | 希望的回答语言，不保证 |
@@ -151,8 +151,8 @@ followUp 的 conversationId、expectedTurnId 取上次的 result.conversationId�
 | `conversationId` | 文本 | 上次结果的 result.conversationId |
 | `expectedTurnId` | 文本 | 上次结果的 result.turnId |
 
-- `analyze`：inputRefs 至少一项非空；直连账号只收一个 inputRefs，可直接填本机 TXT/PDF/PNG 绝对路径；model 默认 Auto，也可指定账号目录里的模型名（如 gemini-neon）；指定时只用有这个模型的账号，没有就不发送；文件限 TXT 64 KiB、PDF/PNG 4 MiB；密钥、cookie、凭据和浏览器用户目录里的文件会被拒绝；outputFormat=table 时 data.answer 是 Markdown 表格
-- `followUp`：直连账号须再次给出同一个文件的 inputRefs；model 默认 Auto，也可指定账号目录里的模型名（如 gemini-neon）；指定时只用有这个模型的账号，没有就不发送；outputFormat=table 时 data.answer 是 Markdown 表格
+- `analyze`：inputRefs 至少一项非空；直连账号的 inputRefs 可直接填本机文件绝对路径；model 默认 Auto，账号目录里有时还可指定 gemini-helium；指定时只用有这个模型的账号，没有就不发送；文件最多 10 个（合计 40 MiB）：TXT、PDF、PNG、JPG、JPEG、WEBP、GIF、DOCX、PPTX、MD、JSON、PY、JS、TS、JAVA、C、CPP、H、GO、RS、HTML、CSS、XML、YAML、YML、SQL、LOG、MP3、M4A、MP4；单个 ≤20 MiB、文本类 ≤1 MiB；表格（XLSX、CSV、TSV）读不出，不收；音频不要和视频放在同一条；密钥、cookie、凭据和浏览器用户目录里的文件会被拒绝；outputFormat=table 时 data.answer 是 Markdown 表格
+- `followUp`：直连账号须再次给出同一组文件的 inputRefs；model 默认 Auto，账号目录里有时还可指定 gemini-helium；指定时只用有这个模型的账号，没有就不发送；outputFormat=table 时 data.answer 是 Markdown 表格
 
 ```powershell
 '{"operation":"analyze","requestId":"analyze-001","prompt":"总结这份文件","inputRefs":["C:\\work\\notes.txt"]}' | node src/main.js run gemini.analyze - --wait

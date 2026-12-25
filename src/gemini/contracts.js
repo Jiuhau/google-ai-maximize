@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { published as attachments, widened } from './attachment-types.js';
+import { published as modelNames } from './model-names.js';
 
 const text = z.string().min(1).refine(value => value.trim().length > 0, '不能为空白');
 const positive = z.number().int().positive();
@@ -149,7 +150,7 @@ const oneFile = z.array(text).length(1);
 const fileList = () => attachments.maxFiles > 1 ? z.array(text).min(1).max(attachments.maxFiles) : oneFile;
 const fileNote = () => (widened()
   ? '文件最多 ' + attachments.maxFiles + ' 个（合计 40 MiB）：TXT、PDF、PNG' + attachments.types.map(type => '、' + type.toUpperCase()).join('')
-    + '；单个 ≤20 MiB、文本类 ≤1 MiB；'
+    + '；单个 ≤20 MiB、文本类 ≤1 MiB；表格（XLSX、CSV、TSV）读不出，不收；音频不要和视频放在同一条；'
   : '文件限 TXT 64 KiB、PDF/PNG 4 MiB；') + '密钥、cookie、凭据和浏览器用户目录里的文件会被拒绝；';
 const upTo = max => positive.max(max).optional();
 const once = z.strictObject({ timeZone: timing.shape.timeZone, mode: z.literal('once'), runAt: instant });
@@ -230,7 +231,7 @@ function view(id, name, spec, published) {
   if (!limit || !(only || published.mixed?.includes(name))) return { shape, note: base };
   // Without `published.models` (the help pages) the catalogs are unknown: any name may be theirs.
   const models = modelChoices['gemini.' + id]?.includes(name) ? published.models : [];
-  const own = [!models ? 'model 默认 Auto，也可指定账号目录里的模型名（如 gemini-neon）；指定时只用有这个模型的账号，没有就不发送'
+  const own = [!models ? 'model 默认 Auto，账号目录里有时还可指定 ' + modelNames.models.join('、') + '；指定时只用有这个模型的账号，没有就不发送'
     : models.length ? 'model 可选 Auto（默认）、' + models.join('、') + '；指定时只用有这个模型的账号，没有就不发送'
       : limit.set?.model && 'model 只能 Auto', limit.note].filter(Boolean).join('；');
   if (!only) {

@@ -54,17 +54,17 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 '{"operation":"analyze","requestId":"analyze-001","prompt":"图里写的数字是多少","inputRefs":["C:\\work\\shot.png"]}' | node src/main.js run gemini.analyze -
 ```
 
-- `inputRefs` 只收一个本机文件：绝对路径，或 `assets-cli.js import` 得到的素材引用。
+- `inputRefs` 收 1–10 个本机文件：绝对路径，或 `assets-cli.js import` 得到的素材引用。
 - 可传 `model` 指定账号目录里的模型，见[选模型](direct-sdk.md#选模型)。
-- 只支持 UTF-8 TXT（≤64 KiB）、PDF 和 PNG（≤4 MiB），按扩展名和文件内容两头核对。拒绝相对路径、网址、`..`、数据流、符号链接、目录联接、硬链接和服务数据目录内的文件。
+- 类型见[附件类型和上限](#附件类型和上限)，按扩展名和文件内容两头核对。拒绝相对路径、网址、`..`、数据流、符号链接、目录联接、硬链接和服务数据目录内的文件。
 - [敏感文件](#敏感文件)一律拒绝。
-- 能调用本工具的客户端可以让服务读取并上传当前用户的任意合规 TXT、PDF、PNG。网页版账号仍只认素材引用。
+- 能调用本工具的客户端可以让服务读取并上传当前用户的任意合规文件。网页版账号仍只认素材引用。
 - 路径只留在本机。发给 Google 的是文件名和内容。
 - 结果字段与网页版一致：`conversationId`、`externalConversationId`、`turnId`、`parentTurnId`、`text`、`model`、`data.answer`、`evidence`、`processedInputs`。TXT 引用逐行回核原文，PDF 页号和 PNG 矩形由模型报告。模型没按要求给出定位或定位对不上时，仍返回回答，`evidence` 为空并标记 `evidenceUnavailable: true`。
-- `followUp` 传 `conversationId`、`expectedTurnId`、`prompt` 和同一个文件的 `inputRefs`。文件内容变了会拒绝。
+- `followUp` 传 `conversationId`、`expectedTurnId`、`prompt` 和同一组文件的 `inputRefs`（顺序可换）。文件内容变了会拒绝。
 - `language` 会作为回答语言写进消息，引用仍保留文件原文。
 - `outputFormat=table` 时要求 `answer` 写成 Markdown 表格。
-- 不支持多文件和 `sourceRefs`。
+- 不支持 `sourceRefs`。
 
 ## 敏感文件
 
@@ -76,15 +76,33 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
 宁可多拒。确实要分析时，另存一份不含机密的副本。
 
-## 放宽附件（开关还没打开）
+## 附件类型和上限
 
-多文件和更多类型的代码已经写好，但没有通过真实上传，所以不公布也不接收。开关在 `src/gemini/attachment-types.js`：某个类型真实上传成功一次后把扩展名填进 `types`，多文件的消息成功一次后把 `maxFiles` 调高（上限 10）。
+一个旧上限以内的 TXT（≤64 KiB）、PDF 或 PNG（≤4 MiB）仍走原来的路，请求和结果字段不变。多个文件、超过旧上限或下面的新类型，经暂存目录交给工作进程，按名字、大小、摘要复核；证据逐文件回核，`processedInputs` 列出每个文件的 `filename` 和 `evidenceStatus`。
 
-- 候选类型：JPG、WebP、GIF、DOCX、XLSX、PPTX、Markdown、CSV、TSV、JSON、常见代码和配置文本、MP3、WAV、M4A、MP4、MOV。
-- 上限：最多 10 个（网页的上限），单个 20 MiB、文本类 1 MiB、合计 40 MiB。网页本身单个 100 MB、视频 2 GB，这里按保守值。
-- 新路径的文件经暂存目录交给工作进程，按名字、大小、摘要复核；证据逐文件回核，`processedInputs` 列出每个文件的 `filename` 和 `evidenceStatus`。
-- Office 文件带 `.bin` 部件（常见的打印机设置）或嵌入对象时仍拒绝，沿用素材导入的原有核对。
-- 2026-12-25 实测一次：`gemini-carbon` 一条消息带 jpg、webp、gif、docx、xlsx、pptx、md、csv、mp3、mp4 十个文件，Google 收下后 3 分钟没有任何输出，流被 180 秒静默上限掐断，之后回读对话里一直没有这一轮。分不清是模型、某个类型还是数量的原因；推断是静默上限不够，新附件路径的静默上限已放到和总时限一样（420 秒），还没有实测过。
+| 类别 | 收的扩展名 |
+| --- | --- |
+| 原有 | txt、pdf、png |
+| 图片 | jpg、jpeg、webp、gif |
+| Office | docx、pptx |
+| 文本和代码 | md、json、py、js、ts、java、c、cpp、h、go、rs、html、css、xml、yaml、yml、sql、log |
+| 音视频 | mp3、m4a、mp4 |
+
+- 最多 10 个（网页的上限），单个 20 MiB、文本类 1 MiB、合计 40 MiB，附件不能重名。网页本身单个 100 MB、视频 2 GB，这里按保守值。
+- 类型开关在 `src/gemini/attachment-types.js`：某个类型真实上传并读对一次才填进 `types`。
+- Office 文件只放行打印机设置这一种 `.bin` 部件；嵌入对象、宏等其他部件仍拒绝。
+
+实测（2026-12-25，Ultra 账号，每个文件带一个 4 位校验码，读对才算通过）：单个 jpg；jpeg、webp、gif 一条；docx、pptx、xlsx 一条；文本和代码两条，各 10 个文件；mp3、mp4 一条；mp3、m4a 一条；png、pdf、txt 指定 `gemini-helium` 一条。每条 10–75 秒。
+
+没开放和已知限制：
+
+- XLSX、CSV、TSV：上传成功，回复读不出内容，不收。
+- WAV、MOV：没有实测，不收。接近大小上限的文件也没有实测。
+- 视频和音频放在同一条消息里，实测一次只读了视频，`processedInputs` 里音频是 `none`。分两条发。
+- 网页把视频改名为 `video_<序号>`，回答正文里可能用这个名字。只有一个视频时引用能对回原文件，多个视频时对不回。
+- 图片的矩形由模型报告，实测常不是原图像素坐标。对不上时整条的引用都丢掉（`evidenceUnavailable: true`），回答照常返回。
+- 多文件的 `followUp` 只做过离线测试。
+- 同日更早一次用 `gemini-carbon` 一条带十种类型，3 分钟没有任何输出，回读也没有这一轮，原因没查清。新附件路径的静默上限之后放到了和总时限一样（420 秒）。
 
 ## 上传
 
