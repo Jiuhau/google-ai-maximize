@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BrowserError, chatId } from './session.js';
 
@@ -45,6 +45,12 @@ export function createReceipt(home, taskId) {
     }
     return { ...attempt, externalConversationId: bound?.externalConversationId ?? attempt.externalConversationId };
   }
+  // The attempt ended with a known result and left nothing to reconcile. Its receipt goes, so a
+  // second attempt for the same task is not taken for a duplicate submission. Callers check first
+  // that nothing of the attempt is still open; see src/gemini/access/failover.js.
+  function discard() {
+    for (const suffix of ['.json', '.remote.json']) rmSync(join(dir, key + suffix), { force: true });
+  }
   function bind(id) {
     if (!chatId(id)) throw new BrowserError('Invalid remote conversation.');
     const attempt = read();
@@ -57,5 +63,5 @@ export function createReceipt(home, taskId) {
       if (error.code !== 'EEXIST' || read().externalConversationId !== id) throw error;
     }
   }
-  return { begin, bind, read };
+  return { begin, bind, discard, read };
 }
