@@ -83,7 +83,7 @@ node src/accounts-cli.js accept alpha gemini.video get --record <记录编号>
 
 | 参数 | 真实验证 |
 | --- | --- |
-| 视频 `durationSeconds: 15` | 用同样的时长码生成过一次，成片 15.000 秒、1280×720 |
+| 视频 `durationSeconds: 15` | Ultra 账号用同样的时长码生成过一次，成片 15.000 秒、1280×720。按账号限制的代码写好后又带 1 张参考图发过一次，约 15 分钟后 Google 回复容量已满，没有成片 |
 | 视频 `imageRefs` | Pro 账号附 1 张图，57 秒出片，画面就是参考图里的主体和场景；多张没有试过 |
 | 音乐 `length: standard` | Pro 账号，74 秒完成，成片 178.4 秒 |
 | 音乐 `length: short` | Pro 账号，同一句提示词，64 秒完成，成片 65.5 秒。Ultra 账号发过一次，10 分钟没有成片，当时那个账号的对话也很慢 |
