@@ -21,7 +21,7 @@ from curl_cffi.requests import AsyncSession
 from gemini_webapi import GeminiClient
 from gemini_webapi.constants import GRPC, AccountStatus, Endpoint
 from gemini_webapi.exceptions import AuthError, UsageLimitExceededError
-from gemini_webapi.types import RPCData
+from gemini_webapi.types import AvailableModel, RPCData
 from gemini_webapi.utils import (
     extract_deep_research_document, extract_deep_research_plan,
     extract_json_from_response, get_nested_value,
@@ -45,6 +45,20 @@ logger.remove()
 auth = import_module("gemini_webapi.utils.get_access_token")
 sdk = import_module("gemini_webapi.client")
 rotation = import_module("gemini_webapi.utils.rotate_1psidts")
+
+
+ULTRA = 198  # capability flag of a Google AI Ultra account
+sdk_tier = AvailableModel.compute_capacity
+
+
+def tier(tier_flags, capability_flags):
+    """(capacity, capacity_field) every request declares: the SDK's answer, except for Ultra.
+
+    SDK 2.1.1 does not know Ultra and falls back to calling it free. The web client
+    (20261218.13) declares 6 for an account with this capability.
+    """
+    known = sdk_tier(tier_flags, capability_flags)
+    return (6, 12) if known == (1, 12) and ULTRA in capability_flags else known
 
 
 def google_proxy():
@@ -295,6 +309,7 @@ async def authenticated(state):
         patch.object(auth, "_get_cookies_cache_path", lambda *a, **kw: None),
         patch.object(rotation, "_get_cookies_cache_path", lambda *a, **kw: None),
         patch.object(sdk, "save_cookies", lambda *a, **kw: None),
+        patch.object(AvailableModel, "compute_capacity", staticmethod(tier)),
     ):
         client = DirectClient(secure_1psid=state["sid"], secure_1psidts=state["timestamp"],
                               proxy=google_proxy())
