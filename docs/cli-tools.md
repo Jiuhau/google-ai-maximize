@@ -216,15 +216,15 @@ followUp 的 conversationId、expectedTurnId 取上次的 result.conversationId�
 | `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
 | `imageRefs` | 数组（每项文本） | 参考图的素材引用数组，1–10 张，合计 40 MiB |
 | `aspectRatio` | 只能是 16:9 / 9:16 | 宽:高，默认 16:9 |
-| `durationSeconds` | 整数，≥1 | 时长（秒），只能是 10（默认）或 15 |
+| `durationSeconds` | 整数，≥1 | 时长（秒），只能是 10（默认）或 15；15 只有 Ultra 账号能做 |
 | `model` | 只能是 Auto | 模型名，一般不填（Auto）；直连账号只有对话、文件分析能指定别的，见注意 |
 | `videoId` | 文本 | 结果的 result.videoId（任务没成时看 progress.videoId），不是任务号 |
 
-- `generate`：model 只能 Auto；durationSeconds 只能是 10（默认）或 15；imageRefs 是参考图，最多 10 张（合计 40 MiB），图片须是已导入素材的 ref，不收本机路径；prompt 不超过 8000 字节
+- `generate`：model 只能 Auto；durationSeconds 只能是 10（默认）或 15，15 只用 Ultra 账号，没有就不发送；imageRefs 是参考图，最多 10 张（合计 40 MiB），图片须是已导入素材的 ref，不收本机路径；prompt 不超过 8000 字节
 - `get`：直连账号按 videoId 回读成片，不重新生成；生成任务以 interrupted 结束时表示结果未定，服务会在后台继续只读回读，也可用 progress 里的 videoId 回读，不要重发
 
 ```powershell
-'{"operation":"generate","requestId":"video-001","prompt":"海浪拍打礁石","durationSeconds":15}' | node src/main.js run gemini.video - --wait
+'{"operation":"generate","requestId":"video-001","prompt":"海浪拍打礁石"}' | node src/main.js run gemini.video - --wait
 '{"operation":"get","videoId":"<result.videoId>"}' | node src/main.js run gemini.video - --wait
 ```
 

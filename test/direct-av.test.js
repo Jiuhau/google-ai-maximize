@@ -20,6 +20,7 @@ import { createTasks } from '../src/tasks.js';
 const video = 'gemini.video';
 const music = 'gemini.music';
 const identity = 'b'.repeat(64);
+const second = 'c'.repeat(64);
 const cid = 'c_media';
 
 const integer = n => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; };
@@ -60,11 +61,12 @@ const script = `
     const log = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').trim().split('\\n').map(JSON.parse) : [];
     const op = request.action === 'probe' ? 'probe' : request.input.operation === 'read' ? 'read' : 'submit';
     const files = (request.input?.files ?? []).map(name => fs.readFileSync(path.join(request.stagingDir, name), 'base64'));
-    fs.appendFileSync(logFile, JSON.stringify({ op, input: request.input, files }) + '\\n');
+    fs.appendFileSync(logFile, JSON.stringify({ op, accountId: request.accountId, input: request.input, files }) + '\\n');
     const emit = result => process.stdout.write(JSON.stringify({ ok: true, result }) + '\\n');
     if (op === 'probe') {
       const now = Date.now();
-      return emit({ identity: '${identity}', authenticated: true, model: 'Auto',
+      return emit({ identity: request.accountId === 'beta' ? '${second}' : '${identity}', authenticated: true, model: 'Auto',
+        ...(remote.models && { models: remote.models[request.accountId] }),
         capabilities: { 'gemini.chat': ['new', 'continue'], 'gemini.music': ['song', 'instrumental', 'get'],
           'gemini.video': ['generate', 'get'] },
         windows: [{ kind: '5h', remainingPercent: remote.quota }, { kind: 'week', remainingPercent: 80 }],
@@ -109,13 +111,17 @@ function fixture(t, remote = {}, options = {}) {
   update({});
   const log = () => existsSync(join(home, 'log.jsonl'))
     ? readFileSync(join(home, 'log.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
-  const account = { id: 'alpha', transport: 'gemini-webapi', identity, enabled: true, verified: {}, acceptance: {} };
-  account.verified = { [video]: ['generate', 'get'], [music]: ['song', 'instrumental', 'get'] };
-  for (const [name, ops] of Object.entries(account.verified)) {
-    for (const op of ops) account.acceptance[name + '.' + op] = {
-      binding: acceptanceBinding(account, name, op), record: 'offline', confirmedAt: new Date().toISOString() };
+  const accounts = [['alpha', identity], ...(remote.models?.beta ? [['beta', second]] : [])].map(([id, of]) =>
+    ({ id, transport: 'gemini-webapi', identity: of, enabled: true, verified: {}, acceptance: {} }));
+  const [account] = accounts;
+  for (const account of accounts) {
+    account.verified = { [video]: ['generate', 'get'], [music]: ['song', 'instrumental', 'get'] };
+    for (const [name, ops] of Object.entries(account.verified)) {
+      for (const op of ops) account.acceptance[name + '.' + op] = {
+        binding: acceptanceBinding(account, name, op), record: 'offline', confirmedAt: new Date().toISOString() };
+    }
   }
-  writeFileSync(join(home, 'accounts.json'), JSON.stringify({ accounts: [account] }));
+  writeFileSync(join(home, 'accounts.json'), JSON.stringify({ accounts }));
   const open = [];
   function boot() {
     const direct = createDirectProvider(home, {
@@ -220,8 +226,26 @@ test('music delivers MP3 with its kind, and refuses options it cannot express', 
   assert.ok(!offered.operations.includes('edit') && !offered.operations.includes('gif'));
 });
 
+test('fifteen seconds only go to an account that is offered them, and are refused unsent without one', async t => {
+  const pro = ['gemini-helium', 'gemini-neon'], ultra = [...pro, 'gemini-carbon'];
+  const film = { operation: 'generate', prompt: 'x' };
+  // Alpha comes first and has as much quota.
+  const f = fixture(t, { models: { alpha: pro, beta: ultra } });
+  const { tasks } = f.boot();
+  assert.equal((await run(tasks, video, { ...film, requestId: 'long', durationSeconds: 15 })).accountId, 'beta');
+  assert.equal(f.sends()[0].accountId, 'beta');
+  await assert.rejects(run(tasks, video, { ...film, requestId: 'named', durationSeconds: 15, accountId: 'alpha' }),
+    /UNSUPPORTED_SETTING: 15 秒视频只有 Ultra 账号能做[\s\S]*没有发送/);
+  assert.equal(f.sends().length, 1);
+  assert.equal((await run(tasks, video, { ...film, requestId: 'ten', durationSeconds: 10, accountId: 'alpha' })).status, 'succeeded');
+
+  f.update({ models: { alpha: pro, beta: pro } });
+  await assert.rejects(run(f.boot().tasks, video, { ...film, requestId: 'none', durationSeconds: 15 }), /UNSUPPORTED_SETTING/);
+  assert.equal(f.sends().length, 2);
+});
+
 test('video length, reference pictures and music length reach the worker', async t => {
-  const f = fixture(t);
+  const f = fixture(t, { models: { alpha: ['gemini-carbon'] } });
   const { tasks } = f.boot();
   const source = mkdtempSync(join(tmpdir(), 'gam-av-source-'));
   t.after(() => rmSync(source, { recursive: true, force: true }));

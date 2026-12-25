@@ -6,6 +6,10 @@ export const imageAspects = Object.freeze(['1:1', '9:16', '3:4', '4:3', '16:9'])
 export const imageSizes = Object.freeze(['1K', '2K']);
 
 export const videoSeconds = Object.freeze([10, 15]);
+// Only Ultra has the length menu. Asked by a Pro account, Google ignores the setting and makes ten
+// seconds, which costs the same as any film (2026-12-25). An Ultra account is known by its catalog.
+const ultraModel = 'gemini-carbon';
+export const secondsFor = models => models.includes(ultraModel) ? videoSeconds : [10];
 // The web client keeps ten attachments of one message and drops the rest.
 export const maxVideoImages = 10;
 export const maxVideoImageBytes = 40 * 1024 * 1024; // together, like the files of one analysis

@@ -421,7 +421,12 @@ export function createAccess(home, provider, definitions, {
   const chosen = (name, input) => input.model !== undefined && input.model !== 'Auto'
     && modelChoices[name]?.includes(input.operation);
 
+  // A film length this account is not offered: Google would ignore it and still use the quota.
+  const tooLong = (status, name, input) => name === 'gemini.video' && status.transport === 'gemini-webapi'
+    && input.durationSeconds > 10 && !status.videoSeconds?.includes(input.durationSeconds);
+
   function fits(status, name, input) {
+    if (tooLong(status, name, input)) return false;
     return input.model === undefined || status.model === input.model
       || (chosen(name, input) && status.transport === 'gemini-webapi' && status.models?.includes(input.model));
   }
@@ -474,6 +479,7 @@ export function createAccess(home, provider, definitions, {
     // With a named model: why each account that could have taken the task cannot.
     const wanted = chosen(name, input);
     const unable = [];
+    let short = false;
     const exclude = (id, why, lacks = false) => wanted && unable.push({ text: id + ': ' + why, lacks });
     for (const account of read().accounts) {
       if (target !== undefined && target !== account.id) continue;
@@ -517,6 +523,7 @@ export function createAccess(home, provider, definitions, {
       diagnostic ??= probed.map(({ status }) => probePermissionReason(status)).find(Boolean);
       for (const { account, status, ok } of probed) {
         if (ok) continue;
+        short ||= tooLong(status, name, input);
         const lacks = Boolean(status.models) && !status.models.includes(input.model);
         exclude(account.id, [status.quotaState === 'exhausted' ? '额度用完' : status.reason,
           lacks && '没有这个模型（可选 ' + ['Auto', ...status.models].join('、') + '）']
@@ -550,6 +557,10 @@ export function createAccess(home, provider, definitions, {
     }
     if (refused) throw refused;
     if (unlinked.length) throw failure(503, tasksHint(unlinked, connected(name, input.operation)));
+    if (short) {
+      throw failure(503, 'UNSUPPORTED_SETTING: ' + input.durationSeconds + ' 秒视频只有 Ultra 账号能做，现在没有能用的，没有发送。'
+        + '可以改用 10 秒' + (input.imageRefs?.length ? '；参考图要导入到 Ultra 账号' : '') + '。');
+    }
     // When every account is merely at its daily limit, that message below says it better.
     if (unable.length && (unable.some(entry => entry.lacks) || !limited.length)) {
       throw failure(503, 'MODEL_UNAVAILABLE: 现在没有账号能用模型 ' + input.model + '，没有发送。'

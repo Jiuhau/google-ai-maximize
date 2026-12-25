@@ -243,10 +243,10 @@ const guides = {
   'gemini.video': {
     time: '75–105 秒，最多等 10 分钟。',
     ids: '参考图先用 node src/assets-cli.js import <账号> <文件> 导入，拿到 ref。get 的 videoId 填结果的 result.videoId（任务 interrupted 时看 progress.videoId，服务也会在后台继续取回），只回读，不重新生成。',
-    fields: { aspectRatio: '宽:高，默认 16:9', durationSeconds: '时长（秒），只能是 10（默认）或 15',
+    fields: { aspectRatio: '宽:高，默认 16:9', durationSeconds: '时长（秒），只能是 10（默认）或 15；15 只有 Ultra 账号能做',
       imageRefs: '参考图的素材引用数组，1–10 张，合计 40 MiB' },
     examples: {
-      generate: { requestId: 'video-001', prompt: '海浪拍打礁石', durationSeconds: 15 },
+      generate: { requestId: 'video-001', prompt: '海浪拍打礁石' },
       get: { videoId: '<result.videoId>' },
     },
   },

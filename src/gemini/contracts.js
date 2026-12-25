@@ -199,7 +199,7 @@ const directParams = {
       // Published as a plain integer: some clients take enums of strings only.
       durationSeconds: positive.refine(value => videoSeconds.includes(value), '时长只能是 ' + videoSeconds.join(' 或 ') + ' 秒').optional(),
       imageRefs: refs.refine(values => values.length <= maxVideoImages, '最多 ' + maxVideoImages + ' 张参考图').optional() },
-    note: 'durationSeconds 只能是 10（默认）或 15；imageRefs 是参考图，最多 ' + maxVideoImages + ' 张（合计 40 MiB），'
+    note: 'durationSeconds 只能是 10（默认）或 15，15 只用 Ultra 账号，没有就不发送；imageRefs 是参考图，最多 ' + maxVideoImages + ' 张（合计 40 MiB），'
       + importedImage + '；prompt 不超过 8000 字节' },
   'podcast.generate': { hide: ['inputRefs', 'prompt', 'language', 'durationSeconds', 'style'],
     set: { model: auto, researchId: text }, replacesNote: true,

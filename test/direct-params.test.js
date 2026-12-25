@@ -131,7 +131,7 @@ test('media settings are published with exactly the values the web client offers
   const video = published('video', ['generate'], { direct: ['generate'] }).properties;
   assert.equal(video.durationSeconds.type, 'integer');
   assert.equal(video.durationSeconds.enum, undefined);
-  assert.match(video.operation.description, /durationSeconds 只能是 10（默认）或 15/);
+  assert.match(video.operation.description, /durationSeconds 只能是 10（默认）或 15，15 只用 Ultra 账号/);
   const base = { operation: 'generate', requestId: 'r', prompt: 'p' };
   const names = count => Array.from({ length: count }, (_, index) => 'ref-' + index);
   for (const [extra, fits] of [[{ durationSeconds: 10 }, true], [{ durationSeconds: 15 }, true], [{ durationSeconds: 12 }, false],
