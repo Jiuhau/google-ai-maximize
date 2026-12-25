@@ -12,6 +12,7 @@ import { importAsset, readLocalFile } from '../src/gemini/assets.js';
 import { published } from '../src/gemini/attachment-types.js';
 import { published as modelNames } from '../src/gemini/model-names.js';
 import { bundle, combined, material, readAttachment, verifyBundle } from '../src/gemini/attachments.js';
+import { bundleResult } from '../src/gemini/direct-find.js';
 import { definitions } from '../src/gemini/contracts.js';
 import { createDirectProvider } from '../src/gemini/direct.js';
 import { sensitivePath } from '../src/gemini/sensitive.js';
@@ -157,6 +158,24 @@ test('evidence must fit the file it names', () => {
     { file: 'b.docx', quote: 'q' }, { file: 'd.png', region: [0, 0, 99, 5], quote: 'q' }]) {
     assert.throws(() => check([bad]), JSON.stringify(bad));
   }
+});
+
+test('a region outside its image drops only that piece, among several files too', () => {
+  const materials = [{ filename: 'a.csv', kind: 'text', lines: ['h', 'v'] },
+    { filename: 'd.png', kind: 'image', width: 40, height: 20 }, { filename: 'e.jpg', kind: 'image', width: 9, height: 9 }];
+  const shape = evidence => bundleResult({ text: JSON.stringify({ answer: 'ok', evidence }), model: 'Auto',
+    externalConversationId: 'c', turnId: 't' }, materials, ['1', '2', '3']);
+  const good = { file: 'd.png', region: [0, 0, 40, 20], quote: 'in' };
+  const bad = [{ file: 'd.png', region: [0, 0, 41, 20], quote: 'out' }, { file: 'e.jpg', region: [5, 5, 5, 5], quote: 'out' }];
+  const line = { file: 'a.csv', line: 2, quote: 'v' };
+  const refs = result => [result.evidence.map(item => item.inputRef), result.evidenceUnavailable,
+    result.processedInputs.map(item => item.evidenceStatus)];
+  assert.deepEqual(refs(shape([good, line])), [['2', '1'], undefined, ['verified', 'modelReported', 'none']]);
+  assert.deepEqual(refs(shape([bad[0], good, bad[1], line])), [['2', '1'], undefined, ['verified', 'modelReported', 'none']]);
+  assert.deepEqual(refs(shape(bad)), [[], true, ['none', 'none', 'none']]);
+  // Every other kind keeps its rule: one piece that does not fit discredits the reply's evidence.
+  assert.deepEqual(refs(shape([good, { file: 'a.csv', line: 1, quote: 'v' }])), [[], true, ['none', 'none', 'none']]);
+  assert.deepEqual(refs(shape([good, { file: 'x.png', region: [0, 0, 1, 1], quote: 'q' }])), [[], true, ['none', 'none', 'none']]);
 });
 
 // A worker with real pipes: it lists each account's models and logs what it was asked to send.

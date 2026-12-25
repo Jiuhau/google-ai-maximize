@@ -33,7 +33,7 @@ export function verifyEvidence(text, material, inputRef) {
   try { value = JSON.parse(text); } catch { throw new BrowserError('Analysis reply is not valid JSON.'); }
   if (!value || typeof value.answer !== 'string' || !value.answer.trim() ||
       !Array.isArray(value.evidence) || !value.evidence.length) throw new BrowserError('Material evidence missing.');
-  const evidence = value.evidence.map(item => {
+  const evidence = value.evidence.flatMap(item => {
     if (!item || typeof item.quote !== 'string' || !item.quote.trim()) throw new BrowserError('Missing evidence quote.');
     const { kind, lines, width, height } = material;
     if (kind === 'text' && Number.isInteger(item.line) && item.line >= 1 && item.line <= lines.length &&
@@ -50,8 +50,11 @@ export function verifyEvidence(text, material, inputRef) {
         return { inputRef, region: { x, y, width: w, height: h }, quote: item.quote, status: 'modelReported' };
       }
     }
+    // Models often misjudge pixel positions: one bad region does not discredit the others.
+    if (kind === 'png') return [];
     throw new BrowserError('Material evidence inconsistent with the attached original.');
   });
+  if (!evidence.length) throw new BrowserError('Material evidence inconsistent with the attached original.');
   return { answer: value.answer, evidence };
 }
 

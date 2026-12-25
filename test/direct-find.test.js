@@ -382,6 +382,18 @@ test('result shaping drops unsafe links and spans absent from the answer', () =>
   assert.deepEqual([invented.evidence, invented.evidenceUnavailable, invented.data.answer], [[], true, 'ok']);
 });
 
+test('a region outside the image drops only that piece of evidence', () => {
+  const png = { kind: 'png', width: 100, height: 50 };
+  const shape = regions => analysisResult({ text: JSON.stringify({ answer: 'ok',
+    evidence: regions.map((region, index) => ({ region, quote: 'q' + index })) }), model: 'Auto',
+  externalConversationId: 'c', turnId: 't' }, png, 'r');
+  const seen = result => [result.evidence.map(item => item.quote), result.evidenceUnavailable,
+    result.data.answer, result.processedInputs[0].evidenceStatus];
+  assert.deepEqual(seen(shape([[0, 0, 100, 50], [10, 10, 5, 5]])), [['q0', 'q1'], undefined, 'ok', 'modelReported']);
+  assert.deepEqual(seen(shape([[90, 0, 11, 5], [10, 10, 5, 5], [0, 0, 100, 51], null])), [['q1'], undefined, 'ok', 'modelReported']);
+  assert.deepEqual(seen(shape([[90, 0, 11, 5], [0, 0, 100, 51]])), [[], true, 'ok', 'none']);
+});
+
 test('code tool output in a real reply does not leak into the answer', () => {
   // Shape of a live 2026-12-22 analysis reply: the model tried its code tool first.
   const reply = '\n\n```python?code_reference&code_event_index=1\nopen("number.png")\n\n```\n\n'
