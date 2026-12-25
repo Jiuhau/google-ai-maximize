@@ -68,6 +68,17 @@ class ModelFileTests(unittest.TestCase):
         self.assertEqual((result["model"], result["actualModel"]), ("gemini-neon", "Neon"))
         self.assertEqual(json.loads(self.wire.natives[-1][1][media.MODEL_HEADER])[4], "def")
 
+    def test_a_named_model_goes_in_the_web_layout_and_auto_does_not(self):
+        self.assertTrue(self.chat(model="gemini-neon")["ok"])
+        native, headers = self.wire.natives[-1]
+        self.assertEqual((native[49], native[30], native[68], len(native)), (None, [4, 16], 2, 99))
+        state = self.saved()
+        state.update(chats={}, requests={})
+        Vault("alpha").save(state)
+        self.assertTrue(self.chat("two")["ok"])
+        native, _ = self.wire.natives[-1]
+        self.assertNotEqual((native[30], len(native)), ([4, 16], 99))
+
     def test_auto_reports_no_extra_field_and_silence_is_not_guessed(self):
         self.assertNotIn("actualModel", self.chat()["result"])
         state = self.saved()

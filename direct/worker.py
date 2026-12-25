@@ -203,6 +203,10 @@ async def submit(client, vault, state, data, previous, models, expected,
     key = digest(data["requestId"])
     before_post = await dispatch_gate(client, vault, state, expected, key)
 
+    if chosen and rewrite is None:
+        # In the SDK's own layout, Neon and Carbon answered harmless requests with a canned
+        # refusal (Ultra, 2026-12-25). Auto keeps the request it always sent.
+        rewrite = media.rewrite_generate(media.web_layout)
     session = client.client  # the SDK drops its own reference when it closes on an error
     try:
         session.rewrite = rewrite
