@@ -144,16 +144,21 @@ export function verifyBundle(json, materials, inputRefs) {
   if (typeof value?.answer !== 'string' || !value.answer.trim()
       || !Array.isArray(value.evidence) || !value.evidence.length) throw new Error('Material evidence missing');
   const videos = materials.filter(entry => entry.kind === 'video');
-  const evidence = value.evidence.map(item => {
+  const evidence = value.evidence.flatMap(item => {
     let index = materials.findIndex(entry => entry.filename === item?.file);
     // The web app renames an attached video to video_<n>; with one video it can only be that one.
     if (index < 0 && videos.length === 1 && /^video_\d+\./.test(item?.file)
         && extensionOf(item.file) === extensionOf(videos[0].filename)) index = materials.indexOf(videos[0]);
     const place = index >= 0 && typeof item.quote === 'string' && item.quote.trim()
       && located(item, materials[index]);
-    if (!place) throw new Error('Material evidence inconsistent with the attached originals');
+    if (!place) {
+      // As in features/analyze.js, a region that does not fit its image drops only that piece.
+      if (materials[index]?.kind === 'image') return [];
+      throw new Error('Material evidence inconsistent with the attached originals');
+    }
     return { inputRef: inputRefs[index], quote: item.quote, ...place };
   });
+  if (!evidence.length) throw new Error('Material evidence inconsistent with the attached originals');
   return { answer: value.answer, evidence };
 }
 
