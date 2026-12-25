@@ -60,7 +60,7 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 - [敏感文件](#敏感文件)一律拒绝。
 - 能调用本工具的客户端可以让服务读取并上传当前用户的任意合规文件。网页版账号仍只认素材引用。
 - 路径只留在本机。发给 Google 的是文件名和内容。
-- 结果字段与网页版一致：`conversationId`、`externalConversationId`、`turnId`、`parentTurnId`、`text`、`model`、`data.answer`、`evidence`、`processedInputs`。TXT 引用逐行回核原文，PDF 页号和 PNG 矩形由模型报告。模型没按要求给出定位或定位对不上时，仍返回回答，`evidence` 为空并标记 `evidenceUnavailable: true`。
+- 结果字段与网页版一致：`conversationId`、`externalConversationId`、`turnId`、`parentTurnId`、`text`、`model`、`data.answer`、`evidence`、`processedInputs`。TXT 引用逐行回核原文，PDF 页号和 PNG 矩形由模型报告。模型没按要求给出定位或定位对不上时，仍返回回答，`evidence` 为空并标记 `evidenceUnavailable: true`。图片例外：矩形超出图片范围的只丢那一条，其余照常返回，全部对不上才标记。
 - `followUp` 传 `conversationId`、`expectedTurnId`、`prompt` 和同一组文件的 `inputRefs`（顺序可换）。文件内容变了会拒绝。
 - `language` 会作为回答语言写进消息，引用仍保留文件原文。
 - `outputFormat=table` 时要求 `answer` 写成 Markdown 表格。
@@ -102,7 +102,7 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 - WAV、MOV：没有实测，不收。接近大小上限的文件也没有实测。
 - 视频和音频放在同一条消息里，实测一次只读了视频，`processedInputs` 里音频是 `none`。分两条发。
 - 网页把视频改名为 `video_<序号>`，回答正文里可能用这个名字。只有一个视频时引用能对回原文件，多个视频时对不回。
-- 图片的矩形由模型报告，实测常不是原图像素坐标。对不上时整条的引用都丢掉（`evidenceUnavailable: true`），回答照常返回。
+- 图片的矩形由模型报告，实测常不是原图像素坐标。超出图片范围的引用会被丢掉，模型给出的全部引用仍在 `text` 里。
 - 多文件的 `followUp` 只做过离线测试。
 - 同日更早一次用 `gemini-carbon` 一条带十种类型，3 分钟没有任何输出，回读也没有这一轮，原因没查清。新附件路径的静默上限之后放到了和总时限一样（420 秒）。
 
