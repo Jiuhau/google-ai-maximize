@@ -2,10 +2,10 @@ import { createHash, randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, mkdir, open, realpath } from 'node:fs/promises';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { crc32, inflateRawSync } from 'node:zlib';
 import { accountReader } from './access/accounts.js';
 import { definitions } from './contracts.js';
+import { secretContent, sensitiveFile, sensitivePath } from './sensitive.js';
 
 export const MAX_ASSET_BYTES = 20 * 1024 * 1024;
 const MAX_METADATA_BYTES = 4096;
@@ -96,6 +96,9 @@ function officeMime(bytes, ext) {
   if (!count || count > 4096 || pos + bytes.readUInt32LE(end + 12) !== end) throw invalid();
   const start = pos;
   const names = new Set();
+  // Printer settings are ordinary page setup data that Office adds to many files. It is the one
+  // binary part let through; its bytes are still checked for an executable header below.
+  const printer = new RegExp('^' + main.split('/')[0] + '/printerSettings/printerSettings\\d{1,4}\\.bin$');
   let total = 0;
   let contentTypes;
   for (let i = 0; i < count; i++) {
@@ -113,7 +116,8 @@ function officeMime(bytes, ext) {
     const name = bytes.subarray(pos + 46, pos + 46 + length).toString('utf8');
     if (!name || name.startsWith('/') || /[\\:\p{Cc}]/u.test(name)
         || name.split('/').some(part => part === '..' || part === '.')
-        || names.has(name.toLowerCase()) || /(?:vbaProject|activex|embeddings|\.exe$|\.dll$|\.bin$|\.js$|\.vbs$|\.ps1$)/i.test(name)) throw invalid();
+        || names.has(name.toLowerCase())
+        || !printer.test(name) && /(?:vbaProject|activex|embeddings|\.exe$|\.dll$|\.bin$|\.js$|\.vbs$|\.ps1$)/i.test(name)) throw invalid();
     names.add(name.toLowerCase());
     const data = local + 30 + length + bytes.readUInt16LE(local + 28);
     if (data + compressed > start || !bytes.subarray(local + 30, local + 30 + length)
@@ -171,7 +175,7 @@ function mp4Mime(bytes, ext) {
   throw invalid();
 }
 
-function identify(filename, bytes) {
+export function identify(filename, bytes) {
   if (!filenameValid(filename) || !bytes.length || bytes.length > MAX_ASSET_BYTES) throw invalid();
   const ext = path.extname(filename).toLowerCase();
   const starts = value => bytes.subarray(0, value.length).equals(Buffer.from(value, 'latin1'));
@@ -226,7 +230,23 @@ function localSource(home, file) {
   // Reject alternate data streams and explicit parent traversal, even on the operator CLI.
   if (file.split(/[\\/]/).includes('..') || !filenameValid(path.basename(source))
       || (process.platform === 'win32' && source.slice(2).includes(':'))) throw invalid();
+  if (sensitivePath(source)) throw sensitiveFile();
   return source;
+}
+
+// An explicit local file of any name `limitFor` gives a size to, for attachments.js.
+export async function readNamedFile(home, file, limitFor) {
+  if (typeof file !== 'string' || !path.isAbsolute(file)) throw invalid();
+  const source = localSource(path.resolve(home), file);
+  const filename = path.basename(source);
+  const limit = limitFor(filename);
+  if (!limit) throw invalid();
+  return { filename, bytes: allowed(await boundedRead(source, limit)) };
+}
+
+function allowed(bytes) {
+  if (secretContent(bytes)) throw sensitiveFile();
+  return bytes;
 }
 
 export async function readLocalFile(home, file, limit = 4 * 1024 * 1024) {
@@ -234,7 +254,7 @@ export async function readLocalFile(home, file, limit = 4 * 1024 * 1024) {
   const source = localSource(path.resolve(home), file);
   const filename = path.basename(source);
   if (!/\.(txt|pdf|png)$/i.test(filename)) throw invalid();
-  const bytes = await boundedRead(source, limit);
+  const bytes = allowed(await boundedRead(source, limit));
   return { filename, mimeType: identify(filename, bytes), bytes };
 }
 
@@ -242,7 +262,7 @@ export async function importAsset(home, accountId, file) {
   home = path.resolve(home);
   const { key: accountOwner } = await owner(home, accountId);
   const source = localSource(home, file);
-  return storeAsset(home, accountOwner, path.basename(source), await boundedRead(source, MAX_ASSET_BYTES));
+  return storeAsset(home, accountOwner, path.basename(source), allowed(await boundedRead(source, MAX_ASSET_BYTES)));
 }
 
 export async function readAsset(home, accountId, ref) {
@@ -293,6 +313,8 @@ async function readDatabase(database, read) {
     try { await checkedFile(database + suffix); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
+  // Loaded on use: the file rules above are imported by modules that must not load SQLite.
+  const { DatabaseSync } = await import('node:sqlite');
   const db = new DatabaseSync(database, { readOnly: true });
   try { return read(db); } finally { db.close(); }
 }

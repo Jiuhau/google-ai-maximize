@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { published as attachments, widened } from './attachment-types.js';
+import { published as modelNames } from './model-names.js';
 
 const text = z.string().min(1).refine(value => value.trim().length > 0, '不能为空白');
 const positive = z.number().int().positive();
@@ -123,8 +125,14 @@ const operationNotes = {
   'music.get': '直连账号按 musicId 回读成片，不重新生成；生成任务以 interrupted 结束时表示结果未定，服务会在后台继续只读回读，也可用 progress 里的 musicId 回读，不要重发',
   'video.get': '直连账号按 videoId 回读成片，不重新生成；生成任务以 interrupted 结束时表示结果未定，服务会在后台继续只读回读，也可用 progress 里的 videoId 回读，不要重发',
   'research.plan': 'review 默认；auto 须 authorizationId，禁止素材及来源；review 禁 authorizationId',
-  'analyze.analyze': 'inputRefs/sourceRefs 至少一项非空；直连账号只收一个 inputRefs，可直接填本机 TXT/PDF/PNG 绝对路径',
-  'analyze.followUp': '直连账号须再次给出同一个文件的 inputRefs',
+  get 'analyze.analyze'() {
+    return widened()
+      ? 'inputRefs/sourceRefs 至少一项非空；直连账号的 inputRefs 可直接填本机文件绝对路径'
+      : 'inputRefs/sourceRefs 至少一项非空；直连账号只收一个 inputRefs，可直接填本机 TXT/PDF/PNG 绝对路径';
+  },
+  get 'analyze.followUp'() {
+    return widened() ? '直连账号须再次给出同一组文件的 inputRefs' : '直连账号须再次给出同一个文件的 inputRefs';
+  },
   'podcast.generate': 'researchId（本服务做过的调研，仅订阅直连）或 inputRefs/sourceRefs 至少一项；直连不接受其他选项，最多等 15 分钟，超过通常已经失败；interrupted 表示结果未定，服务会在后台继续只读回读，也可用 get 回读，不要重发',
   'agent.start': '直连账号最多等 30 分钟；interrupted 表示结果未定（不是完成），用 progress 里的 agentId 执行 get 或 status 回读，不要重发；直连账号停在需要确认的步骤时服务取消任务，结果是 failed',
   'image.edit': '编辑已有成品须 expectedVersionId',
@@ -139,6 +147,11 @@ const operationNotes = {
 // published schema; admission and the providers keep their own checks.
 const auto = z.literal('Auto').optional();
 const oneFile = z.array(text).length(1);
+const fileList = () => attachments.maxFiles > 1 ? z.array(text).min(1).max(attachments.maxFiles) : oneFile;
+const fileNote = () => (widened()
+  ? '文件最多 ' + attachments.maxFiles + ' 个（合计 40 MiB）：TXT、PDF、PNG' + attachments.types.map(type => '、' + type.toUpperCase()).join('')
+    + '；单个 ≤20 MiB、文本类 ≤1 MiB；表格（XLSX、CSV、TSV）读不出，不收；音频不要和视频放在同一条；'
+  : '文件限 TXT 64 KiB、PDF/PNG 4 MiB；') + '密钥、cookie、凭据和浏览器用户目录里的文件会被拒绝；';
 const upTo = max => positive.max(max).optional();
 const once = z.strictObject({ timeZone: timing.shape.timeZone, mode: z.literal('once'), runAt: instant });
 // The gateway refuses connected sources on every account.
@@ -159,9 +172,11 @@ const directParams = {
       + '直连来源没有发布日期，带 dateFrom/dateTo 时链接全部在 unverifiedSources' },
   'research.run': { ...chatModel, note: 'topic 与 requirements 合计不超过 32000 字节' },
   'research.followUp': chatModel,
-  'analyze.analyze': { set: { model: auto, inputRefs: oneFile },
-    note: '文件限 TXT 64 KiB、PDF/PNG 4 MiB；outputFormat=table 时 data.answer 是 Markdown 表格' },
-  'analyze.followUp': { set: { inputRefs: oneFile }, note: 'outputFormat=table 时 data.answer 是 Markdown 表格' },
+  // Read on every use: what attachments are switched on may differ between callers (tests).
+  'analyze.analyze': { get set() { return { model: auto, inputRefs: fileList() }; },
+    get note() { return fileNote() + 'outputFormat=table 时 data.answer 是 Markdown 表格'; } },
+  'analyze.followUp': { get set() { return { model: auto, inputRefs: fileList() }; },
+    note: 'outputFormat=table 时 data.answer 是 Markdown 表格' },
   'image.generate': { hide: ['aspectRatio', 'size'], set: { model: auto, count: oneImage },
     note: '每次 1 张；比例、尺寸要求只能写进 prompt，不保证' },
   'image.edit': { hide: ['maskRef', 'aspectRatio', 'size'], set: { count: oneImage },
@@ -192,8 +207,17 @@ const directParams = {
   'schedule.list': { hide: ['cursor'], note: '结果不分页' },
 };
 
+// The operations of subscription accounts that take a model of the account's own catalog.
+// Everything else stays on Auto: a research with a named mode is refused by Google.
+// Search too: its one live try with a named model did not search (2026-12-25).
+export const modelChoices = Object.freeze({
+  'gemini.chat': Object.freeze(['new', 'continue']),
+  'gemini.analyze': Object.freeze(['analyze', 'followUp']),
+});
+
 // Without `published` this is the whole contract. With it, `direct` names the operations that
-// only subscription accounts serve now, `mixed` those they serve alongside other accounts.
+// only subscription accounts serve now, `mixed` those they serve alongside other accounts, and
+// `models` the choices their catalogs hold.
 function view(id, name, spec, published) {
   const key = id + '.' + name;
   const note = operationNotes[key];
@@ -205,13 +229,19 @@ function view(id, name, spec, published) {
   const limit = directParams[key];
   const only = published.direct?.includes(name);
   if (!limit || !(only || published.mixed?.includes(name))) return { shape, note: base };
-  const own = [limit.set?.model && 'model 只能 Auto', limit.note].filter(Boolean).join('；');
+  // Without `published.models` (the help pages) the catalogs are unknown: any name may be theirs.
+  const models = modelChoices['gemini.' + id]?.includes(name) ? published.models : [];
+  const own = [!models ? 'model 默认 Auto，账号目录里有时还可指定 ' + modelNames.models.join('、') + '；指定时只用有这个模型的账号，没有就不发送'
+    : models.length ? 'model 可选 Auto（默认）、' + models.join('、') + '；指定时只用有这个模型的账号，没有就不发送'
+      : limit.set?.model && 'model 只能 Auto', limit.note].filter(Boolean).join('；');
   if (!only) {
     const refused = limit.hide ? '不支持 ' + limit.hide.join('/') + '；' : '限制：';
     return { shape, note: [base, '直连账号' + refused + own].filter(Boolean).join('。') };
   }
   for (const field of limit.hide ?? []) delete shape[field];
   Object.assign(shape, limit.set);
+  if (!models) shape.model = text.optional();
+  else if (models.length) shape.model = z.enum(['Auto', ...models]).optional();
   return { shape, note: [!limit.replacesNote && base, own].filter(Boolean).join('；') };
 }
 
@@ -299,7 +329,7 @@ export const definitions = [
   define('analyze', '对话调研', '分析指定文件或来源，并继续材料分析会话。', {
     analyze: op({ prompt: text, ...materials, ...modelLanguage, ...opt({ outputFormat: choice('text', 'json', 'table') }) }, requireMaterials),
     followUp: op({ conversationId: text, expectedTurnId: text, prompt: text, ...materials,
-      ...opt({ outputFormat: choice('text', 'json', 'table'), language: text }) }),
+      ...opt({ outputFormat: choice('text', 'json', 'table'), language: text, model: text }) }),
   }),
   define('image', '创作', '生成、编辑或融合图片。', {
     generate: op({ prompt: text, ...opt({ aspectRatio: ratio, size: text, count: positive, model: text }) }),

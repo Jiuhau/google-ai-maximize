@@ -30,12 +30,30 @@ $py = Join-Path (Get-Location) 'direct\.venv\Scripts\python.exe'
 
 | 操作 | 字段及结果 |
 | --- | --- |
-| `probe` | 顶层 `action`、`accountId`。先校验本地绑定和 SDK 实际认证，再调用 `quota.observe_usage(client)` 一次。返回认证状态、绑定校验值、逻辑模型 Auto、可用模型列表、聊天能力、用量与快照时间。缺少额度模块或读取失败时仍可诊断，窗口为空、自动收费状态未知。 |
+| `probe` | 顶层 `action`、`accountId`。先校验本地绑定和 SDK 实际认证，再调用 `quota.observe_usage(client)` 一次。返回认证状态、绑定校验值、逻辑模型 Auto、可指定的模型列表、聊天能力、用量与快照时间。缺少额度模块或读取失败时仍可诊断，窗口为空、自动收费状态未知。 |
 | `chat` | 顶层额外必填 `expectedIdentity`，由 Node 取已核过的账号绑定值。可带 `taskId`。在 `input` 中给出 `operation`、`requestId`、`prompt` 和可选的 `model`。未指定模型使用 Auto。`chat`、`search`、`analyze` 的 Auto 对应网页默认的「自动」模式，请求带它的模式标识（账号没有时的退回规则见[直连媒体层](direct-media.md)）。显式模型须来自本次账号的可用列表。 |
 | `new` | 不带旧会话和轮次。成功返回 `text`、`externalConversationId`（原生 cid）、`turnId`（选中候选 rcid）、`model`。Auto 不推断实际型号。 |
 | `continue` | 传回 `externalConversationId` 和 `expectedTurnId`。恢复全部 metadata，包括 cid、rid、rcid 和上下文。用 SDK 只读核对最近一轮，任何不一致均停止。 |
 | `research` | 与 `chat` 相同的顶层字段，`input.operation` 为 `plan`、`confirm` 或 `read`。前两种各发送一条消息，`read` 只读已登记的调研会话。流程见[深度调研](direct-research.md)。 |
 | `search`、`analyze` | 与 `chat` 相同的顶层字段，各发送一条消息。`analyze` 先向上传地址发一次文件。见[搜索与分析](direct-find.md)。 |
+
+## 选模型
+
+`gemini.chat` 和 `gemini.analyze` 可传 `model`。可指定的名字要同时在账号模型目录里和 `src/gemini/model-names.js` 的实测名单里，目前只有 `gemini-helium`；公布给 AI 的参数表只列这些。不传仍是 `Auto`，行为不变。
+
+- 精确匹配。目录里没有、两个模型重名分不清、指定账号没有的，发送前拒绝（`MODEL_UNAVAILABLE` 或参数校验错误，`notStarted`），不换成别的模型。「自动」模式就是 `Auto`，不另列名字。
+- 没指定账号时只在有这个模型的账号里挑，其余挑号规则不变。没有账号能用时，报错逐个写明每个账号的原因（额度用完、没有这个模型、上一次提交未决等）。
+- 结果里 `model` 和 `requestedModel` 是请求的名字，`actualModel` 是回复自己写的型号名（回复数据第 42 位，如 `Helium`）；回复里没有就是 `null`，不推断。
+- 指定模型的额度用尽按明确拒绝处理：任务失败、不留未决，也不把这个账号的工具记为当日上限。
+- 续聊不传 `model` 就是 `Auto`，不沿用上一轮的模型。
+- 搜索、深度调研和其他工具保持 `Auto`。调研带模式标识会被拒；搜索指定 `gemini-helium` 实测一次（2026-12-25），静默约 3 分钟后回复称无法联网，没有开放；其他工具没有实测。
+- 网页的思考档位没有开放：账号目录里没有对应条目，SDK 有扩展思考开关，是否生效没有验证。
+
+2026-12-25 实测：
+
+- `gemini-helium`：Pro 账号对话正常给出代码，Ultra 账号三文件分析读对，回复都写明 `Helium`。
+- `gemini-neon`、`gemini-carbon`：模型确实切过去了（回复写明 `Neon`、`Carbon`），但对简单的请求一律回套话「无法提供这方面的帮助」，两个账号、两种请求格式共 4 次都这样，原因没查清。没放进名单，指定时发送前拒绝。以后实测能正常回答，把名字加进名单即可。
+- 指定模型开的对话，续聊不传 `model` 能接上。
 
 聊天独立读取一次新额度，要求 5 小时和每周剩余量均大于零，且明确禁止自动使用超额积分。底层发出生成请求前再次检查绑定、快照有效期和当前会话，落盘未决标记。未认证返回 `LOGIN_REQUIRED`。失败统一返回固定错误文案、`remoteState` 和 `retryable=false`。
 

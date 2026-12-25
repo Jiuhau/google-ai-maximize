@@ -12,7 +12,7 @@
 
 不支持、发送前直接拒绝的参数：图片的 `size`、`aspectRatio`、`maskRef`、大于 1 的 `count`；画布和幻灯片的 `inputRefs`、`sourceRefs`。画布和幻灯片的 `language` 写进消息里要求。
 
-公布给 AI 的参数表跟着账号走：某个操作只有直连账号能做时，直连不收的参数不列出（`model` 只剩 `Auto`，数量类参数带上限）；同时有别的账号能做时照常列出，并在说明里写明直连不支持哪些。`sourceRefs` 网关对所有账号都拒绝，一律不列。定义在 `src/gemini/contracts.js` 的 `directParams`，新增参数要在那里表态，`test/direct-params.test.js` 会核对公布的参数都能走到工作进程。
+公布给 AI 的参数表跟着账号走：某个操作只有直连账号能做时，直连不收的参数不列出（`model` 只剩 `Auto`，对话和文件分析例外，见[选模型](direct-sdk.md#选模型)；数量类参数带上限）；同时有别的账号能做时照常列出，并在说明里写明直连不支持哪些。`sourceRefs` 网关对所有账号都拒绝，一律不列。定义在 `src/gemini/contracts.js` 的 `directParams`，新增参数要在那里表态，`test/direct-params.test.js` 会核对公布的参数都能走到工作进程。
 
 未注册的操作：`canvas.update`、`canvas.versions`、`slides.update`、`slides.versions`、`slides.export`。Google 没有公开的 PPTX 或 PDF 导出请求，幻灯片交付画布源码。`slideCount` 写进提示词，实际页数不同时按实际页数交付。Gemini 用了网络图片时会自己多加一页 “Image Sources”（2026-12-22 实测，要 2 页给 3 页）。页数是调用方明确要的，所以指定 `slideCount` 时提示词同时要求不另加来源、参考资料或致谢页，来源写在对应页面里；这句没有做过真实生成验证。
 

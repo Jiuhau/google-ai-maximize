@@ -304,8 +304,9 @@ test('unsupported, oversized or protected files are refused without a submission
   const refs = [
     write('a.jpg', Buffer.from([255, 216, 255, 0, 255, 217])),
     write('fake.png', 'not a png'),
-    write('big.txt', 'x'.repeat(64 * 1024 + 1)),
-    write('huge.pdf', Buffer.concat([Buffer.from('%PDF-'), Buffer.alloc(4 * 1024 * 1024), Buffer.from('%%EOF')])),
+    write('big.txt', 'x'.repeat(1024 * 1024 + 1)),
+    write('huge.pdf', Buffer.concat([Buffer.from('%PDF-'), Buffer.alloc(20 * 1024 * 1024), Buffer.from('%%EOF')])),
+    write('table.csv', 'a,b'),
     write('note.txt', 'service data', f.home),
     join(f.files, 'missing.png'),
     'shot.png',
@@ -314,7 +315,8 @@ test('unsupported, oversized or protected files are refused without a submission
   for (const [index, ref] of refs.entries()) {
     await f.refused('gemini.analyze', { operation: 'analyze', prompt: 'p', requestId: 'bad-' + index, inputRefs: [ref] });
   }
-  for (const extra of [{ inputRefs: [f.shot, write('b.png', png)] }]) {
+  const eleven = Array.from({ length: 11 }, (_, i) => write('n' + i + '.png', png));
+  for (const extra of [{ inputRefs: eleven }]) {
     await f.refused('gemini.analyze', { operation: 'analyze', prompt: 'p', requestId: JSON.stringify(extra),
       inputRefs: [f.shot], ...extra });
   }

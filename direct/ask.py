@@ -10,6 +10,7 @@ import hashlib
 import re
 from urllib.parse import urlsplit
 
+import attachments
 from research import report
 from vault import Failure, valid
 
@@ -54,13 +55,25 @@ def validate_analyze(data, state, validate_chat):
     if not isinstance(data, dict) or data.get("operation") not in ("analyze", "followUp"):
         raise invalid()
     attachment = decode(data.get("file"))
+    return analysis_turn(data, state, validate_chat, attachment[2]), attachment
+
+
+def validate_bundle(data, state, validate_chat, stage):
+    """Several files, or one of the wider types, already staged: (paths, None, digest)."""
+    if data.get("operation") not in ("analyze", "followUp") or "file" in data:
+        raise invalid()
+    paths, digest = attachments.staged(stage, data["files"])
+    return analysis_turn(data, state, validate_chat, digest), (paths, None, digest)
+
+
+def analysis_turn(data, state, validate_chat, digest):
     follow = data["operation"] == "followUp"
     previous = validate_chat(dict(data, operation="continue" if follow else "new"), state)
     # A follow-up stays inside an analysis this binding started, with the same original file.
     cid = data.get("externalConversationId")
-    if follow and (not valid(cid) or state.get("analyses", {}).get(cid) != attachment[2]):
+    if follow and (not valid(cid) or state.get("analyses", {}).get(cid) != digest):
         raise Failure("TURN_MISMATCH", "Analysis conversation or file does not match this binding.")
-    return previous, attachment
+    return previous
 
 
 def remember(digest):

@@ -171,7 +171,10 @@ export function conversations(home) {
       db.prepare('INSERT INTO conversations VALUES (?, ?, ?, ?)')
         .run(conversationId, account.id, externalConversationId, turnId);
     }
-    const data = { conversationId, externalConversationId, turnId, parentTurnId: previous?.turnId ?? null, text, model };
+    const { requestedModel, actualModel } = result;
+    const data = { conversationId, externalConversationId, turnId, parentTurnId: previous?.turnId ?? null, text, model,
+      // Only for a named model: what was asked for, and what the reply showed (null: nothing).
+      ...(requestedModel !== undefined && { requestedModel, actualModel }) };
     if (name === 'gemini.analyze') {
       Object.assign(data, analysis(input, result, refs));
       db.prepare('INSERT INTO analyses VALUES (?,?) ON CONFLICT(id) DO UPDATE SET refs=excluded.refs')

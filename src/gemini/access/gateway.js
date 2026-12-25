@@ -8,12 +8,14 @@ import { planCleanup, recordRemoval } from '../cleanup.js';
 import { permissionDiagnostic } from '../browser/session.js';
 import { requiresConsent, consumeConsent } from '../consent.js';
 import { materials, outputs, references } from './materials.js';
+import { published as modelNames } from '../model-names.js';
 import { followMedia, nextLook } from './media-follow.js';
 import { renderKeys } from '../direct/registry.js';
 import { keys } from './objects.js';
 import { longrunFollows } from '../longrun/registry.js';
 import { compare, rank } from './selection.js';
 import { quoted, toolLimitMs, toolLimitReached } from '../direct/limits.js';
+import { modelChoices } from '../contracts.js';
 import { tasksHint, tasksMark, tasksMarkMs } from '../longrun/tasks-link.js';
 
 const displayBudget = 150;
@@ -326,7 +328,7 @@ export function createAccess(home, provider, definitions, {
   // free, checks every condition again, and fails the task unsent if one no longer holds.
   async function evidence(account, name, input) {
     const usable = status => status?.supportedOperations[name]?.includes(input.operation)
-      && (input.model === undefined || status.model === input.model);
+      && fits(status, name, input);
     const blocked = () => {
       const row = stuck(account);
       return history.blocked(account)
@@ -415,9 +417,18 @@ export function createAccess(home, provider, definitions, {
     return { accounts, tools };
   }
 
+  // A model named by the caller, where one may be chosen. It decides which accounts can do the task.
+  const chosen = (name, input) => input.model !== undefined && input.model !== 'Auto'
+    && modelChoices[name]?.includes(input.operation);
+
+  function fits(status, name, input) {
+    return input.model === undefined || status.model === input.model
+      || (chosen(name, input) && status.transport === 'gemini-webapi' && status.models?.includes(input.model));
+  }
+
   function allowed(status, name, input) {
     return status.supportedOperations[name]?.includes(input.operation)
-      && (input.model === undefined || status.model === input.model)
+      && fits(status, name, input)
       && Date.parse(status.expiresAt) > Date.now();
   }
 
@@ -460,13 +471,22 @@ export function createAccess(home, provider, definitions, {
     const candidates = [];
     const limited = [];
     const unlinked = [];
+    // With a named model: why each account that could have taken the task cannot.
+    const wanted = chosen(name, input);
+    const unable = [];
+    const exclude = (id, why, lacks = false) => wanted && unable.push({ text: id + ': ' + why, lacks });
     for (const account of read().accounts) {
       if (target !== undefined && target !== account.id) continue;
-      if (!account.verified[name]?.includes(input.operation) || disabled(account)) continue;
+      if (!account.verified[name]?.includes(input.operation)) continue;
+      if (disabled(account)) { exclude(account.id, '已停用'); continue; }
       if (source && account.transport !== 'gemini-webapi') continue;
       // New work avoids a tool at its daily limit. A named account or an existing object stays put.
       const until = target === undefined && !queries.has(input.operation) && history.limitedUntil(account.id, name);
-      if (until) { limited.push(until); continue; }
+      if (until) {
+        limited.push(until);
+        exclude(account.id, '这个工具已达当日上限，' + new Date(until).toISOString() + ' 恢复');
+        continue;
+      }
       // Even a named account: it would only spend quota and create nothing.
       if (createsSchedule(name, input.operation) && history.limitedUntil(account.id, tasksMark)) {
         unlinked.push(account.id);
@@ -495,6 +515,13 @@ export function createAccess(home, provider, definitions, {
         return { account, status, ok };
       }));
       diagnostic ??= probed.map(({ status }) => probePermissionReason(status)).find(Boolean);
+      for (const { account, status, ok } of probed) {
+        if (ok) continue;
+        const lacks = Boolean(status.models) && !status.models.includes(input.model);
+        exclude(account.id, [status.quotaState === 'exhausted' ? '额度用完' : status.reason,
+          lacks && '没有这个模型（可选 ' + ['Auto', ...status.models].join('、') + '）']
+          .filter(Boolean).join('，') || '这个操作现在不可用', lacks);
+      }
       eligible.push(...probed.filter(({ ok }) => ok)
         .map(entry => ({ ...entry, ...rank(entry.status) })));
       if (eligible.some(entry => !entry.low && !waiting(entry.account.id))) break;
@@ -523,6 +550,11 @@ export function createAccess(home, provider, definitions, {
     }
     if (refused) throw refused;
     if (unlinked.length) throw failure(503, tasksHint(unlinked, connected(name, input.operation)));
+    // When every account is merely at its daily limit, that message below says it better.
+    if (unable.length && (unable.some(entry => entry.lacks) || !limited.length)) {
+      throw failure(503, 'MODEL_UNAVAILABLE: 现在没有账号能用模型 ' + input.model + '，没有发送。'
+        + unable.map(entry => entry.text).join('；'));
+    }
     throw denied ?? failure(503, limited.length
       ? 'TOOL_LIMIT: 可用账号的这个工具都已达 Gemini 当日上限，最早 ' + new Date(Math.min(...limited)).toISOString()
         + ' 恢复。指定 accountId 可以强行再试。'
@@ -878,7 +910,8 @@ export function createAccess(home, provider, definitions, {
         beforePrepare();
         followed = true;
       }
-      const finish = (result, keepPending) => history.finish({ account, previous, name, input, expectedModel: status.model,
+      const finish = (result, keepPending) => history.finish({ account, previous, name, input,
+        expectedModel: chosen(name, input) ? input.model : status.model,
         result, outputs: files, refs, origin, readOnly, taskId, keepPending });
       function checkpoint(result) {
         const { researchId } = finish(result, true);
@@ -909,7 +942,8 @@ export function createAccess(home, provider, definitions, {
           throw failure(503, diagnostic ? diagnostic + saidIn(error) + past : 'Gemini query failed');
         }
         // Google's own refusal after the send: later work for this tool goes elsewhere.
-        if (dispatched && ['QUOTA_EXHAUSTED', 'TOOL_LIMIT'].includes(error?.code)) {
+        // A named model running out says nothing about the tool, which others use on Auto.
+        if (dispatched && ['QUOTA_EXHAUSTED', 'TOOL_LIMIT'].includes(error?.code) && !chosen(name, input)) {
           history.limit(account.id, name, Date.now() + toolLimitMs);
         }
         // A known outcome needs no fetching, and an unresolved submission is followed up as such.
@@ -1286,12 +1320,21 @@ export function createAccess(home, provider, definitions, {
   function served(accounts, id, operations) {
     const direct = [];
     const mixed = [];
+    const models = new Set();
     for (const op of operations) {
       const able = accounts.filter(a => a.supportedOperations[id]?.includes(op));
-      const count = able.filter(a => a.transport === 'gemini-webapi').length;
-      if (count) (count === able.length ? direct : mixed).push(op);
+      const own = able.filter(a => a.transport === 'gemini-webapi');
+      if (own.length) (own.length === able.length ? direct : mixed).push(op);
+      if (!modelChoices[id]?.includes(op) || !own.length) continue;
+      // A model stays listed while its account is out of quota or cannot be asked, so that the
+      // request reaches account selection, which says why.
+      const known = read().accounts.filter(a => a.enabled && a.transport === 'gemini-webapi' && a.verified[id]?.includes(op));
+      for (const account of known) {
+        const status = accounts.find(a => a.id === account.id);
+        if (status) (status.models ?? modelNames.models).forEach(model => models.add(model));
+      }
     }
-    return { direct, mixed };
+    return { direct, mixed, models: [...models].sort() };
   }
 
   // Local maintenance, reached only through the service's own HTTP route: no tool or MCP call
