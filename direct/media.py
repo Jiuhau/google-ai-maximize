@@ -215,7 +215,8 @@ def validate(feature, data, state):
             or data.get("externalConversationId") is not None):
         raise bad
     files = data.get("files") or []
-    if (not isinstance(files, list) or len(files) > MAX_INPUTS or len(set(map(str, files))) != len(files)
+    if (not isinstance(files, list) or len(files) > getattr(feature, "MAX_INPUTS", MAX_INPUTS)
+            or len(set(map(str, files))) != len(files)
             or not all(isinstance(n, str) and FILE_NAME.fullmatch(n) for n in files)):
         raise bad
     if not getattr(feature, "accepts", lambda data: True)(data):

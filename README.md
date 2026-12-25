@@ -90,11 +90,11 @@ args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
 | 联网查询 `search` | `search` | 回答和来源链接；域名、日期、数量只写进提示词，不保证。[说明](docs/direct-find.md) |
 | 文件分析 `analyze` | `analyze`、`followUp` | 最多 10 个文件：TXT、PDF、图片、DOCX、PPTX、代码和文本、音视频。[说明](docs/direct-find.md) |
 | 深度调研 `research` | `run`、`followUp`、`status`、`get` | 报告正文和来源；分步审阅计划、取消、导出不支持。[说明](docs/direct-research.md) |
-| 图片 `image` | `generate`、`edit`、`blend`、`get` | 每次一张；`edit`、`blend` 只做过离线测试。[说明](docs/direct-media.md) |
+| 图片 `image` | `generate`、`edit`、`blend`、`get` | 每次一张，可选宽高比和 1K / 2K；`edit`、`blend` 只做过离线测试。[说明](docs/direct-media.md) |
 | 画布 `canvas` | `create`、`get` | 源码或文档；编辑和版本列表不支持。[说明](docs/direct-media.md) |
 | 幻灯片 `slides` | `create`、`get` | 画布源码，不是 PPTX 或 PDF。[说明](docs/direct-media.md) |
-| 视频 `video` | `generate`、`get` | MP4；编辑和 GIF 不支持。[说明](docs/direct-av.md) |
-| 音乐 `music` | `song`、`instrumental`、`get` | MP3。[说明](docs/direct-av.md) |
+| 视频 `video` | `generate`、`get` | MP4，10 或 15 秒，可附参考图；编辑和 GIF 不支持。[说明](docs/direct-av.md) |
+| 音乐 `music` | `song`、`instrumental`、`get` | MP3，可选短版或标准。[说明](docs/direct-av.md) |
 | 学习 `learning` | `storybook`、`quiz`、`flashcards`、`get` | 故事页、题目、卡片。[说明](docs/direct-learning.md) |
 | 播客 `podcast` | `generate`、`get` | **暂时关闭**（Google 端持续失败），[原因和重开命令](docs/direct-tasks.md#播客) |
 | 多步任务 `agent` | `start`、`status`、`get` | 只查询和整理信息；`start` 需[本地授权](docs/consent.md)。[说明](docs/direct-tasks.md) |

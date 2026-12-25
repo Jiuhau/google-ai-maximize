@@ -1,4 +1,5 @@
 // gemini.image over the direct worker. Edits and blends upload imported assets.
+import { chosen, imageAspects, imageSizes } from '../media-options.js';
 
 // Dimensions read from the delivered bytes, never from the reply.
 export function imageInfo(bytes) {
@@ -41,9 +42,8 @@ export default {
     : input.operation === 'blend' ? input.imageRefs : [],
   // null: the request asks for something this path cannot guarantee.
   fields(input) {
-    if (input.maskRef !== undefined || input.size !== undefined || input.aspectRatio !== undefined
-        || (input.count ?? 1) !== 1) return null;
-    return {};
+    if (input.maskRef !== undefined || (input.count ?? 1) !== 1) return null;
+    return chosen(input, { aspectRatio: imageAspects, size: imageSizes }) ?? null;
   },
   result({ input, reply, files, write, invalid }) {
     const pictures = input.count ? files.slice(0, input.count) : files;

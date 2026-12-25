@@ -51,11 +51,11 @@ def over(candidate, text):
     return marker == 2 or marker is None and gave_up(text)
 
 
-def rewrite(mode, chip, options, edit=None):
-    """Tool mode plus the composer chip and the message options the web client sends."""
+def rewrite(mode, chips, options, edit=None):
+    """Tool mode plus the composer chips and the message options the web client sends."""
     def apply(inner, headers):
         inner[45] = None  # completion is read back from the saved conversation
-        inner[55] = [[chip]]
+        inner[55] = [chips]
         message = inner[0] + [None] * (10 - len(inner[0]))
         message[1], message[6], message[9] = message[1] or 0, 0, options
         inner[0] = message

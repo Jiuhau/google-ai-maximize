@@ -199,7 +199,9 @@ export function nativeResult(name, input, result, artifacts, refs) {
       const state = name === 'gemini.video' || name === 'gemini.music' ? result.mediaState : undefined;
       if (state === undefined) return media(name, input, result, artifacts, refs);
       check(['generating', 'completed', 'failed', 'unknown', 'downloadFailed'].includes(state));
-      return { ...(state === 'completed' && media(name, input, result, artifacts, refs)),
+      // A film of another length than asked is still delivered: it is paid for, and says its own length.
+      const { durationSeconds, ...asked } = input;
+      return { ...(state === 'completed' && media(name, asked, result, artifacts, refs)),
         ...pick(result, 'mediaState turnId notice') };
     }
     case 'gemini.agent': {

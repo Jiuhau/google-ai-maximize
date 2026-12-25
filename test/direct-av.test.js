@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { acceptanceBinding, accountReader, assess } from '../src/gemini/access/accounts.js';
+import { importAsset } from '../src/gemini/assets.js';
+import { nativeResult } from '../src/gemini/access/native.js';
 import { createAccess } from '../src/gemini/access/gateway.js';
 import { followMedia } from '../src/gemini/access/media-follow.js';
 import { conversations } from '../src/gemini/access/conversations.js';
@@ -18,6 +20,7 @@ import { createTasks } from '../src/tasks.js';
 const video = 'gemini.video';
 const music = 'gemini.music';
 const identity = 'b'.repeat(64);
+const second = 'c'.repeat(64);
 const cid = 'c_media';
 
 const integer = n => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; };
@@ -36,6 +39,9 @@ function mp4() {
     box('moov', box('trak', box('tkhd', tkhd), box('mdia', box('mdhd', mdhd),
       box('hdlr', Buffer.alloc(8), Buffer.from('vide')), box('minf', table))))]);
 }
+// PNGs that differ in one byte, enough for the import check.
+const picture = shade => Buffer.concat([Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108020000', 'hex'),
+  Buffer.from([shade]), Buffer.from('0000000049454e44ae426082', 'hex')]);
 // 128 kbit/s, 44.1 kHz frames of 417 bytes, behind a small ID3v2 tag.
 function mp3(frames = 100) {
   const one = Buffer.alloc(417);
@@ -54,11 +60,13 @@ const script = `
     const remote = JSON.parse(fs.readFileSync(path.join(home, 'remote.json'), 'utf8'));
     const log = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').trim().split('\\n').map(JSON.parse) : [];
     const op = request.action === 'probe' ? 'probe' : request.input.operation === 'read' ? 'read' : 'submit';
-    fs.appendFileSync(logFile, JSON.stringify({ op, input: request.input }) + '\\n');
+    const files = (request.input?.files ?? []).map(name => fs.readFileSync(path.join(request.stagingDir, name), 'base64'));
+    fs.appendFileSync(logFile, JSON.stringify({ op, accountId: request.accountId, input: request.input, files }) + '\\n');
     const emit = result => process.stdout.write(JSON.stringify({ ok: true, result }) + '\\n');
     if (op === 'probe') {
       const now = Date.now();
-      return emit({ identity: '${identity}', authenticated: true, model: 'Auto',
+      return emit({ identity: request.accountId === 'beta' ? '${second}' : '${identity}', authenticated: true, model: 'Auto',
+        ...(remote.models && { models: remote.models[request.accountId] }),
         capabilities: { 'gemini.chat': ['new', 'continue'], 'gemini.music': ['song', 'instrumental', 'get'],
           'gemini.video': ['generate', 'get'] },
         windows: [{ kind: '5h', remainingPercent: remote.quota }, { kind: 'week', remainingPercent: 80 }],
@@ -103,13 +111,17 @@ function fixture(t, remote = {}, options = {}) {
   update({});
   const log = () => existsSync(join(home, 'log.jsonl'))
     ? readFileSync(join(home, 'log.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
-  const account = { id: 'alpha', transport: 'gemini-webapi', identity, enabled: true, verified: {}, acceptance: {} };
-  account.verified = { [video]: ['generate', 'get'], [music]: ['song', 'instrumental', 'get'] };
-  for (const [name, ops] of Object.entries(account.verified)) {
-    for (const op of ops) account.acceptance[name + '.' + op] = {
-      binding: acceptanceBinding(account, name, op), record: 'offline', confirmedAt: new Date().toISOString() };
+  const accounts = [['alpha', identity], ...(remote.models?.beta ? [['beta', second]] : [])].map(([id, of]) =>
+    ({ id, transport: 'gemini-webapi', identity: of, enabled: true, verified: {}, acceptance: {} }));
+  const [account] = accounts;
+  for (const account of accounts) {
+    account.verified = { [video]: ['generate', 'get'], [music]: ['song', 'instrumental', 'get'] };
+    for (const [name, ops] of Object.entries(account.verified)) {
+      for (const op of ops) account.acceptance[name + '.' + op] = {
+        binding: acceptanceBinding(account, name, op), record: 'offline', confirmedAt: new Date().toISOString() };
+    }
   }
-  writeFileSync(join(home, 'accounts.json'), JSON.stringify({ accounts: [account] }));
+  writeFileSync(join(home, 'accounts.json'), JSON.stringify({ accounts }));
   const open = [];
   function boot() {
     const direct = createDirectProvider(home, {
@@ -200,6 +212,9 @@ test('music delivers MP3 with its kind, and refuses options it cannot express', 
   // Not in the published schema, so admission refuses these; with a probe pending the adapter does.
   for (const [name, input] of [[music, { operation: 'song', prompt: 'x', lyrics: 'la' }],
     [music, { operation: 'instrumental', prompt: 'x', durationSeconds: 30 }],
+    [music, { operation: 'instrumental', prompt: 'x', length: 'long' }],
+    [video, { operation: 'generate', prompt: 'x', durationSeconds: 12 }],
+    [video, { operation: 'generate', prompt: 'x', imageRefs: ['never-imported'] }],
     [video, { operation: 'generate', prompt: 'x', aspectRatio: '1:1' }],
     [video, { operation: 'generate', prompt: 'x', resolution: '1080p' }]]) {
     await run(tasks, name, { ...input, requestId: JSON.stringify(input) })
@@ -209,6 +224,64 @@ test('music delivers MP3 with its kind, and refuses options it cannot express', 
   // Operations without a direct implementation are not offered at all.
   const offered = (await f.boot().access.describe()).tools.find(tool => tool.id === video);
   assert.ok(!offered.operations.includes('edit') && !offered.operations.includes('gif'));
+});
+
+test('fifteen seconds only go to an account that is offered them, and are refused unsent without one', async t => {
+  const pro = ['gemini-helium', 'gemini-neon'], ultra = [...pro, 'gemini-carbon'];
+  const film = { operation: 'generate', prompt: 'x' };
+  // Alpha comes first and has as much quota.
+  const f = fixture(t, { models: { alpha: pro, beta: ultra } });
+  const { tasks } = f.boot();
+  assert.equal((await run(tasks, video, { ...film, requestId: 'long', durationSeconds: 15 })).accountId, 'beta');
+  assert.equal(f.sends()[0].accountId, 'beta');
+  await assert.rejects(run(tasks, video, { ...film, requestId: 'named', durationSeconds: 15, accountId: 'alpha' }),
+    /UNSUPPORTED_SETTING: 15 秒视频只有 Ultra 账号能做[\s\S]*没有发送/);
+  assert.equal(f.sends().length, 1);
+  assert.equal((await run(tasks, video, { ...film, requestId: 'ten', durationSeconds: 10, accountId: 'alpha' })).status, 'succeeded');
+
+  f.update({ models: { alpha: pro, beta: pro } });
+  await assert.rejects(run(f.boot().tasks, video, { ...film, requestId: 'none', durationSeconds: 15 }), /UNSUPPORTED_SETTING/);
+  assert.equal(f.sends().length, 2);
+});
+
+test('video length, reference pictures and music length reach the worker', async t => {
+  const f = fixture(t, { models: { alpha: ['gemini-carbon'] } });
+  const { tasks } = f.boot();
+  const source = mkdtempSync(join(tmpdir(), 'gam-av-source-'));
+  t.after(() => rmSync(source, { recursive: true, force: true }));
+  const pictures = [picture(1), picture(2)];
+  const refs = [];
+  for (const [index, bytes] of pictures.entries()) {
+    writeFileSync(join(source, index + '.png'), bytes);
+    refs.push((await importAsset(f.home, 'alpha', join(source, index + '.png'))).ref);
+  }
+  writeFileSync(join(source, 'notes.txt'), '参考');
+  const notes = (await importAsset(f.home, 'alpha', join(source, 'notes.txt'))).ref;
+
+  const film = await run(tasks, video, { operation: 'generate', prompt: '推近', requestId: 'film', durationSeconds: 15, imageRefs: refs });
+  // The film that came back is 8 seconds long. It is delivered with its own length.
+  assert.deepEqual([film.status, film.result?.durationMs], ['succeeded', 8000], film.error);
+  assert.deepEqual(f.sends()[0].input, { operation: 'generate', requestId: 'film', prompt: '推近', model: 'Auto',
+    aspectRatio: '16:9', durationSeconds: 15, files: ['input-1.png', 'input-2.png'] });
+  assert.deepEqual(f.sends()[0].files, pictures.map(bytes => bytes.toString('base64')));
+  assert.deepEqual(f.leftovers(), []);
+
+  await run(tasks, video, { operation: 'generate', prompt: '推近', requestId: 'text', imageRefs: [notes] })
+    .then(task => assert.deepEqual([task.status, task.remoteState], ['failed', 'notStarted']), () => {});
+  assert.equal(f.sends().length, 1);
+
+  f.update({ bytes: mp3().toString('base64') });
+  const song = await run(tasks, music, { operation: 'song', prompt: '秋天', genre: 'jazz', length: 'short', requestId: 'song' });
+  assert.equal(song.status, 'succeeded', song.error);
+  assert.deepEqual(f.sends()[1].input, { operation: 'song', requestId: 'song', prompt: '秋天\n音乐风格：jazz。', model: 'Auto', length: 'short' });
+  await run(tasks, music, { operation: 'song', prompt: '秋天', requestId: 'plain' });
+  assert.deepEqual(f.sends()[2].input, { operation: 'song', requestId: 'plain', prompt: '秋天', model: 'Auto' });
+});
+
+test('a film found again by its request is delivered whatever its length', () => {
+  const result = { mediaState: 'completed', externalConversationId: cid, durationMs: 14960, width: 1280, height: 720, hasAudio: true };
+  const input = { operation: 'generate', prompt: 'x', durationSeconds: 15 };
+  assert.equal(nativeResult(video, input, result, [{ mimeType: 'video/mp4' }], []).durationMs, 14960);
 });
 
 test('a restarted service reads the video back instead of resending it', async t => {

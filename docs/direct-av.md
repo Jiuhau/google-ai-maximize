@@ -6,9 +6,9 @@
 
 | 工具 | `operation` | 字段 |
 | --- | --- | --- |
-| `gemini.music` | `song`（带人声）、`instrumental`（纯音乐） | `requestId`、`prompt`，可选 `model` |
+| `gemini.music` | `song`（带人声）、`instrumental`（纯音乐） | `requestId`、`prompt`，可选 `length`、`genre`、`model`，`song` 还有 `language` |
 | `gemini.music` | `get` | `musicId` |
-| `gemini.video` | `generate` | `requestId`、`prompt`，可选 `aspectRatio`（`16:9` 默认、`9:16`）、`model` |
+| `gemini.video` | `generate` | `requestId`、`prompt`，可选 `aspectRatio`（`16:9` 默认、`9:16`）、`durationSeconds`、`imageRefs`、`model` |
 | `gemini.video` | `get` | `videoId` |
 
 全部字段和示例见[字段表](cli-tools.md#geminimusic)。`prompt` 不超过 8000 字节。`model` 为 `Auto` 时用网页默认的「自动」模式，账号没有这个模式才取第一个非 lite 的 flash 模型，再没有就取列表第一个。
@@ -22,7 +22,23 @@ node src/main.js get <任务编号>
 
 结果含 `mediaState`、`musicId` 或 `videoId`、`externalConversationId`，完成后附文件（音乐 MP3，视频 MP4）。
 
-以下不支持，不注册或直接拒绝：`video.edit`、`video.gif`，以及 `durationSeconds`、`lyrics`、`resolution`、`withAudio`、`imageRefs`。`music` 的 `genre` 和歌曲的 `language` 会写进消息里要求，不保证；时长、歌词等要求写进 `prompt`。
+以下不支持，不注册或直接拒绝：`video.edit`、`video.gif`，以及视频的 `resolution`、`withAudio`，音乐的 `durationSeconds`、`lyrics`。`music` 的 `genre` 和歌曲的 `language` 会写进消息里要求，不保证；歌词等要求写进 `prompt`。
+
+## 时长和参考图
+
+三项都对应 Gemini 网页自己的菜单或附件，不填时发出的请求和没有这些参数时完全一样。
+
+| 参数 | 取值 | 不填时 |
+| --- | --- | --- |
+| 视频 `durationSeconds` | `10`、`15`（秒），`15` 只用 Ultra 账号 | 10 秒 |
+| 视频 `imageRefs` | 1–10 张图片素材的 ref，合计不超过 40 MiB | 不带参考图 |
+| 音乐 `length` | `short`（短版）、`standard`（标准） | Gemini 自己定 |
+
+- 只有 Ultra 账号的网页有视频时长菜单。Pro 账号带 15 秒的编码发过一次，Google 不理会，照出 10 秒，额度照扣（2026-12-25）。所以要 15 秒时只派给 Ultra 账号，没有能用的就报 `UNSUPPORTED_SETTING`，不发送。是不是 Ultra 看账号模型目录里有没有 `gemini-carbon`（按现有两个账号推断）。
+- 音乐没有按秒数选的开关，网页只有「短版 / 标准」两档，所以用 `length`，不用 `durationSeconds`。要具体秒数只能写进 `prompt`，不保证。
+- 参考图和改图一样先用 `node src/assets-cli.js import <账号> <文件>` 导入（PNG、JPEG、WebP、GIF，单张不超过 20 MiB），密钥、cookie 等敏感文件在导入时就会被拒。素材跟着导入的账号走，别的账号用不了。
+- 参考图最多 10 张是网页的附件上限：一次选 11 张只留下 10 张（2026-12-25）。
+- 成片长度和要求的不同时照样交付，以结果里的 `durationMs` 为准。
 
 ## 启用
 
@@ -63,7 +79,16 @@ node src/accounts-cli.js accept alpha gemini.video get --record <记录编号>
 - 纯音乐：124 秒完成（其中多次因账号被其他任务占用而等待），MP3，61.44 秒，44.1kHz 立体声，约 1.5MB。
 - 视频 16:9：57 秒完成，MP4（H.264 + AAC），1280×720，10 秒，约 8.8MB。回复流在发送后几秒就中断，靠流里的会话 ID 读回。
 
-两个文件都完整解码通过。`song`、`9:16`、服务重启后回读只有离线测试。
+2026-12-25 的时长和参考图：
+
+| 参数 | 真实验证 |
+| --- | --- |
+| 视频 `durationSeconds: 15` | Ultra 账号用同样的时长码生成过一次，成片 15.000 秒、1280×720。按账号限制的代码写好后又带 1 张参考图发过一次，约 15 分钟后 Google 回复容量已满，没有成片 |
+| 视频 `imageRefs` | Pro 账号附 1 张图，57 秒出片，画面就是参考图里的主体和场景；多张没有试过 |
+| 音乐 `length: standard` | Pro 账号，74 秒完成，成片 178.4 秒 |
+| 音乐 `length: short` | Pro 账号，同一句提示词，64 秒完成，成片 65.5 秒。Ultra 账号发过一次，10 分钟没有成片，当时那个账号的对话也很慢 |
+
+2026-12-22 的两个文件都完整解码通过。`song`、`9:16`、服务重启后回读只有离线测试。
 
 ## 实现
 

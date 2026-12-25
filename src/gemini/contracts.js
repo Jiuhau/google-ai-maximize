@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { published as attachments, widened } from './attachment-types.js';
+import { imageAspects, imageSizes, maxVideoImages, musicLengths, videoSeconds } from './media-options.js';
 import { published as modelNames } from './model-names.js';
 
 const text = z.string().min(1).refine(value => value.trim().length > 0, '不能为空白');
@@ -163,6 +164,10 @@ const chatModel = { set: { model: auto } };
 const oneImage = z.literal(1).optional();
 const onceNote = '只支持单次计划：timing.mode=once，runAt 须晚于现在 1 分钟以上且秒为 00';
 const importedImage = '图片须是已导入素材的 ref，不收本机路径';
+const imageSettings = { aspectRatio: choice(...imageAspects).optional(), size: choice(...imageSizes).optional() };
+const imageNote = '每次 1 张；aspectRatio 只收 ' + imageAspects.join('、') + '，size 只收 ' + imageSizes.join('、')
+  + '，不填由 Gemini 自己定；别的比例、尺寸只能写进 prompt，不保证';
+const musicLength = '时长用 length：short 短版、standard 标准，不填由 Gemini 自己定，要具体秒数只能写进 prompt，不保证';
 const directParams = {
   'chat.new': chatModel,
   'chat.continue': chatModel,
@@ -177,21 +182,25 @@ const directParams = {
     get note() { return fileNote() + 'outputFormat=table 时 data.answer 是 Markdown 表格'; } },
   'analyze.followUp': { get set() { return { model: auto, inputRefs: fileList() }; },
     note: 'outputFormat=table 时 data.answer 是 Markdown 表格' },
-  'image.generate': { hide: ['aspectRatio', 'size'], set: { model: auto, count: oneImage },
-    note: '每次 1 张；比例、尺寸要求只能写进 prompt，不保证' },
-  'image.edit': { hide: ['maskRef', 'aspectRatio', 'size'], set: { count: oneImage },
-    note: '每次 1 张；' + importedImage },
-  'image.blend': { hide: ['aspectRatio', 'size'], set: { model: auto, count: oneImage,
+  'image.generate': { set: { model: auto, count: oneImage, ...imageSettings }, note: imageNote },
+  'image.edit': { hide: ['maskRef'], set: { count: oneImage, ...imageSettings },
+    note: imageNote + '；' + importedImage },
+  'image.blend': { set: { model: auto, count: oneImage, ...imageSettings,
     imageRefs: refs.refine(values => values.length >= 2 && values.length <= 4, '两到四张图片') },
-    note: '每次 1 张，imageRefs 2–4 项；' + importedImage },
+    note: imageNote + '；imageRefs 2–4 项；' + importedImage },
   'canvas.create': { ...chatModel, hide: ['inputRefs'] },
   'slides.create': { ...chatModel, hide: ['inputRefs'] },
   'music.song': { ...chatModel, hide: ['lyrics', 'durationSeconds'],
-    note: 'genre/language 以提示词要求实现，不保证；歌词、时长要求只能写进 prompt；prompt 不超过 8000 字节' },
+    note: musicLength + '；genre/language 以提示词要求实现，不保证；歌词要求只能写进 prompt；prompt 不超过 8000 字节' },
   'music.instrumental': { ...chatModel, hide: ['durationSeconds'],
-    note: 'genre 以提示词要求实现，不保证；prompt 不超过 8000 字节' },
-  'video.generate': { hide: ['imageRefs', 'durationSeconds', 'resolution', 'withAudio'],
-    set: { model: auto, aspectRatio: choice('16:9', '9:16').optional() }, note: 'prompt 不超过 8000 字节' },
+    note: musicLength + '；genre 以提示词要求实现，不保证；prompt 不超过 8000 字节' },
+  'video.generate': { hide: ['resolution', 'withAudio'],
+    set: { model: auto, aspectRatio: choice('16:9', '9:16').optional(),
+      // Published as a plain integer: some clients take enums of strings only.
+      durationSeconds: positive.refine(value => videoSeconds.includes(value), '时长只能是 ' + videoSeconds.join(' 或 ') + ' 秒').optional(),
+      imageRefs: refs.refine(values => values.length <= maxVideoImages, '最多 ' + maxVideoImages + ' 张参考图').optional() },
+    note: 'durationSeconds 只能是 10（默认）或 15，15 只用 Ultra 账号，没有就不发送；imageRefs 是参考图，最多 ' + maxVideoImages + ' 张（合计 40 MiB），'
+      + importedImage + '；prompt 不超过 8000 字节' },
   'podcast.generate': { hide: ['inputRefs', 'prompt', 'language', 'durationSeconds', 'style'],
     set: { model: auto, researchId: text }, replacesNote: true,
     note: '只能用本服务做过的调研 researchId；最多等 15 分钟，超过通常已经失败；interrupted 表示结果未定，服务会在后台继续只读回读，也可用 get 回读，不要重发' },
@@ -353,8 +362,8 @@ export const definitions = [
     get: query({ videoId: text }),
   }),
   define('music', '创作', '生成歌曲或纯音乐。', {
-    song: op({ prompt: text, ...opt({ lyrics: text, language: text, genre: text, durationSeconds: positive, model: text }) }),
-    instrumental: op({ prompt: text, ...opt({ genre: text, durationSeconds: positive, model: text }) }),
+    song: op({ prompt: text, ...opt({ lyrics: text, language: text, genre: text, length: choice(...musicLengths), durationSeconds: positive, model: text }) }),
+    instrumental: op({ prompt: text, ...opt({ genre: text, length: choice(...musicLengths), durationSeconds: positive, model: text }) }),
     get: query({ musicId: text }),
   }),
   define('podcast', '创作', '基于一份深度调研报告生成音频概览；最多等 15 分钟，目前 Google 端成功率低。', {

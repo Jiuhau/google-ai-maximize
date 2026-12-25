@@ -58,6 +58,7 @@ const meanings = {
   podcastId: '结果的 result.podcastId（任务没成时看 progress.podcastId），不是任务号',
   lyrics: '歌词',
   genre: '曲风，不保证',
+  length: 'short 短版、standard 标准，不填由 Gemini 自己定',
   style: '风格',
   kind: '类型',
   title: '标题',
@@ -231,8 +232,9 @@ const guides = {
   'gemini.image': {
     time: '约 45 秒。',
     ids: '图片文件路径在 result.artifacts。改图或融合前，先用 node src/assets-cli.js import <账号> <文件> 导入素材拿到 ref。要重新下载时用 get，imageId 填结果的 result.imageId（取件失败时看报错或 progress.imageId）。',
+    fields: { aspectRatio: '宽:高，不填由 Gemini 自己定', size: '分辨率档位，不填由 Gemini 自己定' },
     examples: {
-      generate: { requestId: 'image-001', prompt: '一只在窗台上睡觉的橘猫，水彩风' },
+      generate: { requestId: 'image-001', prompt: '一只在窗台上睡觉的橘猫，水彩风', aspectRatio: '16:9', size: '2K' },
       edit: { requestId: 'image-002', imageRef: '<素材 ref>', prompt: '把背景换成夜晚' },
       blend: { requestId: 'image-003', imageRefs: ['<素材 ref 1>', '<素材 ref 2>'], prompt: '把两张图融合成一张海报' },
       get: { imageId: '<result.imageId>' },
@@ -240,7 +242,9 @@ const guides = {
   },
   'gemini.video': {
     time: '75–105 秒，最多等 10 分钟。',
-    ids: 'get 的 videoId 填结果的 result.videoId（任务 interrupted 时看 progress.videoId，服务也会在后台继续取回），只回读，不重新生成。',
+    ids: '参考图先用 node src/assets-cli.js import <账号> <文件> 导入，拿到 ref。get 的 videoId 填结果的 result.videoId（任务 interrupted 时看 progress.videoId，服务也会在后台继续取回），只回读，不重新生成。',
+    fields: { aspectRatio: '宽:高，默认 16:9', durationSeconds: '时长（秒），只能是 10（默认）或 15；15 只有 Ultra 账号能做',
+      imageRefs: '参考图的素材引用数组，1–10 张，合计 40 MiB' },
     examples: {
       generate: { requestId: 'video-001', prompt: '海浪拍打礁石' },
       get: { videoId: '<result.videoId>' },
@@ -251,7 +255,7 @@ const guides = {
     ids: 'get 的 musicId 填结果的 result.musicId（任务 interrupted 时看 progress.musicId，服务也会在后台继续取回），只回读，不重新生成。',
     examples: {
       song: { requestId: 'music-001', prompt: '一首关于秋天的短歌' },
-      instrumental: { requestId: 'music-002', prompt: '一段很短的轻松钢琴曲' },
+      instrumental: { requestId: 'music-002', prompt: '一段轻松的钢琴曲', length: 'short' },
       get: { musicId: '<result.musicId>' },
     },
   },
