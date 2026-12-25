@@ -42,7 +42,7 @@ $py = Join-Path (Get-Location) 'direct\.venv\Scripts\python.exe'
 `gemini.chat` 和 `gemini.analyze` 可传 `model`。可指定的名字要同时在账号模型目录里和 `src/gemini/model-names.js` 的实测名单里，目前只有 `gemini-helium`；公布给 AI 的参数表只列这些。不传仍是 `Auto`，行为不变。
 
 - 精确匹配。目录里没有、两个模型重名分不清、指定账号没有的，发送前拒绝（`MODEL_UNAVAILABLE` 或参数校验错误，`notStarted`），不换成别的模型。「自动」模式就是 `Auto`，不另列名字。
-- 没指定账号时只在有这个模型的账号里挑，其余挑号规则不变。
+- 没指定账号时只在有这个模型的账号里挑，其余挑号规则不变。没有账号能用时，报错逐个写明每个账号的原因（额度用完、没有这个模型、上一次提交未决等）。
 - 结果里 `model` 和 `requestedModel` 是请求的名字，`actualModel` 是回复自己写的型号名（回复数据第 42 位，如 `Helium`）；回复里没有就是 `null`，不推断。
 - 指定模型的额度用尽按明确拒绝处理：任务失败、不留未决，也不把这个账号的工具记为当日上限。
 - 续聊不传 `model` 就是 `Auto`，不沿用上一轮的模型。

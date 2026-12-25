@@ -8,6 +8,7 @@ import { planCleanup, recordRemoval } from '../cleanup.js';
 import { permissionDiagnostic } from '../browser/session.js';
 import { requiresConsent, consumeConsent } from '../consent.js';
 import { materials, outputs, references } from './materials.js';
+import { published as modelNames } from '../model-names.js';
 import { followMedia, nextLook } from './media-follow.js';
 import { renderKeys } from '../direct/registry.js';
 import { keys } from './objects.js';
@@ -470,13 +471,22 @@ export function createAccess(home, provider, definitions, {
     const candidates = [];
     const limited = [];
     const unlinked = [];
+    // With a named model: why each account that could have taken the task cannot.
+    const wanted = chosen(name, input);
+    const unable = [];
+    const exclude = (id, why, lacks = false) => wanted && unable.push({ text: id + ': ' + why, lacks });
     for (const account of read().accounts) {
       if (target !== undefined && target !== account.id) continue;
-      if (!account.verified[name]?.includes(input.operation) || disabled(account)) continue;
+      if (!account.verified[name]?.includes(input.operation)) continue;
+      if (disabled(account)) { exclude(account.id, '已停用'); continue; }
       if (source && account.transport !== 'gemini-webapi') continue;
       // New work avoids a tool at its daily limit. A named account or an existing object stays put.
       const until = target === undefined && !queries.has(input.operation) && history.limitedUntil(account.id, name);
-      if (until) { limited.push(until); continue; }
+      if (until) {
+        limited.push(until);
+        exclude(account.id, '这个工具已达当日上限，' + new Date(until).toISOString() + ' 恢复');
+        continue;
+      }
       // Even a named account: it would only spend quota and create nothing.
       if (createsSchedule(name, input.operation) && history.limitedUntil(account.id, tasksMark)) {
         unlinked.push(account.id);
@@ -497,8 +507,6 @@ export function createAccess(home, provider, definitions, {
     // weighed when the free ones leave nothing better.
     const waiting = id => Math.max(load(id).waiting, working.get(id) ?? 0);
     const eligible = [];
-    // What each account that could otherwise take the task offers instead of the named model.
-    const lacking = [];
     const crowded = new Set(candidates.filter(a => waiting(a.id)));
     for (const busy of [false, true]) {
       const probed = await Promise.all(candidates.filter(a => crowded.has(a) === busy).map(async account => {
@@ -507,10 +515,12 @@ export function createAccess(home, provider, definitions, {
         return { account, status, ok };
       }));
       diagnostic ??= probed.map(({ status }) => probePermissionReason(status)).find(Boolean);
-      if (chosen(name, input)) {
-        lacking.push(...probed.filter(({ ok, status }) => !ok && status.supportedOperations[name]?.includes(input.operation)
-          && !fits(status, name, input)).map(({ account, status }) => account.id + ': '
-          + (['Auto', ...status.models ?? []].join('、'))));
+      for (const { account, status, ok } of probed) {
+        if (ok) continue;
+        const lacks = Boolean(status.models) && !status.models.includes(input.model);
+        exclude(account.id, [status.quotaState === 'exhausted' ? '额度用完' : status.reason,
+          lacks && '没有这个模型（可选 ' + ['Auto', ...status.models].join('、') + '）']
+          .filter(Boolean).join('，') || '这个操作现在不可用', lacks);
       }
       eligible.push(...probed.filter(({ ok }) => ok)
         .map(entry => ({ ...entry, ...rank(entry.status) })));
@@ -540,8 +550,10 @@ export function createAccess(home, provider, definitions, {
     }
     if (refused) throw refused;
     if (unlinked.length) throw failure(503, tasksHint(unlinked, connected(name, input.operation)));
-    if (lacking.length && !limited.length) {
-      throw failure(503, 'MODEL_UNAVAILABLE: 没有可用账号提供模型 ' + input.model + '，没有发送。各账号可选：' + lacking.join('；'));
+    // When every account is merely at its daily limit, that message below says it better.
+    if (unable.length && (unable.some(entry => entry.lacks) || !limited.length)) {
+      throw failure(503, 'MODEL_UNAVAILABLE: 现在没有账号能用模型 ' + input.model + '，没有发送。'
+        + unable.map(entry => entry.text).join('；'));
     }
     throw denied ?? failure(503, limited.length
       ? 'TOOL_LIMIT: 可用账号的这个工具都已达 Gemini 当日上限，最早 ' + new Date(Math.min(...limited)).toISOString()
@@ -1313,7 +1325,14 @@ export function createAccess(home, provider, definitions, {
       const able = accounts.filter(a => a.supportedOperations[id]?.includes(op));
       const own = able.filter(a => a.transport === 'gemini-webapi');
       if (own.length) (own.length === able.length ? direct : mixed).push(op);
-      if (modelChoices[id]?.includes(op)) own.forEach(a => a.models?.forEach(model => models.add(model)));
+      if (!modelChoices[id]?.includes(op) || !own.length) continue;
+      // A model stays listed while its account is out of quota or cannot be asked, so that the
+      // request reaches account selection, which says why.
+      const known = read().accounts.filter(a => a.enabled && a.transport === 'gemini-webapi' && a.verified[id]?.includes(op));
+      for (const account of known) {
+        const status = accounts.find(a => a.id === account.id);
+        if (status) (status.models ?? modelNames.models).forEach(model => models.add(model));
+      }
     }
     return { direct, mixed, models: [...models].sort() };
   }

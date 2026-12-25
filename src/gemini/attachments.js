@@ -29,6 +29,10 @@ export const extensions = Object.freeze(Object.keys(kinds));
 const fileName = /^[\p{L}\p{N}_][\p{L}\p{N}\p{M} ._()[\]（）【】+,&=@'!#$%~-]{0,150}\.[a-z0-9]{1,5}$/iu;
 const refuse = message => { throw new BrowserError(message, 400); };
 
+// How executables start: Windows, ELF, Java classes and fat binaries, Mach-O either way round.
+const programHeads = ['4d5a', '7f454c46', 'cafebabe', 'cffaedfe', 'feedfacf', 'cefaedfe', 'feedface']
+  .map(head => Buffer.from(head, 'hex'));
+
 export const extensionOf = filename => path.extname(filename).slice(1).toLowerCase();
 
 export const sizeLimit = filename => kinds[extensionOf(filename)] === 'text' ? MAX_TEXT_BYTES : MAX_FILE_BYTES;
@@ -42,9 +46,14 @@ export function material(asset) {
   }
   if (secretContent(bytes)) refuse('This file holds credentials and is never uploaded.');
   if (kind === 'text') {
+    // TXT keeps every check it always had. The newer text types may start with #! or markup.
+    if (extensionOf(filename) === 'txt') {
+      try { identify(filename, bytes); } catch { refuse('Unreadable or mismatched input file.'); }
+    }
+    if (programHeads.some(head => bytes.subarray(0, head.length).equals(head))) refuse('Programs are never uploaded.');
     let text;
     try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { /* Refused below. */ }
-    if (!text?.trim() || /[\x00-\x08\x0e-\x1a\x1c-\x1f]/.test(text)) refuse('Unreadable text file.');
+    if (!text?.trim() || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) refuse('Unreadable text file.');
     return { kind, mimeType: 'text/plain', lines: text.replace(/\r\n/g, '\n').split('\n') };
   }
   let mimeType;
@@ -59,7 +68,11 @@ export function material(asset) {
 export async function readAttachment(home, file) {
   if (!widened()) return readLocalFile(home, file);
   const asset = await readNamedFile(home, file, name => kinds[extensionOf(name)] ? sizeLimit(name) : 0);
-  return { ...asset, mimeType: material(asset).mimeType };
+  // TXT, PDF and PNG pass the check they always did. What only the wider rules allow is judged
+  // by them, here or when the files are put together.
+  const mimeType = plain.includes(extensionOf(asset.filename))
+    ? identify(asset.filename, asset.bytes) : material(asset).mimeType;
+  return { ...asset, mimeType };
 }
 
 // Several files of one message: what each is, and what the worker must find in its staging.

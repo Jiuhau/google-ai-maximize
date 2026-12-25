@@ -4,6 +4,8 @@ import hashlib
 import json
 import unittest
 
+import attachments
+
 from curl_cffi.requests import AsyncSession
 from gemini_webapi.constants import Endpoint
 from unittest.mock import patch
@@ -126,6 +128,15 @@ class ModelFileTests(unittest.TestCase):
         self.assertEqual(other["error"]["code"], "TURN_MISMATCH")
         again = self.analyze(both[::-1], "three", "s3", **follow)
         self.assertEqual(again["result"]["turnId"], "rc_2", again)
+
+    def test_names_follow_the_rule_of_the_node_side(self):
+        # The same names as in test/direct-model-files.test.js. Escapes keep the combining marks.
+        for name in ("\u0e17\u0e35\u0e48.docx", "e\u0301.md", "n\u0303o (1).pdf", "图 1.png", "_a.txt"):
+            self.assertEqual(attachments.extension_of(name), name.rsplit(".", 1)[1], ascii(name))
+        for name in ("\u0301e.md", ".hidden.txt", "a;b.pdf", "..\\a.csv", "a/b.csv", "noext", "a.toolong",
+                     "《a》.pdf", "a" * 152 + ".md"):
+            self.assertIsNone(attachments.extension_of(name), ascii(name))
+        self.assertTrue(self.analyze([("\u0e17\u0e35\u0e48.docx", b"PK\x03\x04x"), ("e\u0301.md", b"# e\n")])["ok"])
 
     def test_staged_files_must_match_what_was_announced(self):
         directory, files = self.stage([("a.csv", b"1\n")])

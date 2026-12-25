@@ -7,6 +7,7 @@ matches the size and digest it was told, under the accepted names and limits.
 import hashlib
 import mimetypes
 import re
+import unicodedata
 
 from vault import Failure
 
@@ -29,7 +30,24 @@ BINARY = {
 # (.ts as video, .csv as a spreadsheet) or not at all.
 TYPES = {**{extension: "text/plain" for extension in TEXT},
          "md": "text/markdown", "csv": "text/csv", "tsv": "text/tab-separated-values", **BINARY}
-NAME = re.compile(r"\w[\w ._()\[\]（）【】+,&=@'!#$%~-]{0,150}\.([A-Za-z0-9]{1,5})")
+PUNCTUATION = frozenset(" ._()[]（）【】+,&=@'!#$%~-")
+ENDING = re.compile(r"[A-Za-z0-9]{1,5}")
+
+
+def extension_of(name):
+    """The lower-case extension of an acceptable file name, or None.
+
+    The same rule as `fileName` in attachments.js. Its letters, marks and numbers are Unicode
+    categories: `\\w` here would leave out the combining marks of Thai or decomposed accents.
+    """
+    stem, dot, extension = name.rpartition(".")
+    if not dot or not ENDING.fullmatch(extension) or not 0 < len(stem) <= 151:
+        return None
+    if stem[0] != "_" and unicodedata.category(stem[0])[0] not in "LN":
+        return None
+    if any(char not in PUNCTUATION and unicodedata.category(char)[0] not in "LMN" for char in stem[1:]):
+        return None
+    return extension.lower()
 
 
 def invalid():
@@ -44,7 +62,7 @@ def staged(stage, files):
     for index, file in enumerate(files):
         try:
             name, size, expected = file["name"], file["sizeBytes"], file["sha256"]
-            extension = NAME.fullmatch(name).group(1).lower()
+            extension = extension_of(name)
             limit = MAX_TEXT if extension in TEXT else MAX_FILE
             path = stage / str(index) / name
             if extension not in TYPES or name.lower() in names or not 0 < size <= limit:

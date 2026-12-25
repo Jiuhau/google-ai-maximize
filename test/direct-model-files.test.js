@@ -41,8 +41,16 @@ test('keys, cookies, credentials, browser profiles and service data are never up
     'C:\\u\\AppData\\Local\\google ai maximize\\a.txt', 'C:\\x\\browser-profiles\\a\\b.txt']) {
     assert.equal(sensitivePath(file), true, file);
   }
-  for (const file of ['D:\\work\\google-ai-maximize\\README.md', 'C:\\d\\report.pdf', 'C:\\d\\cookie-recipes.pdf',
-    'C:\\d\\environment.md', 'C:\\d\\keyboard.csv', 'C:\\d\\tokenizer.py', 'C:\\d\\authors.txt', 'C:\\d\\config.json']) {
+  for (const name of ['cookies (1).json', 'cookies-google.json', 'client-secret.json', 'secrets.prod.yaml',
+    'CLIENTSECRETS.JSON', 'my cookie jar.txt', 'cookie-recipes.pdf', 'myToken.yml', 'access_tokens.json',
+    'prod-credentials.yaml', 'db_password.txt', 'apiKeys.json', 'api-key.txt', 'secrets.py', 'credentials.ts',
+    'session.cookie']) {
+    assert.equal(sensitivePath('C:\\d\\' + name), true, name);
+  }
+  for (const file of ['D:\\work\\google-ai-maximize\\README.md', 'C:\\d\\report.pdf', 'C:\\d\\recipes.pdf',
+    'C:\\d\\environment.md', 'C:\\d\\keyboard.csv', 'C:\\d\\tokenizer.py', 'C:\\d\\authors.txt', 'C:\\d\\config.json',
+    'C:\\d\\tokenization-notes.md', 'C:\\d\\secretary.docx', 'C:\\d\\cookiecutter.json', 'C:\\d\\cookie.js',
+    'C:\\d\\token_bucket.go', 'C:\\d\\password-reset.ts']) {
     assert.equal(sensitivePath(file), false, file);
   }
 });
@@ -88,6 +96,51 @@ test('attachments are judged by name, size and bytes together', () => {
   assert.throws(() => bundle([]));
   assert.throws(() => bundle([asset('a.csv', '1'), asset('A.csv', '2')]), /different names/);
   assert.throws(() => bundle(Array.from({ length: 11 }, (_, i) => asset(i + '.csv', 'x'))));
+});
+
+// The same names as in direct/test_model_files.py. Escapes keep the combining marks.
+test('names with combining marks are taken, as on the worker side', () => {
+  const bytes = Buffer.from('x = 1');
+  for (const filename of ['\u0e17\u0e35\u0e48.md', 'e\u0301.md', 'n\u0303o (1).py', '图 1.md', '_a.txt']) {
+    assert.equal(material({ filename, bytes }).kind, 'text', filename);
+  }
+  for (const filename of ['\u0301e.md', '.hidden.txt', 'a;b.md', '《a》.md', 'a'.repeat(152) + '.md']) {
+    assert.throws(() => material({ filename, bytes }), filename);
+  }
+});
+
+test('a byte order mark or blank lines do not hide a cookie file', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'gam-bom-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const jar = '# Netscape HTTP Cookie File\n.a.example\tTRUE\t/\tFALSE\t0\tn\tfake\n';
+  for (const [name, content] of [['a.txt', '\uFEFF' + jar], ['b.txt', '\uFEFF\r\n  ' + jar], ['c.md', '\n\n' + jar]]) {
+    writeFileSync(join(root, name), content);
+    await assert.rejects(readAttachment(join(root, 'home'), join(root, name)), { sensitive: true }, name);
+    assert.throws(() => material({ filename: name, bytes: Buffer.from(content) }), /credentials/, name);
+  }
+});
+
+test('TXT keeps its old checks; the newer text types only refuse programs and control codes', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'gam-text-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const read = async (name, content) => {
+    writeFileSync(join(root, name), content);
+    return readAttachment(join(root, 'home'), join(root, name));
+  };
+  const markup = ['#!/bin/sh\nexit', '<html><body>x', '  <!DOCTYPE html>', '<?php x', '<script>x', '@echo off'];
+  const binary = ['MZ\x90program', '\x7fELF program', '\xca\xfe\xba\xbe x', 'a\0b', 'colour \x1b[31m', 'a\x0cb', 'a\x7fb']
+    .map(value => Buffer.from(value, 'latin1'));
+  for (const [index, content] of [...markup, ...binary].entries()) {
+    await assert.rejects(read(index + '.txt', content), String(index));
+    assert.throws(() => material({ filename: 'a.txt', bytes: Buffer.from(content) }), String(index));
+  }
+  for (const [index, content] of binary.entries()) {
+    await assert.rejects(read(index + '.py', content), String(index));
+  }
+  for (const [name, content] of [['run.py', '#!/usr/bin/env python\nprint(1)\n'], ['page.html', '<!doctype html>\n<p>x</p>\n'],
+    ['run.md', '#!/bin/sh\n'], ['a.txt', '一\t二\r\n']]) {
+    assert.equal((await read(name, content)).mimeType, 'text/plain', name);
+  }
 });
 
 test('evidence must fit the file it names', () => {
@@ -222,10 +275,29 @@ test('a model no account has, or one the named account lacks, is refused before 
   for (const extra of [{ model: 'gemini-none' }, { model: 'Neon' }, { model: 'gemini-carbon', accountId: 'alpha' }]) {
     await assert.rejects(f.run('gemini.chat', { operation: 'new', requestId: JSON.stringify(extra), prompt: 'p', ...extra }),
       // A name nobody lists is stopped by the published fields, the rest by account selection.
-      error => (extra.accountId ? /MODEL_UNAVAILABLE[\s\S]*没有发送[\s\S]*alpha: Auto/ : /model 只能是[\s\S]*未提交/).test(error.message),
+      error => (extra.accountId ? /MODEL_UNAVAILABLE[\s\S]*没有发送[\s\S]*alpha: 没有这个模型（可选 Auto、/ : /model 只能是[\s\S]*未提交/).test(error.message),
       JSON.stringify(extra));
   }
   assert.equal(f.sends().length, 0);
+});
+
+test('a refused model says why each account cannot take it', async t => {
+  const f = fixture(t);
+  f.update({ quota: { alpha: 0 }, models: { alpha: ['gemini-helium'], beta: [] } });
+  await assert.rejects(f.run('gemini.chat', { operation: 'new', requestId: 'w-1', prompt: 'p', model: 'gemini-helium' }),
+    error => /MODEL_UNAVAILABLE[\s\S]*alpha: 额度用完；beta: 没有这个模型（可选 Auto）/.test(error.message)
+      && !/alpha: [^；]*没有这个模型/.test(error.message));
+  assert.equal(f.sends().length, 0);
+});
+
+test('an unresolved submission is named as the reason, not the model', async t => {
+  const f = fixture(t, { error: { code: 'REPLY_LOST', remoteState: 'unknown' },
+    models: { alpha: ['gemini-helium'], beta: [] } });
+  const lost = await f.run('gemini.chat', { operation: 'new', requestId: 'p-1', prompt: 'p', accountId: 'alpha' });
+  assert.equal(lost.remoteState, 'unknown', JSON.stringify(lost));
+  await assert.rejects(f.run('gemini.chat', { operation: 'new', requestId: 'p-2', prompt: 'p', model: 'gemini-helium' }),
+    error => /MODEL_UNAVAILABLE[\s\S]*alpha: 账号 alpha 暂不接新的生成[\s\S]*；beta: 没有这个模型/.test(error.message));
+  assert.equal(f.sends().length, 1);
 });
 
 test('search and research stay on Auto', async t => {

@@ -71,8 +71,9 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 本机路径和 `assets-cli.js import` 都先过这一关，拒绝时说明原因（`src/gemini/sensitive.js`）：
 
 - 目录：`.ssh`、`.aws`、`.gnupg`、`.azure`、`.kube`、`.docker`、`.config\gcloud`、`.config\gh`、`gcloud` 和 GitHub CLI 的配置目录、Windows 凭据目录、浏览器用户目录（`User Data`、Firefox、Opera）、专用浏览器目录和本服务数据目录。
-- 文件名：`.env*`、`*.env`、`.netrc`、`.npmrc`、`.pypirc`、`.git-credentials`、`id_rsa*` 等私钥、`*.pem`、`*.key`、`*.pfx` 等密钥库、cookie 文件、`credentials*`、`client_secret*.json`、`auth.json`、`secrets`、`tokens`、`passwords`、`api_keys` 一类配置。
-- 内容：PEM 私钥、Netscape cookie 文件、服务账号密钥、AWS 密钥、OAuth 刷新令牌。压缩格式（Office、音视频等）看不到里面。
+- 文件名：`.env*`、`*.env`、`.netrc`、`.npmrc`、`.pypirc`、`.git-credentials`、`id_rsa*` 等私钥、`*.pem`、`*.key`、`*.pfx` 等密钥库、服务账号密钥、`auth.json` 一类配置。
+- 名字里带这些词（不分大小写，前后缀和分隔符不限）：`secret`、`credential`、`apikey`／`api_key`／`api-key` 一律拒绝；`cookie`、`token`、`password` 除了程序源码（`.py`、`.js`、`.ts` 等）也拒绝。`tokenizer`、`secretary`、`cookiecutter` 不算。只是讲这类话题的文档（如 `cookie-recipes.pdf`）也会被拒，改个名再传。
+- 内容（先去掉开头的 BOM 和空白）：PEM 私钥、Netscape cookie 文件、服务账号密钥、AWS 密钥、OAuth 刷新令牌。压缩格式（Office、音视频等）看不到里面。
 
 宁可多拒。确实要分析时，另存一份不含机密的副本。
 
@@ -91,6 +92,7 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 - 最多 10 个（网页的上限），单个 20 MiB、文本类 1 MiB、合计 40 MiB，附件不能重名。网页本身单个 100 MB、视频 2 GB，这里按保守值。
 - 类型开关在 `src/gemini/attachment-types.js`：某个类型真实上传并读对一次才填进 `types`。
 - Office 文件只放行打印机设置这一种 `.bin` 部件；嵌入对象、宏等其他部件仍拒绝。
+- 文本类必须是 UTF-8，拒绝程序文件头（MZ、ELF、Java 类、Mach-O）和 NUL、ESC、换页等控制符（带颜色码的日志要先去掉颜色码）。TXT 另按原来的检查：`#!`、`<html`、`<!doctype html`、`<?php`、`<script`、`@echo off` 开头的也拒绝；其他文本和代码类型可以这样开头。
 
 实测（2026-12-25，Ultra 账号，每个文件带一个 4 位校验码，读对才算通过）：单个 jpg；jpeg、webp、gif 一条；docx、pptx、xlsx 一条；文本和代码两条，各 10 个文件；mp3、mp4 一条；mp3、m4a 一条；png、pdf、txt 指定 `gemini-helium` 一条。每条 10–75 秒。
 
