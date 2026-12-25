@@ -13,6 +13,26 @@
 
 `GET /tools` 与 CLI 的 `tools` 返回管理清单。调用前先看 `tools --available` 或 MCP 的 `tools/list`，后者还会给出可用操作的输入结构。账号探测尚未结束时可能只返回部分工具。服务会在受理和实际执行时重新检查资格。
 
+## 在 MCP 里查任务和额度
+
+有两个只读工具，经 stdio 转接后叫 `task_get` 和 `quota_status`。它们直接返回内容，不建任务、不进任务库，也不发生成请求。和读资源、命令行 `tools` 一样，它们不受池和工具开关管（开关管的是能提交什么），所以一直在 `tools/list` 里；`GET /tools` 和 CLI 的 `tools` 不列它们。返回任务记录的工具，说明末尾都提示用 `task.get` 取结果。
+
+`task.get`
+
+| 字段 | 说明 |
+| --- | --- |
+| `id` | 必填，工具调用返回的任务 `id`（不是 `requestId`） |
+| `waitSeconds` | 可选，0 到 60。任务还在排队、执行或后台取回中时，最多等这么久再返回；不填立即返回 |
+
+返回内容和资源 `tasks:///<id>` 完全相同。等到时限任务还没结束时照样返回当时的状态，任务继续执行；等待期间只读，不发送、不重发、不取消。失败的任务也是正常返回，看 `status` 和 `error`；编号不存在才报错。
+
+`quota.status`
+
+两个字段都可选：`pool`（`gemini`、`aistudio`、`aimode`）只看一个池，`accountId` 只看一个账号。返回 `readAt` 和 `pools`，每个池有开关状态 `enabled` 和账号列表 `accounts`：
+
+- `gemini`：和 CLI 的 `tools` 用同一套账号探测和缓存。每个账号给出 `usable`（现在能不能接新的生成）、`quotaState`、`windows`（`5h` 和 `week` 的 `remainingPercent`、`resetAt`）和观测时间 `observedAt`，不能用时带 `reason`。缓存的旧数正在刷新时最多多等约 8 秒；账号正忙、到时还没刷新完就返回旧数并标 `refreshing`，以 `observedAt` 为准。单个工具的当日上限不在这两个额度里，`usable` 也不反映它。
+- `aistudio`、`aimode`：Google 不提供剩余额度，没有任何数字。只读本机记录：账号是否启用，`resting` 是否在歇，歇到什么时候（`quotaExhausted.until`、AI Mode 全池暂停的 `paused.until`、AI Studio 用不了的模型或视频 `cannot`），时间是本机时间。没有记录不代表一定还有额度。
+
 ## 聊天参数
 
 只有在清单出现对应操作后才能使用。两种操作均接受可选的 `accountId` 和 `model`。显式指定的模型必须得到账号探测结果支持。暂不接受 `title` 和 `language`。
@@ -26,7 +46,7 @@
 
 ## 任务与恢复
 
-受理成功返回任务 `id`。用 CLI 的 `get <id>`（加 `--wait` 一直等到结束）、HTTP 的 `GET /tasks/<id>` 或 MCP 资源 `tasks:///<id>` 查询。任务 ID、请求键和会话 ID 各有用途，不能互换。同账号的请求逐个发送，排队中的任务带 `queueReason` 说明在等哪个任务（订阅直连账号的只读查询 `get`、`list`、`status`、`versions` 不排队，见[直连 SDK](direct-sdk.md)），CLI、HTTP 和 MCP 看到的相同。CLI 的等待、列表和编码用法见[上手说明](cli-quickstart.md)。
+受理成功返回任务 `id`。用 CLI 的 `get <id>`（加 `--wait` 一直等到结束）、HTTP 的 `GET /tasks/<id>`、MCP 工具 `task.get` 或 MCP 资源 `tasks:///<id>` 查询。任务 ID、请求键和会话 ID 各有用途，不能互换。同账号的请求逐个发送，排队中的任务带 `queueReason` 说明在等哪个任务（订阅直连账号的只读查询 `get`、`list`、`status`、`versions` 不排队，见[直连 SDK](direct-sdk.md)），CLI、HTTP 和 MCP 看到的相同。CLI 的等待、列表和编码用法见[上手说明](cli-quickstart.md)。
 
 - `queued` 和 `running` 分别表示已排队、正在执行。要等同账号的其他任务时，排队中的任务带 `queueReason`，说明在等哪个任务、前面还有几个；它在查询时现算，不入库。`progress.phase` 为 `receiving` 表示 Google 已收下请求、正在收回复，账号已放开。`succeeded` 时读取 `result`，`failed` 时检查 `error`。
 - `cancel <id>` 可以取消尚未执行的任务。已经开始的账号任务在本地中断时可显示 `interrupted` 和 `remoteState: unknown`，此时远端结果仍需核实。手动取消过的任务（记有 `cancelledAt`）服务不再取回结果、不改状态，重启后也一样。例外是提交结果不明、账号还被占着的：后台照常只读核对以放开账号，但任务记录保持取消时的样子。

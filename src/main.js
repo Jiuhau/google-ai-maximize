@@ -39,6 +39,7 @@ async function serve() {
     { createProvider },
     { createStudioTools },
     { createAiModeTools },
+    { createQueries },
   ] = await Promise.all([
     import('node:sqlite'),
     import('./store.js'),
@@ -50,6 +51,7 @@ async function serve() {
     import('./gemini/provider.js'),
     import('./aistudio.js'),
     import('./aimode.js'),
+    import('./queries.js'),
   ]);
   const home = dataHome();
   mkdirSync(home, { recursive: true });
@@ -58,6 +60,7 @@ async function serve() {
   let store;
   let tasks;
   let gemini;
+  let queries;
   let server;
   try {
     // SQLite releases this transaction even when the process terminates unexpectedly.
@@ -75,10 +78,12 @@ async function serve() {
     store.interrupt();
     tasks = createTasks(store, home, gemini);
     tasks.watchPending();
+    queries = createQueries({ getTask: tasks.getTask, store, gemini });
     const mcp = createMcpHandler({
       listTools: tasks.listTools,
       submit: tasks.submit,
       getTask: tasks.getTask,
+      queries,
     });
     const token = randomBytes(32).toString('hex');
     server = http.createServer(createHandler({ store, tasks, mcp, token }));
@@ -110,6 +115,8 @@ async function serve() {
   } finally {
     // Stop accepting requests, settle the tasks, then close persistence and release the lock.
     try {
+      // A call that is only waiting must not hold up the shutdown.
+      queries?.close();
       const closed = server?.listening ? new Promise((resolve) => server.close(resolve)) : undefined;
       try {
         try {
