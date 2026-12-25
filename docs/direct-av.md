@@ -30,10 +30,11 @@ node src/main.js get <任务编号>
 
 | 参数 | 取值 | 不填时 |
 | --- | --- | --- |
-| 视频 `durationSeconds` | `10`、`15`（秒） | 10 秒 |
+| 视频 `durationSeconds` | `10`、`15`（秒），`15` 只用 Ultra 账号 | 10 秒 |
 | 视频 `imageRefs` | 1–10 张图片素材的 ref，合计不超过 40 MiB | 不带参考图 |
 | 音乐 `length` | `short`（短版）、`standard`（标准） | Gemini 自己定 |
 
+- 只有 Ultra 账号的网页有视频时长菜单。Pro 账号带 15 秒的编码发过一次，Google 不理会，照出 10 秒，额度照扣（2026-12-25）。所以要 15 秒时只派给 Ultra 账号，没有能用的就报 `UNSUPPORTED_SETTING`，不发送。是不是 Ultra 看账号模型目录里有没有 `gemini-carbon`（按现有两个账号推断）。
 - 音乐没有按秒数选的开关，网页只有「短版 / 标准」两档，所以用 `length`，不用 `durationSeconds`。要具体秒数只能写进 `prompt`，不保证。
 - 参考图和改图一样先用 `node src/assets-cli.js import <账号> <文件>` 导入（PNG、JPEG、WebP、GIF，单张不超过 20 MiB），密钥、cookie 等敏感文件在导入时就会被拒。素材跟着导入的账号走，别的账号用不了。
 - 参考图最多 10 张是网页的附件上限：一次选 11 张只留下 10 张（2026-12-25）。
@@ -83,9 +84,9 @@ node src/accounts-cli.js accept alpha gemini.video get --record <记录编号>
 | 参数 | 真实验证 |
 | --- | --- |
 | 视频 `durationSeconds: 15` | 用同样的时长码生成过一次，成片 15.000 秒、1280×720 |
-| 视频 `imageRefs` | 只核对过网页请求，没有真实生成过 |
-| 音乐 `length: short` | 发过一次，10 分钟没有成片，Google 那边也没有这个对话，原因没查明 |
-| 音乐 `length: standard` | 只核对过网页请求，没有真实生成过 |
+| 视频 `imageRefs` | Pro 账号附 1 张图，57 秒出片，画面就是参考图里的主体和场景；多张没有试过 |
+| 音乐 `length: standard` | Pro 账号，74 秒完成，成片 178.4 秒 |
+| 音乐 `length: short` | Pro 账号，同一句提示词，64 秒完成，成片 65.5 秒。Ultra 账号发过一次，10 分钟没有成片，当时那个账号的对话也很慢 |
 
 2026-12-22 的两个文件都完整解码通过。`song`、`9:16`、服务重启后回读只有离线测试。
 
