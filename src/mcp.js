@@ -11,7 +11,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod/v4';
 
-export function createMcpHandler({ listTools, submit, getTask }) {
+export function createMcpHandler({ listTools, submit, getTask, queries }) {
   return async function handleMcp(req, res, body) {
     if (req.method !== 'POST') {
       res.writeHead(405, { Allow: 'POST', 'Content-Type': 'application/json' });
@@ -39,10 +39,15 @@ export function createMcpHandler({ listTools, submit, getTask }) {
           'gam/replayOnly': true,
           ...(listed.probePending === true ? { 'gam/probePending': true } : {}),
         },
-        tools: listed.map(({ name, description, inputSchema }) => ({
+        tools: [
+          ...listed.map(({ name, description, inputSchema }) =>
+            ({ name, description: description + (queries?.resultHint ?? ''), inputSchema })),
+          ...(queries?.tools ?? []),
+        ].map(({ name, description, inputSchema, annotations }) => ({
           name,
           description,
           inputSchema: z.toJSONSchema(inputSchema, { io: 'input' }),
+          ...(annotations && { annotations }),
         })),
       };
     });
@@ -50,6 +55,13 @@ export function createMcpHandler({ listTools, submit, getTask }) {
     server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
       if (params.task) {
         throw new McpError(ErrorCode.InvalidParams, 'MCP task augmentation is unavailable');
+      }
+      // Lookups answer by themselves and never become a task.
+      const query = queries?.tools.find(tool => tool.name === params.name);
+      if (query) {
+        const gone = new AbortController();
+        res.once('close', () => gone.abort());
+        return query.call(params.arguments ?? {}, gone.signal);
       }
       try {
         // Admission must resolve retries before consulting the live catalog.

@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { readInput } from './cli-input.js';
 import { dataHome } from './data-home.js';
+import { unfinished as pending } from './task-state.js';
 
 const usage = [
   'tools [--available]',
@@ -22,8 +23,6 @@ const usage = [
 ].join('\n');
 
 const statuses = ['queued', 'running', 'succeeded', 'failed', 'cancelled', 'interrupted'];
-// An unknown result the service is still fetching is not the end of a task.
-const pending = task => task?.status === 'queued' || task?.status === 'running' || task?.recovery?.state === 'fetching';
 const recent = 20;
 
 function invalidCommand() {

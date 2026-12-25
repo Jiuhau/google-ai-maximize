@@ -3,7 +3,7 @@
 在 Windows 本机把自己订阅的 Gemini Apps 账号变成 AI 客户端和命令行能调的工具：对话、联网搜索、深度调研、文件分析、图片、视频、音乐、画布、幻灯片、学习资料、多步任务和一次性提醒。服务管理账号、额度、开关和任务记录，MCP、命令行、HTTP 共用同一份。
 
 - 用订阅账号直连（Gemini Apps 的网页接口），不用付费 API，不走匿名网关。额外扣费没有明确关闭、或额度读不到时不发送（AI Studio 和 AI Mode 两个池例外，见下）。
-- **新安装默认只有本地回显 `test.echo` 可用。** 每个账号的每个操作由本人验收登记后才开放，公开代码不带任何账号。
+- **新安装默认只有本地回显 `test.echo` 可用**（MCP 里另有两个只读查询 `task.get`、`quota.status`）。每个账号的每个操作由本人验收登记后才开放，公开代码不带任何账号。
 - 仅供本机个人使用。直连依赖第三方库 Gemini-API（AGPL-3.0，单独安装），Google 改版后可能失效。
 
 ## 安装
@@ -78,7 +78,7 @@ command = "node"
 args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
 ```
 
-服务要先在运行。MCP 里工具名的点号换成下划线（`gemini_chat`），可以先调 `test_echo` 试通。工具调用返回任务记录（含 `id`），结果读资源 `tasks:///<id>`；客户端读不了资源时用 `node src/main.js get <id>`。自定义数据目录、直连 Streamable HTTP 见[客户端接入](docs/stdio.md)。
+服务要先在运行。MCP 里工具名的点号换成下划线（`gemini_chat`），可以先调 `test_echo` 试通。工具调用返回任务记录（含 `id`），结果用 `task_get` 带编号取，能读资源的客户端也可以读 `tasks:///<id>`；派大任务前可以用 `quota_status` 看额度。自定义数据目录、直连 Streamable HTTP 见[客户端接入](docs/stdio.md)。
 
 ## 能力
 
@@ -116,6 +116,13 @@ args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
 第三个池是 Google 搜索的 AI Mode（`aimode.search`）：提问并返回回答和来源链接，可选模型，也能按对话标识只读取回已有对话。提问靠程序操作网页，查不到剩余次数，默认不开。[说明和开通](docs/aimode.md)
 
 另有一套网页账号（BrowserSkill 操作网页）实现，尚未通过真实账号验收，见[号池接入](docs/pool-connect.md)。
+
+MCP 里还有两个只读查询工具，直接返回内容，不建任务，也不受池和工具开关管（[说明](docs/runtime.md#在-mcp-里查任务和额度)）：
+
+| 工具 | 作用 |
+| --- | --- |
+| 查任务 `task.get` | 按任务编号查状态、结果、错误和产物，三个池都能查；可以最多等 60 秒 |
+| 看额度 `quota.status` | Gemini 网页版每个账号的 5 小时和每周剩余百分比、重置时间；AI Studio 和 AI Mode 没有数字，只列账号是否在歇 |
 
 ## 出错和收尾
 

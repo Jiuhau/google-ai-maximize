@@ -14,6 +14,8 @@ import { ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 const main = fileURLToPath(new URL('../src/main.js', import.meta.url));
 const exec = promisify(execFile);
 const requestOptions = { timeout: 5000 };
+// Listed whatever the pool and tool switches say.
+const lookups = ['task.get', 'quota.status'];
 
 async function waitFor(description, read, timeout = 10000) {
   const deadline = Date.now() + timeout;
@@ -86,7 +88,7 @@ test('CLI and MCP share tasks, artifacts and tool preferences', { timeout: 60000
   }
 
   const first = await connect();
-  assert.deepEqual(await toolNames(first), ['test.echo']);
+  assert.deepEqual(await toolNames(first), ['test.echo', ...lookups]);
 
   const text = '跨接口验证 — Hello 👋';
   const call = await first.callTool({
@@ -119,9 +121,11 @@ test('CLI and MCP share tasks, artifacts and tool preferences', { timeout: 60000
   assert.equal(resource.contents[0].uri, uri);
   assert.equal(resource.contents[0].mimeType, 'application/json');
   assert.deepEqual(JSON.parse(resource.contents[0].text), completed);
+  const looked = await second.callTool({ name: 'task.get', arguments: { id: submitted.id } }, undefined, requestOptions);
+  assert.equal(looked.content[0].text, resource.contents[0].text);
 
   async function assertUnavailable() {
-    assert.deepEqual(await toolNames(second), []);
+    assert.deepEqual(await toolNames(second), lookups);
     await assert.rejects(cli('run', 'test.echo', JSON.stringify({ text: 'disabled' })), error => {
       assert.equal(error.code, 1);
       assert.equal(error.stdout, '');
@@ -139,7 +143,7 @@ test('CLI and MCP share tasks, artifacts and tool preferences', { timeout: 60000
   await cli('pool', 'test', 'off');
   await assertUnavailable();
   await cli('pool', 'test', 'on');
-  assert.deepEqual(await toolNames(second), ['test.echo']);
+  assert.deepEqual(await toolNames(second), ['test.echo', ...lookups]);
 
   await cli('tool', 'test.echo', 'off');
   await assertUnavailable();
@@ -153,7 +157,7 @@ test('CLI and MCP share tasks, artifacts and tool preferences', { timeout: 60000
   assert.equal(echo.effective, false);
 
   await cli('tool', 'test.echo', 'on');
-  assert.deepEqual(await toolNames(second), ['test.echo']);
+  assert.deepEqual(await toolNames(second), ['test.echo', ...lookups]);
   const listed = await cli('list');
   assert.deepEqual(listed.tasks.map(({ id, tool, status }) => ({ id, tool, status })),
     [{ id: completed.id, tool: 'test.echo', status: 'succeeded' }]);
