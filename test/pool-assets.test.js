@@ -190,6 +190,27 @@ function storedZip(entries) {
   return Buffer.concat([...parts, directory, end]);
 }
 
+test('OOXML lets printer settings through and no other binary part', async t => {
+  const { home, file } = await fixture(t);
+  for (const [ext, root, main, kind] of [
+    ['docx', 'word', 'word/document.xml', 'wordprocessingml.document'],
+    ['xlsx', 'xl', 'xl/workbook.xml', 'spreadsheetml.sheet'],
+    ['pptx', 'ppt', 'ppt/presentation.xml', 'presentationml.presentation'],
+  ]) {
+    const mime = 'application/vnd.openxmlformats-officedocument.' + kind;
+    const entries = [['[Content_Types].xml', '<Types><Override PartName="/' + main + '" ContentType="' + mime + '.main+xml"/></Types>'], [main, '<root/>']];
+    const printer = root + '/printerSettings/printerSettings1.bin';
+    const accepted = storedZip([...entries, [printer, 'page setup'], [root + '/printerSettings/printerSettings12.bin', 'more']]);
+    assert.equal((await importAsset(home, 'a', await file('printer.' + ext, accepted))).mimeType, mime);
+    for (const [index, [name, content]] of [[root + '/embeddings/oleObject1.bin', 'bad'], [root + '/vbaProject.bin', 'bad'],
+      [root + '/activeX/activeX1.bin', 'bad'], [root + '/printerSettings/other.bin', 'bad'], [root + '/media/image1.bin', 'bad'],
+      ['printerSettings/printerSettings1.bin', 'bad'], [root + '/embeddings/printerSettings/printerSettings1.bin', 'bad'],
+      [printer, 'MZ program'], [printer, '\x7fELF program']].entries()) {
+      await assert.rejects(importAsset(home, 'a', await file(index + '.' + ext, storedZip([...entries, [name, content]]))), name);
+    }
+  }
+});
+
 test('OOXML distinguishes Office formats and rejects archive traversal, macros and corrupt data', async t => {
   const { home, file } = await fixture(t);
   for (const [ext, main, kind] of [

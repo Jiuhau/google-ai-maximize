@@ -96,6 +96,9 @@ function officeMime(bytes, ext) {
   if (!count || count > 4096 || pos + bytes.readUInt32LE(end + 12) !== end) throw invalid();
   const start = pos;
   const names = new Set();
+  // Printer settings are ordinary page setup data that Office adds to many files. It is the one
+  // binary part let through; its bytes are still checked for an executable header below.
+  const printer = new RegExp('^' + main.split('/')[0] + '/printerSettings/printerSettings\\d{1,4}\\.bin$');
   let total = 0;
   let contentTypes;
   for (let i = 0; i < count; i++) {
@@ -113,7 +116,8 @@ function officeMime(bytes, ext) {
     const name = bytes.subarray(pos + 46, pos + 46 + length).toString('utf8');
     if (!name || name.startsWith('/') || /[\\:\p{Cc}]/u.test(name)
         || name.split('/').some(part => part === '..' || part === '.')
-        || names.has(name.toLowerCase()) || /(?:vbaProject|activex|embeddings|\.exe$|\.dll$|\.bin$|\.js$|\.vbs$|\.ps1$)/i.test(name)) throw invalid();
+        || names.has(name.toLowerCase())
+        || !printer.test(name) && /(?:vbaProject|activex|embeddings|\.exe$|\.dll$|\.bin$|\.js$|\.vbs$|\.ps1$)/i.test(name)) throw invalid();
     names.add(name.toLowerCase());
     const data = local + 30 + length + bytes.readUInt16LE(local + 28);
     if (data + compressed > start || !bytes.subarray(local + 30, local + 30 + length)
