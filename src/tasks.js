@@ -192,8 +192,13 @@ export function createTasks(store, home, gemini) {
           writeArtifact(name, data) {
             entry.controller.signal.throwIfAborted();
             if (closed || active.get(id) !== entry) throw new Error('Task is no longer active');
-            // A later attempt writes beside the one before, never over it.
-            return saveArtifact(artifactHome, spent.length ? path.join(id, 'attempt-' + (spent.length + 1)) : id, name, data);
+            try {
+              return saveArtifact(artifactHome, id, name, data);
+            } catch (error) {
+              // A later attempt writes beside what the one before left, never over it.
+              if (error?.code !== 'EEXIST' || !spent.length) throw error;
+              return saveArtifact(artifactHome, id, 'attempt-' + (spent.length + 1) + '-' + name, data);
+            }
           },
         });
         status = 'succeeded';
@@ -219,6 +224,8 @@ export function createTasks(store, home, gemini) {
       if (closed || active.get(id) !== entry) return;
       if (spent.length) {
         fields.attempts = [...spent];
+        // An earlier attempt did reach Google: whatever became of this one, quota went.
+        if (fields.remoteState === 'notStarted') fields.remoteState = 'completed';
         if (failed) fields.error += '\n先前试过的账号：' + spent.map(item => item.accountId + '（' + item.error + '）').join('；');
       }
       // Not final either while the service is still going to fetch the result by itself.
@@ -248,6 +255,8 @@ export function createTasks(store, home, gemini) {
     }
     const accountId = binding?.accountId;
     if (typeof accountId !== 'string' || !accountId.trim() || used.includes(accountId)) return;
+    // Cancelled or closed while the account was being chosen: that decision stands.
+    if (closed || active.get(task.id) !== entry) return;
     spent.push({ accountId: task.accountId, error: message, remoteState: error.remoteState ?? 'completed',
       at: new Date().toISOString(), ...(task.progress && { progress: task.progress }) });
     entry.task = transition(task, 'queued',
@@ -551,7 +560,8 @@ export function createTasks(store, home, gemini) {
     if (!task || !['queued', 'running'].includes(task.status) || closed) return task;
     const stopped = task.accountId && task.status === 'running'
       ? transition(task, 'interrupted', { remoteState: 'unknown', retryable: false, cancelledAt: new Date().toISOString() })
-      : transition(task, 'cancelled', task.accountId ? { remoteState: 'notStarted' } : {});
+      : transition(task, 'cancelled',
+        task.accountId ? { remoteState: task.attempts?.length ? 'completed' : 'notStarted' } : {});
     const entry = active.get(id);
     if (entry) {
       active.delete(id);

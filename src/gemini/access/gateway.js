@@ -796,7 +796,7 @@ export function createAccess(home, provider, definitions, {
       if (!run.open.includes(state)) {
         const said = notice ? '（Gemini 回复：' + notice.slice(0, 300) + '）' : '';
         throw mayMove(failure(503, 'Gemini 没能完成' + run.what + said + '。没有结果，额度可能已用掉；服务不会自动重发。'
-          + run.key + '=' + id, 'completed'), switchableNotice(notice));
+          + run.key + '=' + id, 'completed'), state === 'failed' && switchableNotice(notice));
       }
       throw Object.assign(failure(503, '结果未定：' + (notice ?? '还在进行，稍后用 get 或 status 回读，不要重发。')
         + run.key + '=' + id, 'unknown'), { unsettled: true });

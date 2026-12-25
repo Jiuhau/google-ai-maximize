@@ -160,8 +160,12 @@ test('which words leave another account a chance', () => {
   assert.equal(switchableNotice('说明 failed'), true);
   assert.equal(switchableNotice(undefined), true);
   assert.equal(switchableNotice('后端系统繁忙，请稍后再试'), true);
-  assert.equal(switchableNotice('我无法为你生成这首音乐'), false);
-  assert.equal(switchableNotice('I am only a language model and cannot help with that'), false);
+  assert.equal(switchableNotice('今天的生成次数已达上限'), true);
+  for (const said of ['我无法为你生成这首音乐', 'I am only a language model and cannot help with that',
+    '我不能创作涉及真实歌手声音的音乐。', '无法生成该视频，因为它涉及公众人物。', '视频生成失败：内容不符合安全准则',
+    'Your prompt may violate our policies.', "Sorry, I can't do that."]) {
+    assert.equal(switchableNotice(said), false, said);
+  }
 });
 
 test('with the setting off a music Gemini gave up on fails where it is', async t => {
@@ -267,10 +271,15 @@ function outcomes(t, { on = true } = {}) {
   })) }));
   const sends = [];
   let answer = () => ({ externalConversationId: 'remote-1', turnId: 'turn-1', text: 'Reply', model: 'test-model' });
+  // Set by a test to keep the second account from answering until it says so.
+  let held;
   const provider = {
-    probe: ({ identity }) => ({ identity, paidFallbackDisabled: true, model: 'test-model',
-      windows: [{ kind: '5h', remainingPercent: 50 }, { kind: 'week', remainingPercent: 80 }],
-      capabilities: { [chat]: both, [agent]: ['start'] } }),
+    async probe({ id, identity }) {
+      if (id === 'b' && held) await held.promise;
+      return { identity, paidFallbackDisabled: true, model: 'test-model',
+        windows: [{ kind: '5h', remainingPercent: 50 }, { kind: 'week', remainingPercent: 80 }],
+        capabilities: { [chat]: both, [agent]: ['start'] } };
+    },
     execute(account, name, input, options) {
       sends.push({ id: account.id, name, operation: input.operation });
       options.beforeSend?.();
@@ -287,7 +296,8 @@ function outcomes(t, { on = true } = {}) {
     store.close();
     rmSync(home, { recursive: true, force: true });
   });
-  return { tasks, sends, reply: value => { answer = value; } };
+  return { tasks, sends, reply: value => { answer = value; },
+    hold: () => (held = Promise.withResolvers()) };
 }
 
 // Google ended the turn with nothing to deliver, for a reason that is not the request itself.
@@ -337,6 +347,36 @@ test('a turn that continues an existing conversation is not moved', async t => {
     conversationId: first.result.conversationId, expectedTurnId: first.result.turnId });
   assert.deepEqual([task.status, task.accountId, task.attempts], ['failed', 'a', undefined]);
   assert.deepEqual(f.sends.map(row => row.operation), ['new', 'continue']);
+});
+
+test('an attempt that was sent is never reported as if nothing had been', async t => {
+  const f = outcomes(t);
+  f.reply(account => {
+    throw Object.assign(new Error('nothing'),
+      account.id === 'a' ? { code: 'NO_DELIVERABLE', remoteState: 'completed' } : { remoteState: 'notStarted' });
+  });
+  const task = await run(f.tasks, chat, { operation: 'new', prompt: 'x', requestId: 'r' });
+  assert.deepEqual([task.status, task.accountId, task.remoteState], ['failed', 'b', 'completed']);
+  assert.deepEqual(task.attempts.map(item => item.accountId), ['a']);
+  assert.deepEqual(f.sends.map(row => row.id), ['a', 'b']);
+});
+
+test('cancelling while the next account is being chosen ends the task there', async t => {
+  const f = outcomes(t);
+  f.reply(ended('NO_DELIVERABLE'));
+  const submitted = await f.tasks.submit(chat, { operation: 'new', prompt: 'x', requestId: 'r' });
+  const gate = f.hold();
+  await until(() => f.sends.length === 1, 'The first account was never tried');
+  await delay(50);
+  f.tasks.cancel(submitted.id);
+  gate.resolve();
+  await delay(100);
+  const task = f.tasks.getTask(submitted.id);
+  assert.ok(['cancelled', 'interrupted'].includes(task.status), task.status);
+  assert.deepEqual(f.sends.map(row => row.id), ['a']);
+  // And it stays that way: nothing writes the task back into the queue afterwards.
+  await delay(100);
+  assert.equal(f.tasks.getTask(submitted.id).status, task.status);
 });
 
 test('with the setting off the very same outcomes stay where they are', async t => {
