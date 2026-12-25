@@ -30,7 +30,7 @@ def accepts(data):
 
 
 def meta(data):
-    return {}
+    return {"size": data["size"]} if data.get("size") else {}
 
 
 def rewrite(data):
@@ -54,10 +54,14 @@ def prompt(data):
     return PROMPTS[data["operation"]] + data["prompt"]
 
 
-async def fetch(client, picture):
-    """Original size through the download RPC, else the 2048 px preview."""
+async def fetch(client, picture, size=None):
+    """Original size through the download RPC, else the 2048 px preview.
+
+    The RPC doubles a 1K picture (864x1152 came back as 1728x2304, 2026-12-25), so when 1K was
+    asked for the preview is taken, which holds all of it.
+    """
     try:
-        original = await client._get_full_size_image(
+        original = size != "1K" and await client._get_full_size_image(
             picture.cid, picture.rid, picture.rcid, picture.image_id)
         if original:
             data = await media.download(client, f"{original}=d-I?alr=yes")
@@ -80,7 +84,7 @@ async def collect(ctx, turn, meta):
     files = []
     with media.downloading(client):
         for index, picture in enumerate(pictures[:4], 1):
-            data = await fetch(client, picture)
+            data = await fetch(client, picture, meta.get("size"))
             files.append(media.write_file(
                 ctx.stage, f"image-{index}.{media.image_extension(data)}", data))
     return dict(files=files)

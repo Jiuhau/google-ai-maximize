@@ -201,6 +201,16 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(result["state"], "done")
         self.assertEqual(self.wire.gets, ["https://lh3.googleusercontent.com/preview=s2048-rj"])
 
+    def test_a_1k_picture_is_delivered_as_made_also_when_read_again(self):
+        self.wire.candidate = image_candidate(1)
+        self.call("image", "generate", prompt="橘猫", requestId="one", size="1K")
+        self.call("image", "read", externalConversationId=CID, stage=self.second())
+        self.assertEqual(self.wire.gets, ["https://lh3.googleusercontent.com/preview=s2048-rj"] * 2)
+        self.state = self.enroll("beta")
+        worker.process(dict(action="image", accountId="beta", expectedIdentity=self.state["identity"],
+                            stagingDir=str(self.stage), input=dict(operation="generate", prompt="x", requestId="one", size="2K")))
+        self.assertEqual(self.wire.gets[2], "https://lh3.googleusercontent.com/original=d-I?alr=yes")
+
     def test_edit_uploads_the_staged_files_once_each(self):
         self.wire.candidate = image_candidate(1)
         for name in ("input-1.png", "input-2.png"):
