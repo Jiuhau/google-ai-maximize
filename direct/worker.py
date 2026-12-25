@@ -12,6 +12,8 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import ask
+import attachments
+import catalog
 import cleanup
 import features
 import longrun
@@ -188,7 +190,7 @@ async def dispatch_gate(client, vault, state, expected, key, mark=lambda: None):
 
 
 async def submit(client, vault, state, data, previous, models, expected,
-                 *, attachment=None, extra=None, rewrite=None):
+                 *, attachment=None, paths=None, extra=None, rewrite=None):
     """One conversation turn. `extra` marks search and analysis, which report precise causes.
 
     `rewrite` switches on a web tool in the request.
@@ -196,6 +198,7 @@ async def submit(client, vault, state, data, previous, models, expected,
     from sdk_bridge import IDLE, TIMEOUT, send_once
 
     model = data.get("model", "Auto")
+    chosen = model != "Auto"
     chat = await restore(client, previous, select_model(model, models) or media.auto_model(models))
     key = digest(data["requestId"])
     before_post = await dispatch_gate(client, vault, state, expected, key)
@@ -205,9 +208,11 @@ async def submit(client, vault, state, data, previous, models, expected,
         session.rewrite = rewrite
         try:
             output = await send_once(
-                client, chat, data["prompt"], before_post, timeout=TIMEOUT, idle=IDLE,
-                files=[attachment[1]] if attachment else None,
-                upload_name=attachment[0] if attachment else None, definite_refusal=bool(extra))
+                client, chat, data["prompt"], before_post,
+                # Several files take a while to upload before Gemini starts on them.
+                timeout=TIMEOUT + (attachments.UPLOAD_TIME if paths else 0), idle=IDLE,
+                files=paths or ([attachment[1]] if attachment else None),
+                upload_name=attachment[0] if attachment else None, definite_refusal=bool(extra) or chosen)
         finally:
             session.rewrite = None
         if not before_post.started:
@@ -221,13 +226,16 @@ async def submit(client, vault, state, data, previous, models, expected,
         state["chats"][cid] = chat.metadata
         state["requests"][key] = True
         state["pending"] = None
-        more = extra(state, cid, output, (client.candidates or {}).get(turn)) if extra else {}
+        candidate = (client.candidates or {}).get(turn)
+        more = extra(state, cid, output, candidate) if extra else {}
+        if chosen and session.answered_by:
+            more["actualModel"] = session.answered_by
         vault.save(state)
         return dict(text=output.text, externalConversationId=cid, turnId=turn, model=model, **more)
     except (Exception, asyncio.CancelledError) as exc:
         if not before_post.started:
             raise
-        if extra and isinstance(exc, Failure) and exc.error["code"] == "QUOTA_EXHAUSTED":
+        if (extra or chosen) and isinstance(exc, Failure) and exc.error["code"] == "QUOTA_EXHAUSTED":
             state["requests"][key] = True
             state["pending"] = None
             vault.save(state)
@@ -290,6 +298,9 @@ async def handle(request, limit, announce=None):
                 previous = research.validate(data, state)
             elif request["action"] == "search":
                 previous = ask.validate_search(data, state, validate_chat)
+            elif isinstance(data, dict) and "files" in data:
+                previous, attachment = ask.validate_bundle(data, state, validate_chat,
+                                                           media.staging(request.get("stagingDir")))
             else:
                 previous, attachment = ask.validate_analyze(data, state, validate_chat)
             if data.get("accountId", request["accountId"]) != request["accountId"]:
@@ -298,10 +309,11 @@ async def handle(request, limit, announce=None):
         async with authenticated_account(vault, state) as client:
             client.preparing = limit
             models = {m.model_name: m for m in client.list_models() if m.is_available and m.model_name}
+            named = catalog.selectable(client.list_models())  # what a caller may ask for
             if request["action"] == "probe":
                 sample = await usage(client, state["sid"])
                 return dict(identity=state["identity"], authenticated=True, model="Auto",
-                            models=list(models), capabilities={
+                            models=list(named), capabilities={
                                 "gemini.chat": ["new", "continue"],
                                 "gemini.research": ["run", "followUp", "status", "get"],
                                 "gemini.search": ["search"],
@@ -334,11 +346,15 @@ async def handle(request, limit, announce=None):
                 return await research.submit(
                     client, vault, state, data, record, model,
                     lambda key, mark: dispatch_gate(client, vault, state, expected, key, mark), now)
+            if data.get("model", "Auto") != "Auto":
+                select_model(data["model"], named)  # refused here, before anything leaves
             options = {}
             if request["action"] == "search":
                 options = dict(extra=ask.grounding, rewrite=media.web_tool(ask.SEARCH_TOOL))
             elif request["action"] == "analyze":
-                options = dict(attachment=attachment[:2], extra=ask.remember(attachment[2]))
+                options = dict(extra=ask.remember(attachment[2]))
+                options["paths" if "files" in data else "attachment"] = (
+                    attachment[0] if "files" in data else attachment[:2])
             return await submit(client, vault, state, data, previous, models, expected, **options)
 
 

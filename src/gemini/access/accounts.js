@@ -251,6 +251,9 @@ export function assess(account, response, registry = implemented) {
     quotaState: exhausted ? 'exhausted' : 'available', balanceState: 'reported',
     windows, checkedAt: new Date(observed).toISOString(), expiresAt: new Date(expires).toISOString(),
     supportedOperations, ...(model && { model }), ...(reason && { reason }),
+    // The models a subscription account may be asked for by name.
+    ...(direct && features.data?.model && Array.isArray(response.models)
+      && { models: response.models.filter(name => typeof name === 'string') }),
   };
 }
 

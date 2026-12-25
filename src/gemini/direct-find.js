@@ -1,5 +1,6 @@
 import { toolLimitReached } from './direct/limits.js';
 import { verifyEvidence } from './features/analyze.js';
+import { processedInputs, verifyBundle } from './attachments.js';
 
 export const search = 'gemini.search';
 export const analyze = 'gemini.analyze';
@@ -82,7 +83,7 @@ export function searchResult(answer, value, { domains, dateFrom, dateTo, maxSour
     unverifiedSources = unverifiedSources.slice(0, maxSources - kept.length);
   }
   citations = citations.filter(item => kept.some(source => source.sourceId === item.sourceId));
-  return { text, model: answer.model, externalConversationId: answer.externalConversationId,
+  return { text, model: answer.model, ...chosen(answer), externalConversationId: answer.externalConversationId,
     turnId: answer.turnId, sources: kept, citations,
     ...(unverifiedSources.length && { unverifiedSources }),
     ...((unmet || !kept.length || !citations.length) && { groundingUnavailable: true }) };
@@ -104,12 +105,32 @@ export function analysisPrompt(prompt, { kind }, language, outputFormat) {
 // Same fields as the browser analysis adapter. Evidence that cannot be located in the file
 // is dropped and flagged, never presented as checked.
 export function analysisResult(answer, material, inputRef, expectedTurnId) {
+  return analysed(answer, expectedTurnId,
+    json => verifyEvidence(json, material, inputRef),
+    checked => [{ inputRef, status: 'processed',
+      evidenceStatus: !checked ? 'none' : material.kind === 'text' ? 'verified' : 'modelReported' }]);
+}
+
+// Several files, or one of the wider types: see attachments.js.
+export function bundleResult(answer, materials, inputRefs, expectedTurnId) {
+  return analysed(answer, expectedTurnId,
+    json => verifyBundle(json, materials, inputRefs),
+    checked => processedInputs(materials, inputRefs, checked?.evidence ?? []));
+}
+
+// The requested models travel beside `model`, which stays what the task asked for.
+const chosen = ({ requestedModel, actualModel }) => ({
+  ...(requestedModel !== undefined && { requestedModel }),
+  ...(actualModel !== undefined && { actualModel }),
+});
+
+function analysed(answer, expectedTurnId, verify, processed) {
   const plain = withoutToolBlocks(answer.text) || answer.text;
   // The requested object may be fenced, with prose around it: take the last such block.
   const fenced = [...plain.matchAll(/```([^\n`]*)\n([\s\S]*?)```/g)].filter(block => /^(?:json)?\s*$/i.test(block[1]));
   const json = (fenced.at(-1)?.[2] ?? plain).trim();
   let checked;
-  try { checked = verifyEvidence(json, material, inputRef); } catch { /* Keep the answer. */ }
+  try { checked = verify(json); } catch { /* Keep the answer. */ }
   let fallback = plain;
   let text = checked ? json : plain;
   if (!checked) {
@@ -120,12 +141,11 @@ export function analysisResult(answer, material, inputRef, expectedTurnId) {
   }
   return {
     externalConversationId: answer.externalConversationId, turnId: answer.turnId,
-    parentTurnId: expectedTurnId ?? null, model: answer.model,
+    parentTurnId: expectedTurnId ?? null, model: answer.model, ...chosen(answer),
     text,
     data: { answer: checked ? checked.answer : fallback },
     evidence: checked ? checked.evidence : [],
     ...(!checked && { evidenceUnavailable: true }),
-    processedInputs: [{ inputRef, status: 'processed',
-      evidenceStatus: !checked ? 'none' : material.kind === 'text' ? 'verified' : 'modelReported' }],
+    processedInputs: processed(checked),
   };
 }

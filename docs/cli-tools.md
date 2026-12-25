@@ -51,12 +51,12 @@ run 直接给出结果；返回的 id 是任务号，可用 get <任务号> 再�
 | `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
 | `prompt` | 文本 | 要 Gemini 做什么 |
 | `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
-| `model` | 只能是 Auto | 模型名，一般不填；直连账号只能是 Auto |
+| `model` | 文本 | 模型名，一般不填（Auto）；直连账号只有对话、文件分析能指定别的，见注意 |
 | `conversationId` | 文本 | 上次结果的 result.conversationId |
 | `expectedTurnId` | 文本 | 上次结果的 result.turnId |
 
-- `new`：model 只能 Auto
-- `continue`：model 只能 Auto
+- `new`：model 默认 Auto，也可指定账号目录里的模型名（如 gemini-neon）；指定时只用有这个模型的账号，没有就不发送
+- `continue`：model 默认 Auto，也可指定账号目录里的模型名（如 gemini-neon）；指定时只用有这个模型的账号，没有就不发送
 
 ```powershell
 '{"operation":"new","requestId":"chat-001","prompt":"用一句话介绍你自己"}' | node src/main.js run gemini.chat - --wait
@@ -78,7 +78,7 @@ run 直接给出结果；返回的 id 是任务号，可用 get <任务号> 再�
 | `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
 | `query` | 文本 | 要查的问题 |
 | `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
-| `model` | 只能是 Auto | 模型名，一般不填；直连账号只能是 Auto |
+| `model` | 只能是 Auto | 模型名，一般不填（Auto）；直连账号只有对话、文件分析能指定别的，见注意 |
 | `language` | 文本 | 希望的回答语言，不保证 |
 | `domains` | 数组（每项文本） | 只要这些网站，如 ["microsoft.com"]，不保证 |
 | `dateFrom` | 文本 | 起始日期 YYYY-MM-DD，不保证 |
@@ -110,7 +110,7 @@ get、status、followUp 的 researchId 填 result.researchId（还在跑时看 p
 | `topic` | 文本 | 调研主题 |
 | `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
 | `requirements` | 文本 | 对报告的额外要求 |
-| `model` | 只能是 Auto | 模型名，一般不填；直连账号只能是 Auto |
+| `model` | 只能是 Auto | 模型名，一般不填（Auto）；直连账号只有对话、文件分析能指定别的，见注意 |
 | `researchId` | 文本 | 调研结果的 result.researchId（还在跑时看 progress.researchId），不是任务号 |
 | `expectedTurnId` | 文本 | 上次结果的 result.turnId |
 | `prompt` | 文本 | 要 Gemini 做什么 |
@@ -137,7 +137,7 @@ followUp 的 conversationId、expectedTurnId 取上次的 result.conversationId�
 | 操作 | 必填 | 可选 |
 | --- | --- | --- |
 | `analyze` | `requestId`、`prompt`、`inputRefs` | `accountId`、`model`、`language`、`outputFormat` |
-| `followUp` | `requestId`、`conversationId`、`expectedTurnId`、`prompt`、`inputRefs` | `accountId`、`outputFormat`、`language` |
+| `followUp` | `requestId`、`conversationId`、`expectedTurnId`、`prompt`、`inputRefs` | `accountId`、`outputFormat`、`language`、`model` |
 
 | 字段 | 取值 | 说明 |
 | --- | --- | --- |
@@ -145,14 +145,14 @@ followUp 的 conversationId、expectedTurnId 取上次的 result.conversationId�
 | `prompt` | 文本 | 要 Gemini 做什么 |
 | `inputRefs` | 数组（每项文本，正好 1 项） | 一个本机 TXT（≤64 KiB）、PDF 或 PNG（≤4 MiB）的绝对路径，或素材引用 |
 | `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
-| `model` | 只能是 Auto | 模型名，一般不填；直连账号只能是 Auto |
+| `model` | 文本 | 模型名，一般不填（Auto）；直连账号只有对话、文件分析能指定别的，见注意 |
 | `language` | 文本 | 希望的回答语言，不保证 |
 | `outputFormat` | 只能是 text / json / table | 回答格式 |
 | `conversationId` | 文本 | 上次结果的 result.conversationId |
 | `expectedTurnId` | 文本 | 上次结果的 result.turnId |
 
-- `analyze`：inputRefs 至少一项非空；直连账号只收一个 inputRefs，可直接填本机 TXT/PDF/PNG 绝对路径；model 只能 Auto；文件限 TXT 64 KiB、PDF/PNG 4 MiB；outputFormat=table 时 data.answer 是 Markdown 表格
-- `followUp`：直连账号须再次给出同一个文件的 inputRefs；outputFormat=table 时 data.answer 是 Markdown 表格
+- `analyze`：inputRefs 至少一项非空；直连账号只收一个 inputRefs，可直接填本机 TXT/PDF/PNG 绝对路径；model 默认 Auto，也可指定账号目录里的模型名（如 gemini-neon）；指定时只用有这个模型的账号，没有就不发送；文件限 TXT 64 KiB、PDF/PNG 4 MiB；密钥、cookie、凭据和浏览器用户目录里的文件会被拒绝；outputFormat=table 时 data.answer 是 Markdown 表格
+- `followUp`：直连账号须再次给出同一个文件的 inputRefs；model 默认 Auto，也可指定账号目录里的模型名（如 gemini-neon）；指定时只用有这个模型的账号，没有就不发送；outputFormat=table 时 data.answer 是 Markdown 表格
 
 ```powershell
 '{"operation":"analyze","requestId":"analyze-001","prompt":"总结这份文件","inputRefs":["C:\\work\\notes.txt"]}' | node src/main.js run gemini.analyze - --wait
@@ -178,7 +178,7 @@ followUp 的 conversationId、expectedTurnId 取上次的 result.conversationId�
 | `prompt` | 文本 | 要 Gemini 做什么 |
 | `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
 | `count` | 只能是 1 | 张数 |
-| `model` | 只能是 Auto | 模型名，一般不填；直连账号只能是 Auto |
+| `model` | 只能是 Auto | 模型名，一般不填（Auto）；直连账号只有对话、文件分析能指定别的，见注意 |
 | `imageRef` | 文本 | 要改的图片素材引用（先用 assets-cli.js 导入） |
 | `expectedVersionId` | 文本 | 最近一次结果的 versionId |
 | `imageRefs` | 数组（每项文本） | 图片素材引用数组（先用 assets-cli.js 导入） |
@@ -213,7 +213,7 @@ get 的 videoId 填结果的 result.videoId（任务 interrupted 时看 progress
 | `prompt` | 文本 | 要 Gemini 做什么 |
 | `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
 | `aspectRatio` | 只能是 16:9 / 9:16 | 宽:高，如 16:9 |
-| `model` | 只能是 Auto | 模型名，一般不填；直连账号只能是 Auto |
+| `model` | 只能是 Auto | 模型名，一般不填（Auto）；直连账号只有对话、文件分析能指定别的，见注意 |
 | `videoId` | 文本 | 结果的 result.videoId（任务没成时看 progress.videoId），不是任务号 |
 
 - `generate`：model 只能 Auto；prompt 不超过 8000 字节
@@ -245,7 +245,7 @@ get 的 musicId 填结果的 result.musicId（任务 interrupted 时看 progress
 | `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
 | `language` | 文本 | 希望的回答语言，不保证 |
 | `genre` | 文本 | 曲风，不保证 |
-| `model` | 只能是 Auto | 模型名，一般不填；直连账号只能是 Auto |
+| `model` | 只能是 Auto | 模型名，一般不填（Auto）；直连账号只有对话、文件分析能指定别的，见注意 |
 | `musicId` | 文本 | 结果的 result.musicId（任务没成时看 progress.musicId），不是任务号 |
 
 - `song`：model 只能 Auto；genre/language 以提示词要求实现，不保证；歌词、时长要求只能写进 prompt；prompt 不超过 8000 字节
@@ -274,7 +274,7 @@ generate 的 researchId 取做完的调研结果；get 的 podcastId 取结果�
 | `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
 | `researchId` | 文本 | 调研结果的 result.researchId（还在跑时看 progress.researchId），不是任务号 |
 | `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
-| `model` | 只能是 Auto | 模型名，一般不填；直连账号只能是 Auto |
+| `model` | 只能是 Auto | 模型名，一般不填（Auto）；直连账号只有对话、文件分析能指定别的，见注意 |
 | `podcastId` | 文本 | 结果的 result.podcastId（任务没成时看 progress.podcastId），不是任务号 |
 
 - `generate`：model 只能 Auto；只能用本服务做过的调研 researchId；最多等 15 分钟，超过通常已经失败；interrupted 表示结果未定，服务会在后台继续只读回读，也可用 get 回读，不要重发
@@ -301,7 +301,7 @@ get 的 canvasId 填结果的 result.canvasId。正文在 result.content，文�
 | `kind` | 只能是 document / code / app | create 必填：document 文档、code 代码、app 网页应用 |
 | `prompt` | 文本 | 要 Gemini 做什么 |
 | `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
-| `model` | 只能是 Auto | 模型名，一般不填；直连账号只能是 Auto |
+| `model` | 只能是 Auto | 模型名，一般不填（Auto）；直连账号只有对话、文件分析能指定别的，见注意 |
 | `language` | 文本 | 希望的回答语言，不保证 |
 | `title` | 文本 | 标题 |
 | `canvasId` | 文本 | 画布结果的 result.canvasId，不是任务号 |
@@ -333,7 +333,7 @@ get 的 presentationId 填结果的 result.presentationId。
 | `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
 | `prompt` | 文本 | 要 Gemini 做什么 |
 | `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
-| `model` | 只能是 Auto | 模型名，一般不填；直连账号只能是 Auto |
+| `model` | 只能是 Auto | 模型名，一般不填（Auto）；直连账号只有对话、文件分析能指定别的，见注意 |
 | `language` | 文本 | 希望的回答语言，不保证 |
 | `title` | 文本 | 标题 |
 | `slideCount` | 整数，≥1 | 页数（写进提示词，实际页数可能不同） |
@@ -408,7 +408,7 @@ status、get 的 agentId 填结果的 result.agentId。
 | `goal` | 文本 | 要完成的任务 |
 | `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
 | `constraints` | 文本 | 限制条件 |
-| `model` | 只能是 Auto | 模型名，一般不填；直连账号只能是 Auto |
+| `model` | 只能是 Auto | 模型名，一般不填（Auto）；直连账号只有对话、文件分析能指定别的，见注意 |
 | `agentId` | 文本 | 多步任务结果的 result.agentId，不是任务号 |
 
 - `start`：直连账号最多等 30 分钟；interrupted 表示结果未定（不是完成），用 progress 里的 agentId 执行 get 或 status 回读，不要重发；直连账号停在需要确认的步骤时服务取消任务，结果是 failed；model 只能 Auto；限定网站等要求只能写进 constraints，不保证；goal 与 constraints 合计不超过 32000 字节

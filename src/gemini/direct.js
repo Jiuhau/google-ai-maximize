@@ -10,7 +10,9 @@ import { createResearch, research, researchOperations, researchPrompt, researchR
 import { createMedia, withStage } from './direct/media.js';
 import { createTurns } from './direct/turn.js';
 import { directFeatures, featureOperations } from './direct/registry.js';
-import { analyze, analysisPrompt, analysisResult, search, searchFailure, searchPrompt, searchResult } from './direct-find.js';
+import { analyze, analysisPrompt, analysisResult, bundleResult, search, searchFailure, searchPrompt, searchResult } from './direct-find.js';
+import { bundle, bundlePrompt } from './attachments.js';
+import { published } from './attachment-types.js';
 import { decodeAsset } from './features/analyze.js';
 // Podcast, scheduled tasks and agent live in longrun/.
 import { createLongrun } from './longrun/index.js';
@@ -173,9 +175,12 @@ function answer(value, input) {
         || value.turnId === input.expectedTurnId))) {
     throw new DirectError('INVALID_RESPONSE', 'unknown');
   }
+  const actualModel = modelName(value.actualModel) ? value.actualModel : null;
   return {
     text: value.text, externalConversationId: value.externalConversationId, turnId: value.turnId,
-    model: value.model, ...(modelName(value.actualModel) && { actualModel: value.actualModel }),
+    model: value.model,
+    // A chosen model is reported beside what the reply showed; null when it showed nothing.
+    ...(input.model !== 'Auto' ? { requestedModel: input.model, actualModel } : actualModel && { actualModel }),
   };
 }
 
@@ -206,7 +211,8 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
     // is the backstop that kills it, so it must leave room for them: 90 s to sign in and prepare
     // (60 s for a probe), up to 300 s of generation, then the downloads.
     const budget = timeoutMs ?? (request.action === 'probe' ? 75000 : request.input.operation === 'storybook' ? 600000
-      : ['chat', 'search', 'analyze'].includes(request.action) && submits ? 420000 : submits ? 480000 : 180000);
+      : ['chat', 'search', 'analyze'].includes(request.action) && submits ? (request.input.files ? 600000 : 420000)
+        : submits ? 480000 : 180000);
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(budget),
       ...(callerSignal ? [callerSignal] : [])]);
     let sent = false;
@@ -341,7 +347,7 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
   }
 
   // One generation request: fresh evidence, a local receipt, then exactly one worker.
-  async function submit(account, { action, name, op, fields }, { signal, taskId, beforeSend, observeBefore, opened, exclusive },
+  async function submit(account, { action, name, op, fields, stagingDir }, { signal, taskId, beforeSend, observeBefore, opened, exclusive },
     verification = false) {
     const id = account.id;
     const expectedIdentity = account.identity;
@@ -356,7 +362,8 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
       if (report.identity !== expectedIdentity) throw new DirectError('IDENTITY_MISMATCH');
       authorize(report, model, op, name);
       const receipt = createReceipt(home, taskId);
-      const value = await run({ action, accountId: id, expectedIdentity, taskId, input: fields }, signal, () => {
+      const value = await run({ action, accountId: id, expectedIdentity, taskId, input: fields,
+        ...(stagingDir && { stagingDir }) }, signal, () => {
         if (account.identity !== expectedIdentity) throw new DirectError('IDENTITY_MISMATCH');
         authorize(report, model, op, name);
         if (typeof beforeSend !== 'function') throw new DirectError('NOT_AUTHORIZED');
@@ -383,7 +390,25 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
     return { operation, requestId, model,
       ...(operation === 'followUp' && { externalConversationId, expectedTurnId }),
       prompt: name === search ? searchPrompt(input.query, input)
-        : analysisPrompt(input.prompt, material, input.language, input.outputFormat) };
+        : material.materials ? bundlePrompt(input.prompt, material.materials, input.language, input.outputFormat)
+          : analysisPrompt(input.prompt, material, input.language, input.outputFormat) };
+  }
+
+  // The attached files of an analysis. One TXT, PDF or PNG within the old limits goes as it always
+  // has; anything else is described as a bundle and handed over through a staging directory.
+  async function attached(refs, readAsset) {
+    const assets = [];
+    for (const ref of refs) assets.push(await readAsset(ref));
+    if (assets.length === 1) {
+      try {
+        const [asset] = assets;
+        const material = decodeAsset(asset);
+        return { material, file: { name: asset.filename, data: asset.bytes.toString('base64') },
+          digest: createHash('sha256').update(asset.bytes).digest('hex') };
+      } catch { /* Not one of the three: the wider rules decide. */ }
+    }
+    const material = bundle(assets);
+    return { material, assets, digest: material.digest };
   }
 
   function findResult(name, input, result, value, material) {
@@ -394,7 +419,8 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
       throw error;
     }
     return name === search ? searchResult(result, value, input)
-      : analysisResult(result, material, input.inputRefs[0], input.expectedTurnId);
+      : material.materials ? bundleResult(result, material.materials, input.inputRefs, input.expectedTurnId)
+        : analysisResult(result, material, input.inputRefs[0], input.expectedTurnId);
   }
 
   // Search and file analysis are single chat turns with their own prompt and result shape.
@@ -413,7 +439,7 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
           : input.externalConversationId !== undefined || input.expectedTurnId !== undefined)) {
       throw new DirectError('INVALID_REQUEST');
     }
-    let material, file;
+    let material, file, staged;
     if (name === search) {
       // Google has no native filters: they are asked for in words and applied to the source list.
       if ((input.domains !== undefined && !(Array.isArray(input.domains) && input.domains.every(text)))
@@ -422,18 +448,26 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
         throw new DirectError('INVALID_REQUEST');
       }
     } else {
-      if (input.inputRefs?.length !== 1
+      if (!(input.inputRefs?.length >= 1 && input.inputRefs.length <= published.maxFiles)
           || typeof options.readAsset !== 'function') throw new DirectError('INVALID_REQUEST');
-      let asset;
-      try {
-        asset = await options.readAsset(input.inputRefs[0]);
-        material = decodeAsset(asset);
-      } catch { throw new DirectError('INVALID_FILE'); }
-      file = { name: asset.filename, data: asset.bytes.toString('base64') };
+      try { ({ material, file, assets: staged } = await attached(input.inputRefs, options.readAsset)); }
+      catch { throw new DirectError('INVALID_FILE'); }
     }
-    const fields = { ...findFields(name, input, material), ...(file && { file }) };
-    const { result, value } = await submit(account, { action: name === search ? 'search' : 'analyze', name, op, fields }, options);
-    return findResult(name, input, result, value, material);
+    const request = { action: name === search ? 'search' : 'analyze', name, op,
+      fields: { ...findFields(name, input, material), ...(file && { file }), ...(staged && { files: material.files }) } };
+    const send = async more => {
+      const { result, value } = await submit(account, { ...request, ...more }, options);
+      return findResult(name, input, result, value, material);
+    };
+    if (!staged) return send();
+    return withStage(home, stagingDir => {
+      // One numbered folder each, so the file keeps its own name in the message.
+      staged.forEach((asset, index) => {
+        mkdirSync(join(stagingDir, String(index)));
+        writeFileSync(join(stagingDir, String(index), asset.filename), asset.bytes, { flag: 'wx', mode: 0o600 });
+      });
+      return send({ stagingDir });
+    });
   }
 
   async function executeResearch(account, name, input, options = {}) {
@@ -496,11 +530,7 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
     }
     if (name === search || name === analyze) {
       let material, fileDigest;
-      if (name === analyze) {
-        const asset = await readAsset(input.inputRefs[0]);
-        material = decodeAsset(asset);
-        fileDigest = createHash('sha256').update(asset.bytes).digest('hex');
-      }
+      if (name === analyze) ({ material, digest: fileDigest } = await attached(input.inputRefs, readAsset));
       const request = { ...findFields(name, input, material), ...(fileDigest && { fileDigest }) };
       return { action: name === search ? 'search' : 'analyze', request,
         parse: reply => findResult(name, input, answer(reply, request), reply, material) };

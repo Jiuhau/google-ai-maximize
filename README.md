@@ -86,7 +86,7 @@ args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
 
 | 工具 | 直连操作 | 交付物和限制 |
 | --- | --- | --- |
-| 对话 `chat` | `new`、`continue` | 文本，保存会话和轮次 |
+| 对话 `chat` | `new`、`continue` | 文本，保存会话和轮次；可[选模型](docs/direct-sdk.md#选模型) |
 | 联网查询 `search` | `search` | 回答和来源链接；域名、日期、数量只写进提示词，不保证。[说明](docs/direct-find.md) |
 | 文件分析 `analyze` | `analyze`、`followUp` | 单个 TXT/PDF/PNG。[说明](docs/direct-find.md) |
 | 深度调研 `research` | `run`、`followUp`、`status`、`get` | 报告正文和来源；分步审阅计划、取消、导出不支持。[说明](docs/direct-research.md) |

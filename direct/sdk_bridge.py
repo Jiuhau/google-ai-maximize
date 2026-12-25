@@ -67,6 +67,17 @@ async def hang_up(response):
             await task
 
 
+def model_of(line):
+    """The model name of one reply frame, at [42] of its payload (seen 2026-12-25), or None."""
+    if not line.startswith(b'[["wrb.fr"'):
+        return None
+    try:
+        name = get_nested_value(json.loads(json.loads(line)[0][2]), [42])
+    except (ValueError, TypeError, IndexError, KeyError):
+        return None
+    return name if isinstance(name, str) and 0 < len(name) <= 64 else None
+
+
 class BoundSession(AsyncSession):
     sent = False
     before_post = None
@@ -77,6 +88,7 @@ class BoundSession(AsyncSession):
     rewrite = None  # edits the generation request body and headers in place
     permit = None  # allows extra (method, url) pairs: media downloads
     deadline = None  # when the open reply may be left, on the loop clock; None while it may not
+    answered_by = None  # the model name the reply itself carries, see `listen`
 
     async def request(self, method, url, **kwargs):
         # Reject preflight/guest fallback before network I/O. No redirect may
@@ -105,6 +117,7 @@ class BoundSession(AsyncSession):
             timing.mark("sent")
             response = await super().request(method, url, **kwargs)
             timing.mark("opened")
+            self.listen(response)
             if self.deadline:
                 self.bound(response)
             return response
@@ -122,6 +135,21 @@ class BoundSession(AsyncSession):
             timing.mark("stalled")
             self.curl_options = {**(self.curl_options or {}), CurlOpt.FRESH_CONNECT: 1}
         return await super().request(method, url, **kwargs)
+
+    def listen(self, response):
+        """Note which model the reply says it comes from. SDK 2.1.1 drops that field."""
+        source = response.aiter_content
+
+        async def content(*args, **kwargs):
+            tail = b""
+            async for chunk in source(*args, **kwargs):
+                *lines, tail = (tail + chunk).split(b"\n")
+                # The last frame may have no newline after it, and the reply may be left early.
+                for line in (*lines, *((tail,) if tail.endswith(b"]]") else ())):
+                    self.answered_by = model_of(line) or self.answered_by
+                yield chunk
+
+        response.aiter_content = content
 
     def bound(self, response):
         """End the reply stream at `deadline`, not whenever Google closes the connection.

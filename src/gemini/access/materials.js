@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { readAsset, readLocalFile } from '../assets.js';
+import { readAsset } from '../assets.js';
+import { readAttachment } from '../attachments.js';
 import { failure } from './conversations.js';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -32,15 +33,16 @@ export async function materials(home, account, input, inherited = [], tool) {
   async function load(ref) {
     try {
       const value = local && !/^[a-f0-9]{112}$/.test(ref)
-        ? await readLocalFile(home, ref) : await readAsset(home, account.id, ref);
+        ? await readAttachment(home, ref) : await readAsset(home, account.id, ref);
       const { filename, mimeType, bytes } = value;
       if (!Buffer.isBuffer(bytes) || !bytes.length || !filename || !mimeType || !accepts(input, ref, mimeType)) throw denied();
       const digest = hash(bytes);
       if (digests.has(ref) && digests.get(ref) !== digest) throw denied();
       digests.set(ref, digest);
       return value;
-    } catch {
-      throw denied();
+    } catch (error) {
+      // Say why a sensitive file was refused; every other cause stays unnamed.
+      throw error?.sensitive ? failure(403, error.message) : denied();
     }
   }
   for (const ref of new Set([...inherited, ...declared])) await load(ref);

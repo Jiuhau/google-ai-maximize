@@ -16,7 +16,7 @@ const meanings = {
   accountId: '账号别名，一般不填，服务自己挑',
   requestId: '你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符）',
   prompt: '要 Gemini 做什么',
-  model: '模型名，一般不填；直连账号只能是 Auto',
+  model: '模型名，一般不填（Auto）；直连账号只有对话、文件分析能指定别的，见注意',
   conversationId: '上次结果的 result.conversationId',
   expectedTurnId: '上次结果的 result.turnId',
   query: '要查的问题',

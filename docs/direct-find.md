@@ -21,7 +21,7 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
 结果字段与网页版一致：`text`、`model`、`externalConversationId`、`sources`、`citations`，另有 `turnId`。
 
-每次搜索都打开网页版「上传和工具 → 在 Google 上搜索」对应的开关（请求里的工具编号 13）。直连账号的 `model` 只能是 `Auto`，对应网页默认的「自动」模式。问题前仍加一句联网搜索的要求，只作补充。
+每次搜索都打开网页版「上传和工具 → 在 Google 上搜索」对应的开关（请求里的工具编号 13）。直连账号搜索的 `model` 只能是 `Auto`，对应网页默认的「自动」模式（原因见[选模型](direct-sdk.md#选模型)）。问题前仍加一句联网搜索的要求，只作补充。
 
 以前只靠这句话，`Auto` 又不带模型标识，Google 会按轻量的「日常帮助」模式处理，由模型自己决定搜不搜。2026-12-23 有一次它没有搜索，直接回「我是一个文本 AI，这超出了我的能力范围。」同一账号的网页版问同一个问题，打开开关后 8 秒带来源答完。
 
@@ -55,7 +55,9 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 ```
 
 - `inputRefs` 只收一个本机文件：绝对路径，或 `assets-cli.js import` 得到的素材引用。
+- 可传 `model` 指定账号目录里的模型，见[选模型](direct-sdk.md#选模型)。
 - 只支持 UTF-8 TXT（≤64 KiB）、PDF 和 PNG（≤4 MiB），按扩展名和文件内容两头核对。拒绝相对路径、网址、`..`、数据流、符号链接、目录联接、硬链接和服务数据目录内的文件。
+- [敏感文件](#敏感文件)一律拒绝。
 - 能调用本工具的客户端可以让服务读取并上传当前用户的任意合规 TXT、PDF、PNG。网页版账号仍只认素材引用。
 - 路径只留在本机。发给 Google 的是文件名和内容。
 - 结果字段与网页版一致：`conversationId`、`externalConversationId`、`turnId`、`parentTurnId`、`text`、`model`、`data.answer`、`evidence`、`processedInputs`。TXT 引用逐行回核原文，PDF 页号和 PNG 矩形由模型报告。模型没按要求给出定位或定位对不上时，仍返回回答，`evidence` 为空并标记 `evidenceUnavailable: true`。
@@ -64,11 +66,31 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 - `outputFormat=table` 时要求 `answer` 写成 Markdown 表格。
 - 不支持多文件和 `sourceRefs`。
 
+## 敏感文件
+
+本机路径和 `assets-cli.js import` 都先过这一关，拒绝时说明原因（`src/gemini/sensitive.js`）：
+
+- 目录：`.ssh`、`.aws`、`.gnupg`、`.azure`、`.kube`、`.docker`、`.config\gcloud`、`.config\gh`、`gcloud` 和 GitHub CLI 的配置目录、Windows 凭据目录、浏览器用户目录（`User Data`、Firefox、Opera）、专用浏览器目录和本服务数据目录。
+- 文件名：`.env*`、`*.env`、`.netrc`、`.npmrc`、`.pypirc`、`.git-credentials`、`id_rsa*` 等私钥、`*.pem`、`*.key`、`*.pfx` 等密钥库、cookie 文件、`credentials*`、`client_secret*.json`、`auth.json`、`secrets`、`tokens`、`passwords`、`api_keys` 一类配置。
+- 内容：PEM 私钥、Netscape cookie 文件、服务账号密钥、AWS 密钥、OAuth 刷新令牌。压缩格式（Office、音视频等）看不到里面。
+
+宁可多拒。确实要分析时，另存一份不含机密的副本。
+
+## 放宽附件（开关还没打开）
+
+多文件和更多类型的代码已经写好，但没有通过真实上传，所以不公布也不接收。开关在 `src/gemini/attachment-types.js`：某个类型真实上传成功一次后把扩展名填进 `types`，多文件的消息成功一次后把 `maxFiles` 调高（上限 10）。
+
+- 候选类型：JPG、WebP、GIF、DOCX、XLSX、PPTX、Markdown、CSV、TSV、JSON、常见代码和配置文本、MP3、WAV、M4A、MP4、MOV。
+- 上限：最多 10 个（网页的上限），单个 20 MiB、文本类 1 MiB、合计 40 MiB。网页本身单个 100 MB、视频 2 GB，这里按保守值。
+- 新路径的文件经暂存目录交给工作进程，按名字、大小、摘要复核；证据逐文件回核，`processedInputs` 列出每个文件的 `filename` 和 `evidenceStatus`。
+- Office 文件带 `.bin` 部件（常见的打印机设置）或嵌入对象时仍拒绝，沿用素材导入的原有核对。
+- 2026-12-25 实测一次：`gemini-carbon` 一条消息带 jpg、webp、gif、docx、xlsx、pptx、md、csv、mp3、mp4 十个文件，Google 收下后 3 分钟没有任何输出，流被 180 秒静默上限掐断，之后回读对话里一直没有这一轮。分不清是模型、某个类型还是数量的原因；推断音视频需要更长的静默上限。
+
 ## 上传
 
 SDK 的上传地址是 `content-push.googleapis.com/upload`。会话白名单只在带文件的那次请求里放行一次，禁止重定向。上传前核对绑定和额度，上传后重新读取额度再发生成请求。上传失败返回 `UPLOAD_FAILED`，此时没有提交任何生成请求，可以用原 `requestId` 重试。本机加密状态只新增分析会话的文件摘要。
 
-离线测试为 `direct/test_ask.py` 和 `test/direct-find.test.js`。
+离线测试为 `direct/test_ask.py`、`direct/test_model_files.py`、`test/direct-find.test.js` 和 `test/direct-model-files.test.js`。
 
 ## 真实验收
 
