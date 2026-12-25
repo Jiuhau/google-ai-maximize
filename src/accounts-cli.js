@@ -7,10 +7,11 @@ import { accountReader } from './gemini/access/accounts.js';
 import { definitions } from './gemini/contracts.js';
 import { forgetNotes, setStudioAccounts, studioAccounts, studioStatus } from './aistudio-accounts.js';
 import { aiModeStatus, forgetNotes as forgetAiModeNotes, pauseMinutes, restMinutes, setAiModeAccounts } from './aimode-accounts.js';
+import { failoverStatus, setFailover } from './gemini/access/failover.js';
 import { runStudioSetup } from './aistudio-setup.js';
 import { dataHome } from './data-home.js';
 
-const usage = 'Usage: accounts-cli.js list | add <alias> --browser <unique-label> [--profile 0] | direct-check <alias> | direct-add <alias> | check <alias> | enable <alias> | disable <alias> | tasks-connect <alias> | tasks-reset <alias> | prioritize <alias> | aistudio-setup <alias> | aistudio-on <alias> [<alias>...] | aistudio-status | aistudio-off | aimode-on <alias> [<alias>...] [--pause-minutes <minutes>] [--rest-minutes <minutes>] | aimode-status | aimode-off | accept <alias> <tool> <operation> --record <reference> | revoke <alias> <tool> <operation>';
+const usage = 'Usage: accounts-cli.js list | add <alias> --browser <unique-label> [--profile 0] | direct-check <alias> | direct-add <alias> | check <alias> | enable <alias> | disable <alias> | tasks-connect <alias> | tasks-reset <alias> | prioritize <alias> | aistudio-setup <alias> | aistudio-on <alias> [<alias>...] | aistudio-status | aistudio-off | aimode-on <alias> [<alias>...] [--pause-minutes <minutes>] [--rest-minutes <minutes>] | aimode-status | aimode-off | failover-on | failover-off | failover-status | accept <alias> <tool> <operation> --record <reference> | revoke <alias> <tool> <operation>';
 
 // Enabled, with a dedicated SDK login.
 const usableIn = home => id => accountReader(home, definitions)().accounts.some(a => a.id === id && a.transport === 'gemini-webapi' && a.enabled);
@@ -89,12 +90,20 @@ export async function runAccountsCli(args, {
         ? positionals.length > 1 && new Set(positionals).size === positionals.length && options.every(length)
           && new Set(options.map(token => token.name)).size === options.length
         : ['aimode-off', 'aimode-status'].includes(action) && positionals.length === 1 && !options.length;
-      if (!aiMode && !studio && !add && !list && !manage && !accept && !revoke) throw new Error();
+      const failover = ['failover-on', 'failover-off', 'failover-status'].includes(action)
+        && positionals.length === 1 && !options.length;
+      if (!aiMode && !studio && !add && !list && !manage && !accept && !revoke && !failover) throw new Error();
       command = { action, id, name, operation, ids: positionals.slice(1), ...values };
     } catch {
       throw new OnboardError(usage);
     }
     home ??= dataHome();
+    // Read on every request, so this takes effect at once, service running or not.
+    if (command.action.startsWith('failover-')) {
+      stdout(JSON.stringify(command.action === 'failover-status'
+        ? failoverStatus(home) : setFailover(home, command.action === 'failover-on'), null, 2));
+      return 0;
+    }
     if (command.action.startsWith('aimode-')) {
       const [pause, rest] = ['pause-minutes', 'rest-minutes'].map(name => command[name] && Number(command[name]));
       stdout(JSON.stringify(manageAiMode(home, command.action, command.ids, pause, rest), null, 2));

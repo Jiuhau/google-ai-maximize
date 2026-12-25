@@ -13,6 +13,7 @@ import { followMedia, nextLook } from './media-follow.js';
 import { renderKeys } from '../direct/registry.js';
 import { keys } from './objects.js';
 import { longrunFollows } from '../longrun/registry.js';
+import { boundTools, switchableCodes, switchableNotice } from './failover.js';
 import { compare, rank } from './selection.js';
 import { quoted, toolLimitMs, toolLimitReached } from '../direct/limits.js';
 import { modelChoices } from '../contracts.js';
@@ -465,8 +466,10 @@ export function createAccess(home, provider, definitions, {
   // `load(id)` tells how many of the caller's tasks need the account next (`waiting`) and how many
   // only await Google there (`background`). `claim(id)` is called at the moment of the decision,
   // so that a request arriving at the same time already counts this one.
-  async function prepare(name, raw, { load = () => ({ waiting: 0, background: 0 }), claim } = {}) {
+  async function prepare(name, raw, { load = () => ({ waiting: 0, background: 0 }), claim, skip } = {}) {
     checkOpen();
+    // Accounts this task has already spent, when it is being done again elsewhere. See failover.js.
+    const spent = new Set(skip);
     const input = validate(name, raw);
     const previous = history.lookup(name, input);
     const source = podcastSource(name, input, input.accountId);
@@ -483,6 +486,7 @@ export function createAccess(home, provider, definitions, {
     const exclude = (id, why, lacks = false) => wanted && unable.push({ text: id + ': ' + why, lacks });
     for (const account of read().accounts) {
       if (target !== undefined && target !== account.id) continue;
+      if (spent.has(account.id)) continue;
       if (!account.verified[name]?.includes(input.operation)) continue;
       if (disabled(account)) { exclude(account.id, '已停用'); continue; }
       if (source && account.transport !== 'gemini-webapi') continue;
@@ -688,9 +692,41 @@ export function createAccess(home, provider, definitions, {
   }
 
   async function execute(name, raw, context) {
-    const result = noteLimit(name, raw.operation, await perform(name, raw, context), context.accountId);
-    keepFetching(name, raw.operation, result, context.accountId, context.taskId);
-    return conclude(name, raw, result, context);
+    try {
+      const result = noteLimit(name, raw.operation, await perform(name, raw, context), context.accountId);
+      keepFetching(name, raw.operation, result, context.accountId, context.taskId);
+      return conclude(name, raw, result, context);
+    } catch (error) {
+      // Only a new request that any eligible account could have taken may be done again elsewhere.
+      if (error?.switchable === true && !mayLeave(name, raw)) delete error.switchable;
+      throw error;
+    }
+  }
+
+  // Marks a failure another account may still get past, for the task layer to act on.
+  const mayMove = (error, may) => may ? Object.assign(error, { switchable: true }) : error;
+
+  // Whether this request is tied to the account it ran on: one the caller named, anything that
+  // continues an existing conversation or object, a lookup, or a tool that keeps its work.
+  function mayLeave(name, input) {
+    if (input.accountId !== undefined || boundTools.has(name) || queries.has(input.operation)) return false;
+    try {
+      return !history.lookup(name, input) && !podcastSource(name, input, undefined);
+    } catch {
+      return false;
+    }
+  }
+
+  // Clears what a finished attempt left behind so its task can be sent once more on another
+  // account: false while anything of it is still open, and then nothing is sent again.
+  function releaseAttempt(taskId) {
+    if (history.pendingRows().some(row => row.taskId === taskId) || history.awaited(taskId)) return false;
+    try {
+      createReceipt(home, taskId).discard();
+    } catch {
+      return false;
+    }
+    return true;
   }
 
   // A result still being made when nobody follows it any more: it joins the lost replies, so the
@@ -709,8 +745,8 @@ export function createAccess(home, provider, definitions, {
     // with the reason: nothing stays pending on the account and nothing is sent again.
     if (name === 'gemini.podcast' && raw.operation === 'generate' && result.podcastState === 'failed') {
       const said = result.notice ? '（Gemini 回复：' + result.notice.slice(0, 200) + '）' : '';
-      throw failure(503, 'Gemini 没能生成这份音频概览' + said
-        + '。没有音频文件，这次发起可能已计入用量；服务不会自动重发。', 'completed');
+      throw mayMove(failure(503, 'Gemini 没能生成这份音频概览' + said
+        + '。没有音频文件，这次发起可能已计入用量；服务不会自动重发。', 'completed'), switchableNotice(result.notice));
     }
     // The same for music and video, whether the wait or a later read finds out.
     if (Object.hasOwn(renderKeys, name) && result.mediaState === 'failed') {
@@ -719,8 +755,8 @@ export function createAccess(home, provider, definitions, {
       context.onProgress?.({ [key]: result[key], externalConversationId: result.externalConversationId,
         mediaState: 'failed', checkedAt: new Date().toISOString() });
       const said = result.notice ? '（Gemini 回复：' + result.notice.slice(0, 300) + '）' : '';
-      throw failure(503, 'Gemini 没能生成这' + (name === 'gemini.video' ? '段视频' : '首音乐') + said
-        + '。没有文件，额度可能已用掉；服务不会自动重发。', 'completed');
+      throw mayMove(failure(503, 'Gemini 没能生成这' + (name === 'gemini.video' ? '段视频' : '首音乐') + said
+        + '。没有文件，额度可能已用掉；服务不会自动重发。', 'completed'), switchableNotice(result.notice));
     }
     // A plan is all there is: the confirmation never went out or Google declined it. Only the
     // live run may send it, on fresh evidence, and that run is over.
@@ -759,8 +795,8 @@ export function createAccess(home, provider, definitions, {
         ...(planText && { planId, planText }), checkedAt: new Date().toISOString() });
       if (!run.open.includes(state)) {
         const said = notice ? '（Gemini 回复：' + notice.slice(0, 300) + '）' : '';
-        throw failure(503, 'Gemini 没能完成' + run.what + said + '。没有结果，额度可能已用掉；服务不会自动重发。'
-          + run.key + '=' + id, 'completed');
+        throw mayMove(failure(503, 'Gemini 没能完成' + run.what + said + '。没有结果，额度可能已用掉；服务不会自动重发。'
+          + run.key + '=' + id, 'completed'), state === 'failed' && switchableNotice(notice));
       }
       throw Object.assign(failure(503, '结果未定：' + (notice ?? '还在进行，稍后用 get 或 status 回读，不要重发。')
         + run.key + '=' + id, 'unknown'), { unsettled: true });
@@ -966,7 +1002,8 @@ export function createAccess(home, provider, definitions, {
         // The turn finished but produced nothing to deliver: a known outcome, so no reconciliation.
         if (error?.remoteState === 'completed') {
           history.clear(account, taskId);
-          throw emptyHanded(account, name, input, error, diagnostic, { refs, taskId, onProgress });
+          throw mayMove(emptyHanded(account, name, input, error, diagnostic, { refs, taskId, onProgress }),
+            switchableCodes.has(error.code));
         }
         // Known to have arrived, in a known conversation: only this task's result is missing.
         if (!marked) throw failure(503, 'Google 已收到这次请求，但没有拿到结果，服务不会重发。'
@@ -1420,6 +1457,6 @@ export function createAccess(home, provider, definitions, {
   }
 
   return { tools, describe, availableTools, prepare, admissionDiagnostic, pendingDiagnostic, pendingSubmissions, settlePending,
-    lostReplies, recovery, resumeFollow, releasePending, invalidate, removeConversations, close,
+    lostReplies, recovery, resumeFollow, releasePending, releaseAttempt, invalidate, removeConversations, close,
     dedicated: id => Boolean(dedicated(id)), occupy };
 }

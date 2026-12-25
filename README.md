@@ -127,6 +127,7 @@ MCP 里还有两个只读查询工具，直接返回内容，不建任务，也�
 ## 出错和收尾
 
 - 失败的任务在 `error` 里带错误码和 Gemini 的原话，含义见[错误码](docs/runtime.md#失败错误码)。
+- Gemini 网页版池可以打开「没生成出来就换号重做」：Google 明确这一轮结束又没给成品时，新建类请求自动换个账号再做一次。默认关，`node src/accounts-cli.js failover-status` 看状态，开关和换不换的清单见[说明](docs/accounts.md#没生成出来就换号重做)。
 - 结果不明（`interrupted`、`remoteState: unknown`）时不要换 `requestId` 重发。直连账号由服务在后台只读核对、取回丢失的回复，`node src/main.js pending` 看进展，见[未决提交](docs/accounts.md#未决提交)。
 - 调用会在 Gemini 网页历史里留下对话。`node src/main.js cleanup` 默认只列出本服务建的对话，加 `--apply` 和范围才删除，见[清理](docs/cleanup.md)。
 

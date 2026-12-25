@@ -3,6 +3,7 @@ import { lstatSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { cleanupReport } from './gemini/cleanup.js';
+import { failoverEnabled } from './gemini/access/failover.js';
 import { describeIssues, missingTarget, operationsOf, refusal } from './refusals.js';
 
 function requestError(message, statusCode) {
@@ -151,60 +152,118 @@ export function createTasks(store, home, gemini) {
   async function run(entry) {
     const { id } = entry.task;
     if (closed || active.get(id) !== entry) return;
-    // A task that could go to several accounts has it from its turn.
-    const accountId = entry.turn?.accountId ?? entry.task.accountId;
     if (!store.isToolEnabled(entry.tool)) {
       transition(entry.task, 'failed', { error: 'Tool unavailable', remoteState: 'notStarted' });
       active.delete(id);
       return;
     }
-    entry.task = transition(entry.task, 'running', accountId !== undefined ? { accountId } : {});
+    // What each account already spent on this task, when a turn that delivered nothing is done
+    // again elsewhere. Empty unless the owner turned that on; see gemini/access/failover.js.
+    const spent = [];
+    for (;;) {
+      // A task that could go to several accounts has it from its turn.
+      const accountId = entry.turn?.accountId ?? entry.task.accountId;
+      entry.task = transition(entry.task, 'running',
+        { ...(accountId !== undefined && { accountId }), ...(spent.length && { attempts: [...spent] }) });
 
-    let status;
-    let fields;
-    try {
-      const result = await entry.tool.execute(structuredClone(entry.task.input), {
-        signal: entry.controller.signal,
-        accountId,
-        taskId: id,
-        assertEnabled: () => {
-          entry.controller.signal.throwIfAborted();
-          checkEnabled(entry.tool);
-        },
-        // Saved with the task, so an interrupted wait still tells how to read back.
-        onProgress(progress) {
-          if (!closed && active.get(id) === entry) entry.task = transition(entry.task, 'running', { progress });
-        },
-        releaseAccount() {
-          for (const place of entry.places.values()) place.waiting = false;
-          entry.turn?.over.resolve();
-        },
-        // Lets go of the account and goes on with the first of these to come free. Only for tools
-        // that name several, and not when the caller chose the account.
-        ...(entry.tool.accounts && entry.task.input.accountId === undefined && { changeAccount: ids => changeAccount(entry, ids) }),
-        writeArtifact(name, data) {
-          entry.controller.signal.throwIfAborted();
-          if (closed || active.get(id) !== entry) throw new Error('Task is no longer active');
-          return saveArtifact(artifactHome, id, name, data);
-        },
-      });
-      status = 'succeeded';
-      fields = { result, progress: undefined };
-    } catch (error) {
-      // Unsettled: the wait is over, but the remote result is still open and can be read back.
-      status = error?.unsettled ? 'interrupted' : 'failed';
-      fields = accountId ? {
-        error: error?.statusCode ? error.message : 'Gemini execution failed',
-        remoteState: error?.remoteState ?? 'unknown',
-        retryable: false,
-      } : { error: error instanceof Error ? error.message : String(error) };
+      let status;
+      let fields;
+      let failed;
+      try {
+        const result = await entry.tool.execute(structuredClone(entry.task.input), {
+          signal: entry.controller.signal,
+          accountId,
+          taskId: id,
+          assertEnabled: () => {
+            entry.controller.signal.throwIfAborted();
+            checkEnabled(entry.tool);
+          },
+          // Saved with the task, so an interrupted wait still tells how to read back.
+          onProgress(progress) {
+            if (!closed && active.get(id) === entry) entry.task = transition(entry.task, 'running', { progress });
+          },
+          releaseAccount() {
+            for (const place of entry.places.values()) place.waiting = false;
+            entry.turn?.over.resolve();
+          },
+          // Lets go of the account and goes on with the first of these to come free. Only for tools
+          // that name several, and not when the caller chose the account.
+          ...(entry.tool.accounts && entry.task.input.accountId === undefined && { changeAccount: ids => changeAccount(entry, ids) }),
+          writeArtifact(name, data) {
+            entry.controller.signal.throwIfAborted();
+            if (closed || active.get(id) !== entry) throw new Error('Task is no longer active');
+            try {
+              return saveArtifact(artifactHome, id, name, data);
+            } catch (error) {
+              // A later attempt writes beside what the one before left, never over it.
+              if (error?.code !== 'EEXIST' || !spent.length) throw error;
+              return saveArtifact(artifactHome, id, 'attempt-' + (spent.length + 1) + '-' + name, data);
+            }
+          },
+        });
+        status = 'succeeded';
+        fields = { result, progress: undefined };
+      } catch (error) {
+        failed = error;
+        // Unsettled: the wait is over, but the remote result is still open and can be read back.
+        status = error?.unsettled ? 'interrupted' : 'failed';
+        fields = accountId ? {
+          error: error?.statusCode ? error.message : 'Gemini execution failed',
+          remoteState: error?.remoteState ?? 'unknown',
+          retryable: false,
+        } : { error: error instanceof Error ? error.message : String(error) };
+      }
+      // Cancellation and close both detach entries before aborting execution.
+      if (closed || active.get(id) !== entry) return;
+      // Moving to another account must never keep a task from being closed: it stays as it is.
+      let moved;
+      try {
+        moved = failed && accountId !== undefined && await switchAccount(entry, failed, spent, fields.error);
+      } catch { /* The failure above is the task's answer. */ }
+      if (moved) continue;
+      if (closed || active.get(id) !== entry) return;
+      if (spent.length) {
+        fields.attempts = [...spent];
+        // An earlier attempt did reach Google: whatever became of this one, quota went.
+        if (fields.remoteState === 'notStarted') fields.remoteState = 'completed';
+        if (failed) fields.error += '\n先前试过的账号：' + spent.map(item => item.accountId + '（' + item.error + '）').join('；');
+      }
+      // Not final either while the service is still going to fetch the result by itself.
+      if (accountId && fields.remoteState === 'unknown' && gemini?.recovery?.(entry.task)) status = 'interrupted';
+      transition(entry.task, status, fields);
+      active.delete(id);
+      return;
     }
-    // Cancellation and close both detach entries before aborting execution.
-    if (closed || active.get(id) !== entry) return;
-    // Not final either while the service is still going to fetch the result by itself.
-    if (accountId && fields.remoteState === 'unknown' && gemini?.recovery?.(entry.task)) status = 'interrupted';
-    transition(entry.task, status, fields);
-    active.delete(id);
+  }
+
+  // With the setting on: a turn Google ended having delivered nothing is done once more on another
+  // account, each account at most once. Nothing of the attempt may still be open, and only the
+  // gateway decides whether the request itself may move. Returns the next account, or nothing.
+  async function switchAccount(entry, error, spent, message) {
+    const { task, tool } = entry;
+    if (error?.switchable !== true || tool.pool !== 'gemini' || !failoverEnabled(home)) return;
+    if (!gemini?.releaseAttempt?.(task.id)) return;
+    const used = [...spent.map(item => item.accountId), task.accountId];
+    let binding;
+    try {
+      endTurn(entry);
+      binding = await gemini.prepare(tool.name, structuredClone(task.input),
+        { load, claim(id) { entry.places.set(id, join(id)); }, skip: used });
+    } catch {
+      // No other account can take it: the failure as it stands is the task's answer.
+      return;
+    }
+    const accountId = binding?.accountId;
+    if (typeof accountId !== 'string' || !accountId.trim() || used.includes(accountId)) return;
+    // Cancelled or closed while the account was being chosen: that decision stands.
+    if (closed || active.get(task.id) !== entry) return;
+    spent.push({ accountId: task.accountId, error: message, remoteState: error.remoteState ?? 'completed',
+      at: new Date().toISOString(), ...(task.progress && { progress: task.progress }) });
+    entry.task = transition(task, 'queued',
+      { accountId, attempts: [...spent], error: undefined, remoteState: undefined, retryable: undefined, progress: undefined });
+    await takeTurn(entry);
+    if (closed || active.get(task.id) !== entry) return;
+    return accountId;
   }
 
   // Serialize execution per bound account, including an abort still settling upstream.
@@ -501,7 +560,8 @@ export function createTasks(store, home, gemini) {
     if (!task || !['queued', 'running'].includes(task.status) || closed) return task;
     const stopped = task.accountId && task.status === 'running'
       ? transition(task, 'interrupted', { remoteState: 'unknown', retryable: false, cancelledAt: new Date().toISOString() })
-      : transition(task, 'cancelled', task.accountId ? { remoteState: 'notStarted' } : {});
+      : transition(task, 'cancelled',
+        task.accountId ? { remoteState: task.attempts?.length ? 'completed' : 'notStarted' } : {});
     const entry = active.get(id);
     if (entry) {
       active.delete(id);
