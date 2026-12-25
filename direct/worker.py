@@ -209,8 +209,10 @@ async def submit(client, vault, state, data, previous, models, expected,
         try:
             output = await send_once(
                 client, chat, data["prompt"], before_post,
-                # Several files take a while to upload before Gemini starts on them.
-                timeout=TIMEOUT + (attachments.UPLOAD_TIME if paths else 0), idle=IDLE,
+                # Several files take a while to upload, and Gemini can then stay silent while it goes
+                # through them: ten files were cut off at the ordinary 180 s (2026-12-25).
+                timeout=TIMEOUT + (attachments.UPLOAD_TIME if paths else 0),
+                idle=TIMEOUT + attachments.UPLOAD_TIME if paths else IDLE,
                 files=paths or ([attachment[1]] if attachment else None),
                 upload_name=attachment[0] if attachment else None, definite_refusal=bool(extra) or chosen)
         finally:

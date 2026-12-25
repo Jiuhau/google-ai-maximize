@@ -84,7 +84,7 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 - 上限：最多 10 个（网页的上限），单个 20 MiB、文本类 1 MiB、合计 40 MiB。网页本身单个 100 MB、视频 2 GB，这里按保守值。
 - 新路径的文件经暂存目录交给工作进程，按名字、大小、摘要复核；证据逐文件回核，`processedInputs` 列出每个文件的 `filename` 和 `evidenceStatus`。
 - Office 文件带 `.bin` 部件（常见的打印机设置）或嵌入对象时仍拒绝，沿用素材导入的原有核对。
-- 2026-12-25 实测一次：`gemini-carbon` 一条消息带 jpg、webp、gif、docx、xlsx、pptx、md、csv、mp3、mp4 十个文件，Google 收下后 3 分钟没有任何输出，流被 180 秒静默上限掐断，之后回读对话里一直没有这一轮。分不清是模型、某个类型还是数量的原因；推断音视频需要更长的静默上限。
+- 2026-12-25 实测一次：`gemini-carbon` 一条消息带 jpg、webp、gif、docx、xlsx、pptx、md、csv、mp3、mp4 十个文件，Google 收下后 3 分钟没有任何输出，流被 180 秒静默上限掐断，之后回读对话里一直没有这一轮。分不清是模型、某个类型还是数量的原因；推断是静默上限不够，新附件路径的静默上限已放到和总时限一样（420 秒），还没有实测过。
 
 ## 上传
 
