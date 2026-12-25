@@ -6,9 +6,9 @@
 
 | 工具 | `operation` | 字段 |
 | --- | --- | --- |
-| `gemini.music` | `song`（带人声）、`instrumental`（纯音乐） | `requestId`、`prompt`，可选 `model` |
+| `gemini.music` | `song`（带人声）、`instrumental`（纯音乐） | `requestId`、`prompt`，可选 `length`、`genre`、`model`，`song` 还有 `language` |
 | `gemini.music` | `get` | `musicId` |
-| `gemini.video` | `generate` | `requestId`、`prompt`，可选 `aspectRatio`（`16:9` 默认、`9:16`）、`model` |
+| `gemini.video` | `generate` | `requestId`、`prompt`，可选 `aspectRatio`（`16:9` 默认、`9:16`）、`durationSeconds`、`imageRefs`、`model` |
 | `gemini.video` | `get` | `videoId` |
 
 全部字段和示例见[字段表](cli-tools.md#geminimusic)。`prompt` 不超过 8000 字节。`model` 为 `Auto` 时用网页默认的「自动」模式，账号没有这个模式才取第一个非 lite 的 flash 模型，再没有就取列表第一个。
@@ -22,7 +22,22 @@ node src/main.js get <任务编号>
 
 结果含 `mediaState`、`musicId` 或 `videoId`、`externalConversationId`，完成后附文件（音乐 MP3，视频 MP4）。
 
-以下不支持，不注册或直接拒绝：`video.edit`、`video.gif`，以及 `durationSeconds`、`lyrics`、`resolution`、`withAudio`、`imageRefs`。`music` 的 `genre` 和歌曲的 `language` 会写进消息里要求，不保证；时长、歌词等要求写进 `prompt`。
+以下不支持，不注册或直接拒绝：`video.edit`、`video.gif`，以及视频的 `resolution`、`withAudio`，音乐的 `durationSeconds`、`lyrics`。`music` 的 `genre` 和歌曲的 `language` 会写进消息里要求，不保证；歌词等要求写进 `prompt`。
+
+## 时长和参考图
+
+三项都对应 Gemini 网页自己的菜单或附件，不填时发出的请求和没有这些参数时完全一样。
+
+| 参数 | 取值 | 不填时 |
+| --- | --- | --- |
+| 视频 `durationSeconds` | `10`、`15`（秒） | 10 秒 |
+| 视频 `imageRefs` | 1–10 张图片素材的 ref，合计不超过 40 MiB | 不带参考图 |
+| 音乐 `length` | `short`（短版）、`standard`（标准） | Gemini 自己定 |
+
+- 音乐没有按秒数选的开关，网页只有「短版 / 标准」两档，所以用 `length`，不用 `durationSeconds`。要具体秒数只能写进 `prompt`，不保证。
+- 参考图和改图一样先用 `node src/assets-cli.js import <账号> <文件>` 导入（PNG、JPEG、WebP、GIF，单张不超过 20 MiB），密钥、cookie 等敏感文件在导入时就会被拒。素材跟着导入的账号走，别的账号用不了。
+- 参考图最多 10 张是网页的附件上限：一次选 11 张只留下 10 张（2026-12-25）。
+- 成片长度和要求的不同时照样交付，以结果里的 `durationMs` 为准。
 
 ## 启用
 

@@ -11,6 +11,9 @@ OPERATIONS = ("generate", "edit", "blend")
 READS = ("get",)
 TIMEOUT = 240
 TOOL_MODE = 14
+# The web client's 宽高比 and 分辨率 menus (read 2026-12-25), each with its web tool chip.
+ASPECTS = {"1:1": 61, "9:16": 59, "3:4": 60, "4:3": 62, "16:9": 63}
+SIZES = {"1K": 80, "2K": 81}
 
 PROMPTS = {
     "generate": "请直接生成图片（使用图片生成功能，不要只用文字回答）。要求：\n",
@@ -22,19 +25,28 @@ PROMPTS = {
 default_model = media.auto_model
 
 
+def accepts(data):
+    return data.get("aspectRatio") in (None, *ASPECTS) and data.get("size") in (None, *SIZES)
+
+
 def meta(data):
     return {}
 
 
-def layout(inner, headers):
-    # The options the web client sends while its aspect ratio and resolution menus are untouched.
-    message = inner[0] + [None] * (10 - len(inner[0]))
-    message[9] = [None] * 6 + [[None] * 10 + [3]]
-    inner[0] = message
-    inner[54], inner[55] = [], []
-
-
 def rewrite(data):
+    aspect, size = data.get("aspectRatio"), data.get("size")
+
+    def layout(inner, headers):
+        # What the web client sends; without a choice, its menus are untouched.
+        message = inner[0] + [None] * (10 - len(inner[0]))
+        options = [None] * 10 + [3]
+        inner[54], inner[55] = [], []
+        if aspect or size:
+            options[1] = [None, aspect, None, None, size]
+            inner[55] = [[chip for chip in (ASPECTS.get(aspect), SIZES.get(size)) if chip]]
+        message[9] = [None] * 6 + [options]
+        inner[0] = message
+
     return media.web_tool(TOOL_MODE, layout)
 
 

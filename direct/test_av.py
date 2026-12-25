@@ -62,6 +62,7 @@ class MediaWire(Wire):
         self.headers = []
         self.reads = []
         self.downloads = []
+        self.uploads = 0
         self.stored = True  # Google keeps a turn only once it is over
         self.served = {VIDEO_URL: Binary(content=FILE), SONG_URL: Binary(content=FILE),
                        CDN_URL: Binary(content=FILE)}
@@ -77,6 +78,9 @@ class MediaWire(Wire):
             self.reads.append(cid)
             body = [[[[cid, "r_1"], None, [["主题"]], [[self.native]]]]]
             return Response(json.dumps([["wrb.fr", rpc, json.dumps(body) if self.stored else None]]))
+        if url == Endpoint.UPLOAD:
+            self.uploads += 1
+            return Response("/contrib_service/ttl_1d/fixture")
         if url != Endpoint.GENERATE:
             return await super().request(method, url, **kwargs)
         inner = json.loads(json.loads(kwargs["data"]["f.req"])[1])
@@ -197,6 +201,44 @@ class MediaTests(unittest.TestCase):
             body = self.wire.bodies[-1]
             self.assertEqual((body[49], body[55], body[67]), (21, [[chip]], 0))
             self.assertEqual(body[0][9][6], [None, None, [None, code]])
+
+    def test_length_settings_go_where_the_web_client_puts_them(self):
+        cases = [("video", "generate", dict(aspectRatio="16:9", durationSeconds=15), [[None, None, 2, 1]], [14, 16]),
+                 ("video", "generate", dict(aspectRatio="9:16", durationSeconds=15), [[None, None, 2, 2]], [14, 17]),
+                 # Ten seconds is the default: the same request as without the setting.
+                 ("video", "generate", dict(aspectRatio="16:9", durationSeconds=10), [[None, None, None, 1]], [16]),
+                 ("music", "song", dict(length="short"), [None, None, [4, 2]], [42, 27]),
+                 ("music", "instrumental", dict(length="standard"), [None, None, [5, 1]], [43, 26])]
+        for index, (tool, kind, chosen, options, chips) in enumerate(cases):
+            self.state = self.enroll(f"beta-{index}")
+            result = self.call(f"beta-{index}", operation="submit", tool="gemini." + tool, kind=kind, prompt="x",
+                               requestId="one", **chosen)
+            self.assertEqual(result["result"]["state"], "submitted")
+            body = self.wire.bodies[-1]
+            self.assertEqual((body[0][9][6], body[55]), (options, [chips]))
+
+    def test_reference_pictures_are_attached_to_the_one_message(self):
+        names = [f"input-{n}.png" for n in range(1, 11)]
+        with patch.object(tempfile, "mkdtemp", side_effect=self.staged(names)):
+            started = self.video(files=names, durationSeconds=15)["result"]
+        self.assertEqual(started["state"], "submitted")
+        self.assertEqual(self.wire.uploads, 10)
+        message = self.wire.bodies[0][0]
+        self.assertEqual([item[1] for item in message[3]], names)
+        self.assertTrue(all(item[0] == ["/contrib_service/ttl_1d/fixture"] for item in message[3]))
+        self.assertEqual((message[0], message[9][6]), ("海浪", [[None, None, 2, 1]]))
+        self.assertEqual(len(self.wire.posts), 1)
+
+    def staged(self, names):
+        """The next staging directory already holds these files, as Node leaves them."""
+        make = tempfile.mkdtemp
+
+        def create(dir):
+            stage = Path(make(dir=dir))
+            for name in names:
+                (stage / name).write_bytes(b"\x89PNG\r\n\x1a\n" + name.encode())
+            return str(stage)
+        return create
 
     def test_music_downloads_the_mp3_and_reports_its_kind(self):
         self.song()
@@ -358,7 +400,10 @@ class MediaTests(unittest.TestCase):
         base = dict(operation="submit", tool="gemini.video", kind="generate", prompt="x",
                     requestId="r", aspectRatio="16:9")
         for change in (dict(kind="edit"), dict(aspectRatio="1:1"), dict(aspectRatio=None),
-                       dict(prompt=" "), dict(externalConversationId=CID), dict(operation="get")):
+                       dict(prompt=" "), dict(externalConversationId=CID), dict(operation="get"),
+                       dict(durationSeconds=12), dict(durationSeconds="15"), dict(durationSeconds=None),
+                       dict(files=[f"input-{n}.png" for n in range(11)]), dict(files=["../x.png"]),
+                       dict(tool="gemini.music", kind="song", length="long")):
             self.assertEqual(self.call(**{**base, **change})["error"]["code"], "INVALID_REQUEST", change)
         self.assertFalse(self.wire.posts)
 

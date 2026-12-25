@@ -173,22 +173,44 @@ for (const [name, input, key] of [
   });
 }
 
-test('edit stages the imported asset for upload', async t => {
-  const f = fixture(t);
+async function imported(t, f) {
   const source = mkdtempSync(join(tmpdir(), 'gam-media-source-'));
   t.after(() => rmSync(source, { recursive: true, force: true }));
   writeFileSync(join(source, 'cat.png'), Buffer.from(png, 'base64'));
-  const { ref } = await importAsset(f.home, 'alpha', join(source, 'cat.png'));
+  return (await importAsset(f.home, 'alpha', join(source, 'cat.png'))).ref;
+}
+
+test('edit stages the imported asset for upload', async t => {
+  const f = fixture(t);
+  const ref = await imported(t, f);
   const task = await f.run('gemini.image', { operation: 'edit', imageRef: ref, prompt: '加帽子', requestId: 'one' });
   assert.equal(task.status, 'succeeded', task.error);
   assert.deepEqual(f.sends()[0].input.files, ['input-1.png']);
   assert.deepEqual(f.sends()[0].inputs, [png]);
   assert.deepEqual(f.staged(), []);
+  // Nothing about the picture is passed on unless the caller chose it.
+  assert.ok(!('aspectRatio' in f.sends()[0].input) && !('size' in f.sends()[0].input));
+});
+
+test('the chosen aspect ratio and size reach the worker', async t => {
+  const f = fixture(t);
+  for (const [index, chosen] of [{ aspectRatio: '3:4', size: '2K' }, { aspectRatio: '1:1' }, { size: '1K' }, {}].entries()) {
+    const task = await f.run('gemini.image', { operation: 'generate', prompt: '橘猫', requestId: 'r' + index, ...chosen });
+    assert.equal(task.status, 'succeeded', task.error);
+    const { aspectRatio, size } = f.sends()[index].input;
+    assert.deepEqual({ ...(aspectRatio && { aspectRatio }), ...(size && { size }) }, chosen);
+  }
+  assert.deepEqual(Object.keys(f.sends()[3].input).sort(), ['model', 'operation', 'prompt', 'requestId']);
+  const g = fixture(t);
+  const edited = await g.run('gemini.image', { operation: 'edit', imageRef: await imported(t, g), prompt: '加帽子',
+    requestId: 'edit', aspectRatio: '16:9', size: '1K' });
+  assert.equal(edited.status, 'succeeded', edited.error);
+  assert.deepEqual([g.sends()[0].input.aspectRatio, g.sends()[0].input.size], ['16:9', '1K']);
 });
 
 test('unsupported options never reach the worker', async t => {
   const f = fixture(t);
-  const extras = [{ count: 2 }, { size: '1024x1024' }, { aspectRatio: '16:9' }];
+  const extras = [{ count: 2 }, { size: '1024x1024' }, { size: '4K' }, { aspectRatio: '21:9' }];
   for (const [index, extra] of extras.entries()) {
     // Not in the published schema, so admission refuses it; with a probe pending the adapter does.
     await f.run('gemini.image', { operation: 'generate', prompt: 'x', requestId: 'r' + index, ...extra })
@@ -202,8 +224,8 @@ test('the listed schema offers only what the subscription account takes', async 
   await f.run('gemini.image', { operation: 'generate', prompt: 'x', requestId: 'list' });
   const image = (await f.listTools()).find(tool => tool.name === 'gemini.image');
   const { properties } = z.toJSONSchema(image.inputSchema, { io: 'input' });
-  assert.equal(properties.aspectRatio, undefined);
   assert.equal(properties.maskRef, undefined);
+  assert.deepEqual(properties.size.enum, ['1K', '2K']);
   assert.equal(properties.model.const, 'Auto');
 });
 

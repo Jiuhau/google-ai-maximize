@@ -167,9 +167,9 @@ followUp 的 conversationId、expectedTurnId 取上次的 result.conversationId�
 
 | 操作 | 必填 | 可选 |
 | --- | --- | --- |
-| `generate` | `requestId`、`prompt` | `accountId`、`count`、`model` |
-| `edit` | `requestId`、`imageRef`、`prompt` | `accountId`、`count`、`expectedVersionId` |
-| `blend` | `requestId`、`imageRefs`、`prompt` | `accountId`、`count`、`model` |
+| `generate` | `requestId`、`prompt` | `accountId`、`aspectRatio`、`size`、`count`、`model` |
+| `edit` | `requestId`、`imageRef`、`prompt` | `accountId`、`aspectRatio`、`size`、`count`、`expectedVersionId` |
+| `blend` | `requestId`、`imageRefs`、`prompt` | `accountId`、`aspectRatio`、`size`、`count`、`model` |
 | `get` | `imageId` | `accountId`、`requestId` |
 
 | 字段 | 取值 | 说明 |
@@ -177,6 +177,8 @@ followUp 的 conversationId、expectedTurnId 取上次的 result.conversationId�
 | `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
 | `prompt` | 文本 | 要 Gemini 做什么 |
 | `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
+| `aspectRatio` | 只能是 1:1 / 9:16 / 3:4 / 4:3 / 16:9 | 宽:高，不填由 Gemini 自己定 |
+| `size` | 只能是 1K / 2K | 分辨率档位，不填由 Gemini 自己定 |
 | `count` | 只能是 1 | 张数 |
 | `model` | 只能是 Auto | 模型名，一般不填（Auto）；直连账号只有对话、文件分析能指定别的，见注意 |
 | `imageRef` | 文本 | 要改的图片素材引用（先用 assets-cli.js 导入） |
@@ -184,13 +186,13 @@ followUp 的 conversationId、expectedTurnId 取上次的 result.conversationId�
 | `imageRefs` | 数组（每项文本） | 图片素材引用数组（先用 assets-cli.js 导入） |
 | `imageId` | 文本 | 结果的 result.imageId（取件失败时看报错或 progress.imageId），不是任务号；仅直连账号有 |
 
-- `generate`：model 只能 Auto；每次 1 张；比例、尺寸要求只能写进 prompt，不保证
-- `edit`：编辑已有成品须 expectedVersionId；每次 1 张；图片须是已导入素材的 ref，不收本机路径
-- `blend`：imageRefs 至少两项；model 只能 Auto；每次 1 张，imageRefs 2–4 项；图片须是已导入素材的 ref，不收本机路径
+- `generate`：model 只能 Auto；每次 1 张；aspectRatio 只收 1:1、9:16、3:4、4:3、16:9，size 只收 1K、2K，不填由 Gemini 自己定；别的比例、尺寸只能写进 prompt，不保证
+- `edit`：编辑已有成品须 expectedVersionId；每次 1 张；aspectRatio 只收 1:1、9:16、3:4、4:3、16:9，size 只收 1K、2K，不填由 Gemini 自己定；别的比例、尺寸只能写进 prompt，不保证；图片须是已导入素材的 ref，不收本机路径
+- `blend`：imageRefs 至少两项；model 只能 Auto；每次 1 张；aspectRatio 只收 1:1、9:16、3:4、4:3、16:9，size 只收 1K、2K，不填由 Gemini 自己定；别的比例、尺寸只能写进 prompt，不保证；imageRefs 2–4 项；图片须是已导入素材的 ref，不收本机路径
 - `get`：仅直连账号：imageId 取生成、改图或融合结果里的 result.imageId（取件失败时看报错或 progress.imageId），重新下载同一批图片，不重新生成；任务号和文件的 artifactId 不能用
 
 ```powershell
-'{"operation":"generate","requestId":"image-001","prompt":"一只在窗台上睡觉的橘猫，水彩风"}' | node src/main.js run gemini.image - --wait
+'{"operation":"generate","requestId":"image-001","prompt":"一只在窗台上睡觉的橘猫，水彩风","aspectRatio":"16:9","size":"2K"}' | node src/main.js run gemini.image - --wait
 '{"operation":"edit","requestId":"image-002","imageRef":"<素材 ref>","prompt":"把背景换成夜晚"}' | node src/main.js run gemini.image - --wait
 '{"operation":"blend","requestId":"image-003","imageRefs":["<素材 ref 1>","<素材 ref 2>"],"prompt":"把两张图融合成一张海报"}' | node src/main.js run gemini.image - --wait
 '{"operation":"get","imageId":"<result.imageId>"}' | node src/main.js run gemini.image - --wait
@@ -200,11 +202,11 @@ followUp 的 conversationId、expectedTurnId 取上次的 result.conversationId�
 
 生成、编辑视频或原生 GIF。耗时：75–105 秒，最多等 10 分钟。
 
-get 的 videoId 填结果的 result.videoId（任务 interrupted 时看 progress.videoId，服务也会在后台继续取回），只回读，不重新生成。
+参考图先用 node src/assets-cli.js import <账号> <文件> 导入，拿到 ref。get 的 videoId 填结果的 result.videoId（任务 interrupted 时看 progress.videoId，服务也会在后台继续取回），只回读，不重新生成。
 
 | 操作 | 必填 | 可选 |
 | --- | --- | --- |
-| `generate` | `requestId`、`prompt` | `accountId`、`aspectRatio`、`model` |
+| `generate` | `requestId`、`prompt` | `accountId`、`imageRefs`、`aspectRatio`、`durationSeconds`、`model` |
 | `get` | `videoId` | `accountId`、`requestId` |
 
 | 字段 | 取值 | 说明 |
@@ -212,15 +214,17 @@ get 的 videoId 填结果的 result.videoId（任务 interrupted 时看 progress
 | `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
 | `prompt` | 文本 | 要 Gemini 做什么 |
 | `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
-| `aspectRatio` | 只能是 16:9 / 9:16 | 宽:高，如 16:9 |
+| `imageRefs` | 数组（每项文本） | 参考图的素材引用数组，1–10 张，合计 40 MiB |
+| `aspectRatio` | 只能是 16:9 / 9:16 | 宽:高，默认 16:9 |
+| `durationSeconds` | 整数，≥1 | 时长（秒），只能是 10（默认）或 15 |
 | `model` | 只能是 Auto | 模型名，一般不填（Auto）；直连账号只有对话、文件分析能指定别的，见注意 |
 | `videoId` | 文本 | 结果的 result.videoId（任务没成时看 progress.videoId），不是任务号 |
 
-- `generate`：model 只能 Auto；prompt 不超过 8000 字节
+- `generate`：model 只能 Auto；durationSeconds 只能是 10（默认）或 15；imageRefs 是参考图，最多 10 张（合计 40 MiB），图片须是已导入素材的 ref，不收本机路径；prompt 不超过 8000 字节
 - `get`：直连账号按 videoId 回读成片，不重新生成；生成任务以 interrupted 结束时表示结果未定，服务会在后台继续只读回读，也可用 progress 里的 videoId 回读，不要重发
 
 ```powershell
-'{"operation":"generate","requestId":"video-001","prompt":"海浪拍打礁石"}' | node src/main.js run gemini.video - --wait
+'{"operation":"generate","requestId":"video-001","prompt":"海浪拍打礁石","durationSeconds":15}' | node src/main.js run gemini.video - --wait
 '{"operation":"get","videoId":"<result.videoId>"}' | node src/main.js run gemini.video - --wait
 ```
 
@@ -234,8 +238,8 @@ get 的 musicId 填结果的 result.musicId（任务 interrupted 时看 progress
 
 | 操作 | 必填 | 可选 |
 | --- | --- | --- |
-| `song` | `requestId`、`prompt` | `accountId`、`language`、`genre`、`model` |
-| `instrumental` | `requestId`、`prompt` | `accountId`、`genre`、`model` |
+| `song` | `requestId`、`prompt` | `accountId`、`language`、`genre`、`length`、`model` |
+| `instrumental` | `requestId`、`prompt` | `accountId`、`genre`、`length`、`model` |
 | `get` | `musicId` | `accountId`、`requestId` |
 
 | 字段 | 取值 | 说明 |
@@ -245,16 +249,17 @@ get 的 musicId 填结果的 result.musicId（任务 interrupted 时看 progress
 | `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
 | `language` | 文本 | 希望的回答语言，不保证 |
 | `genre` | 文本 | 曲风，不保证 |
+| `length` | 只能是 short / standard | short 短版、standard 标准，不填由 Gemini 自己定 |
 | `model` | 只能是 Auto | 模型名，一般不填（Auto）；直连账号只有对话、文件分析能指定别的，见注意 |
 | `musicId` | 文本 | 结果的 result.musicId（任务没成时看 progress.musicId），不是任务号 |
 
-- `song`：model 只能 Auto；genre/language 以提示词要求实现，不保证；歌词、时长要求只能写进 prompt；prompt 不超过 8000 字节
-- `instrumental`：model 只能 Auto；genre 以提示词要求实现，不保证；prompt 不超过 8000 字节
+- `song`：model 只能 Auto；时长用 length：short 短版、standard 标准，不填由 Gemini 自己定，要具体秒数只能写进 prompt，不保证；genre/language 以提示词要求实现，不保证；歌词要求只能写进 prompt；prompt 不超过 8000 字节
+- `instrumental`：model 只能 Auto；时长用 length：short 短版、standard 标准，不填由 Gemini 自己定，要具体秒数只能写进 prompt，不保证；genre 以提示词要求实现，不保证；prompt 不超过 8000 字节
 - `get`：直连账号按 musicId 回读成片，不重新生成；生成任务以 interrupted 结束时表示结果未定，服务会在后台继续只读回读，也可用 progress 里的 musicId 回读，不要重发
 
 ```powershell
 '{"operation":"song","requestId":"music-001","prompt":"一首关于秋天的短歌"}' | node src/main.js run gemini.music - --wait
-'{"operation":"instrumental","requestId":"music-002","prompt":"一段很短的轻松钢琴曲"}' | node src/main.js run gemini.music - --wait
+'{"operation":"instrumental","requestId":"music-002","prompt":"一段轻松的钢琴曲","length":"short"}' | node src/main.js run gemini.music - --wait
 '{"operation":"get","musicId":"<result.musicId>"}' | node src/main.js run gemini.music - --wait
 ```
 

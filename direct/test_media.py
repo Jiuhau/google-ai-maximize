@@ -20,7 +20,7 @@ import features
 import media
 import test_worker
 import worker
-from features import canvas, slides
+from features import canvas, image, slides
 from test_worker import Response, Wire
 from vault import Vault
 
@@ -212,6 +212,39 @@ class MediaTests(unittest.TestCase):
         attached = self.wire.generate[0][0][0][3]
         self.assertEqual([item[1] for item in attached], ["input-1.png", "input-2.png"])
         self.assertEqual((self.wire.generate[0][0][49], len(self.wire.generate[0][0][0])), (14, 10))
+
+    def test_picture_settings_go_where_the_web_client_puts_them(self):
+        self.wire.candidate = image_candidate(1)
+        (self.stage / "input-1.png").write_bytes(PNG)
+        (self.stage / "input-2.png").write_bytes(PNG)
+        both = [None] * 9 + [3]
+        for index, (operation, files, chosen, slot, chips) in enumerate((
+                ("generate", [], dict(aspectRatio="16:9", size="2K"), ["16:9", None, None, "2K"], [63, 81]),
+                ("generate", [], dict(size="1K"), [None, None, None, "1K"], [80]),
+                ("edit", ["input-1.png"], dict(aspectRatio="3:4"), ["3:4", None, None, None], [60]),
+                ("blend", ["input-1.png", "input-2.png"], dict(aspectRatio="3:4", size="1K"),
+                 ["3:4", None, None, "1K"], [60, 80]))):
+            self.state = self.enroll(f"beta-{index}")
+            result = worker.process(dict(
+                action="image", accountId=f"beta-{index}", expectedIdentity=self.state["identity"],
+                stagingDir=str(self.stage),
+                input=dict(chosen, operation=operation, prompt="x", requestId="one", files=files)))["result"]
+            self.assertEqual(result["state"], "done")
+            inner = self.wire.generate[-1][0]
+            self.assertEqual(inner[0][9], [None] * 6 + [[None, [None, *slot], *both[1:]]])
+            self.assertEqual((inner[49], inner[54], inner[55]), (14, [], [chips]))
+            self.assertEqual([item[1] for item in inner[0][3] or []], files)
+
+    def test_every_offered_picture_setting_has_its_chip(self):
+        chips = [*image.ASPECTS.values(), *image.SIZES.values()]
+        self.assertTrue(all(chips))
+        self.assertEqual(len(set(chips)), 7)
+
+    def test_unknown_picture_settings_are_never_sent(self):
+        for change in (dict(aspectRatio="21:9"), dict(size="4K"), dict(size="2k"), dict(size=""), dict(aspectRatio=169)):
+            reply = self.call("image", "generate", prompt="x", requestId="one", **change)
+            self.assertEqual(reply["error"]["code"], "INVALID_REQUEST", change)
+        self.assertFalse(self.wire.generate)
 
     def test_auto_is_the_automatic_mode_of_the_web_client(self):
         def model(name, code):

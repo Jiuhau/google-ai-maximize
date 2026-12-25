@@ -9,8 +9,13 @@ READS = ("get",)
 TIMEOUT = av.TIMEOUT
 DEFERRED = True
 VOCALS = {"song": (2, 27), "instrumental": (1, 26)}  # vocal code, web tool chip
+LENGTHS = {"short": (4, 42), "standard": (5, 43)}  # length code, web tool chip (read 2026-12-25)
 
 default_model = media.auto_model
+
+
+def accepts(data):
+    return data.get("length") in (None, *LENGTHS)
 
 
 def meta(data):
@@ -23,7 +28,8 @@ def layout(inner, headers):
 
 def rewrite(data):
     code, chip = VOCALS[data["operation"]]
-    return av.rewrite(21, chip, [None] * 6 + [[None, None, [None, code]]], layout)
+    length, *chips = LENGTHS.get(data.get("length"), (None,))
+    return av.rewrite(21, [*chips, chip], [None] * 6 + [[None, None, [length, code]]], layout)
 
 
 def prompt(data):

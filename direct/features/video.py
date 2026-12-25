@@ -8,13 +8,16 @@ OPERATIONS = ("generate",)
 READS = ("get",)
 TIMEOUT = av.TIMEOUT
 DEFERRED = True
+MAX_INPUTS = 10  # reference pictures, as many as the web client keeps on one message
 ASPECTS = {"16:9": (1, 16), "9:16": (2, 17)}  # aspect code, web tool chip
+# Seconds: duration code, web tool chip. Ten is Google's default and sends neither.
+DURATIONS = {10: (None,), 15: (2, 14)}
 
 default_model = media.auto_model
 
 
 def accepts(data):
-    return data.get("aspectRatio") in ASPECTS
+    return data.get("aspectRatio") in ASPECTS and data.get("durationSeconds", 10) in DURATIONS
 
 
 def meta(data):
@@ -23,7 +26,8 @@ def meta(data):
 
 def rewrite(data):
     code, chip = ASPECTS[data["aspectRatio"]]
-    return av.rewrite(11, chip, [None] * 6 + [[[None, None, None, code]]])
+    length, *chips = DURATIONS[data.get("durationSeconds", 10)]
+    return av.rewrite(11, [*chips, chip], [None] * 6 + [[[None, None, length, code]]])
 
 
 def prompt(data):

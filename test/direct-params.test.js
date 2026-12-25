@@ -37,7 +37,8 @@ const samples = {
   conversationId: 'conversation', expectedTurnId: 'rc_1', expectedVersionId: 'v1', versionId: 'v1',
   researchId: 'research', imageId: 'image', learningId: 'learning', canvasId: 'canvas', presentationId: 'deck', musicId: 'music', videoId: 'video',
   podcastId: 'podcast', agentId: 'agent', scheduleId: 'schedule', inputRefs: ['shot'], imageRef: 'shot',
-  imageRefs: ['shot', 'other'], outputFormat: 'table', count: 1, aspectRatio: '9:16', title: 'T', slideCount: 3,
+  imageRefs: ['shot', 'other'], outputFormat: 'table', count: 1, aspectRatio: '9:16', size: '2K', durationSeconds: 15,
+  length: 'short', title: 'T', slideCount: 3,
   theme: 'dark', genre: 'jazz', ageRange: '6-8', pageCount: 10, questionCount: 50, questionTypes: ['trueFalse'],
   difficulty: 'hard', cardCount: 100, goal: 'g', constraints: 'c', timing, state: 'active', limit: 5,
   changes: { title: 'T', prompt: 'p', timing },
@@ -91,15 +92,15 @@ const published = (tool, operations, audience) =>
   z.toJSONSchema(definitions.find(item => item.name === 'gemini.' + tool).schemaFor(operations, audience), { io: 'input' });
 
 test('only accounts that cannot take a parameter remove it from the published schema', () => {
-  const full = published('image', ['generate']);
-  const alone = published('image', ['generate'], { direct: ['generate'], mixed: [] });
-  const mixed = published('image', ['generate'], { direct: [], mixed: ['generate'] });
-  const others = published('image', ['generate'], { direct: [], mixed: [] });
-  assert.ok(full.properties.aspectRatio && mixed.properties.aspectRatio && others.properties.aspectRatio);
-  assert.equal(alone.properties.aspectRatio, undefined);
+  const full = published('video', ['generate']);
+  const alone = published('video', ['generate'], { direct: ['generate'], mixed: [] });
+  const mixed = published('video', ['generate'], { direct: [], mixed: ['generate'] });
+  const others = published('video', ['generate'], { direct: [], mixed: [] });
+  assert.ok(full.properties.resolution && mixed.properties.resolution && others.properties.resolution);
+  assert.equal(alone.properties.resolution, undefined);
   assert.equal(alone.properties.model.const, 'Auto');
-  assert.doesNotMatch(alone.properties.operation.description, /aspectRatio/);
-  assert.match(mixed.properties.operation.description, /直连账号不支持 aspectRatio\/size/);
+  assert.doesNotMatch(alone.properties.operation.description, /resolution/);
+  assert.match(mixed.properties.operation.description, /直连账号不支持 resolution\/withAudio/);
   assert.equal(others.properties.operation.description, full.properties.operation.description);
 
   // An unrestricted operation of the same tool keeps the wider field.
@@ -113,6 +114,30 @@ test('only accounts that cannot take a parameter remove it from the published sc
   const update = published('schedule', ['update'], { direct: ['update'] });
   assert.ok(update.required.includes('changes'));
   assert.doesNotMatch(published('schedule', ['create'], { direct: ['create'] }).properties.operation.description, /tasks 可用|周期须/);
+});
+
+test('media settings are published with exactly the values the web client offers', () => {
+  const schema = (tool, operation) => definitions.find(item => item.name === 'gemini.' + tool)
+    .schemaFor([operation], { direct: [operation] });
+  for (const operation of ['generate', 'edit', 'blend']) {
+    const { properties } = published('image', [operation], { direct: [operation] });
+    assert.deepEqual(properties.aspectRatio.enum, ['1:1', '9:16', '3:4', '4:3', '16:9']);
+    assert.deepEqual(properties.size.enum, ['1K', '2K']);
+  }
+  for (const operation of ['song', 'instrumental']) {
+    assert.deepEqual(published('music', [operation], { direct: [operation] }).properties.length.enum, ['short', 'standard']);
+  }
+  // Some clients refuse enums that are not strings, so the two numbers are told in words.
+  const video = published('video', ['generate'], { direct: ['generate'] }).properties;
+  assert.equal(video.durationSeconds.type, 'integer');
+  assert.equal(video.durationSeconds.enum, undefined);
+  assert.match(video.operation.description, /durationSeconds 只能是 10（默认）或 15/);
+  const base = { operation: 'generate', requestId: 'r', prompt: 'p' };
+  const names = count => Array.from({ length: count }, (_, index) => 'ref-' + index);
+  for (const [extra, fits] of [[{ durationSeconds: 10 }, true], [{ durationSeconds: 15 }, true], [{ durationSeconds: 12 }, false],
+    [{ imageRefs: names(10) }, true], [{ imageRefs: names(11) }, false], [{ imageRefs: ['a', 'a'] }, false]]) {
+    assert.equal(schema('video', 'generate').safeParse({ ...base, ...extra }).success, fits, JSON.stringify(extra));
+  }
 });
 
 test('connected sources are not offered because the gateway refuses them on every account', () => {

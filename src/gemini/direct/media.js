@@ -156,7 +156,7 @@ export function createMedia(home, { run, probe, authorize, begin, DirectError, r
     const refs = feature.refs?.(input) ?? [];
     const extra = feature.fields(input);
     if (!extra || !text(input.prompt) || !text(input.requestId) || !text(taskId) || !text(model)
-        || input.externalConversationId !== undefined || refs.length > 4 || !refs.every(text)
+        || input.externalConversationId !== undefined || refs.length > (feature.maxRefs ?? 4) || !refs.every(text)
         || (refs.length && typeof readAsset !== 'function') || typeof beforeSend !== 'function') {
       throw new DirectError('INVALID_REQUEST');
     }
@@ -166,12 +166,15 @@ export function createMedia(home, { run, probe, authorize, begin, DirectError, r
       authorize(report, model, op, feature.name);
       return await withStage(home, async stage => {
         const names = [];
+        let total = 0;
         for (const [index, ref] of refs.entries()) {
           const asset = await readAsset(ref);
           const extension = inputTypes[asset?.mimeType];
           if (!extension || !Buffer.isBuffer(asset.bytes) || !asset.bytes.length || asset.bytes.length > maxFile) {
             throw new DirectError('INVALID_REQUEST');
           }
+          total += asset.bytes.length;
+          if (total > (feature.maxRefBytes ?? Infinity)) throw new DirectError('INVALID_REQUEST');
           names.push(`input-${index + 1}.${extension}`);
           writeFileSync(join(stage, names.at(-1)), asset.bytes, { flag: 'wx', mode: 0o600 });
         }
