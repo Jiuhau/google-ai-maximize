@@ -11,6 +11,7 @@ to be computed by a page, and nothing here forges a check value.
 
 import json
 import os
+import re
 import time
 import uuid
 from urllib.parse import urlsplit
@@ -180,7 +181,17 @@ def ask(client, conversation_id, text, model):
     return job
 
 
-SONG_TOOLS = ("lyria__generate_song_async", "lyria__generate_song")
+# The producer does not always call the same tool: with Lyria 4 it was `lyria__generate_song_async`
+# and with Lyria 3.5 `audio__create_song_async` (both seen 2026-12-26). The name is matched loosely,
+# and anything that still carries a clip number is taken as a song rather than thrown away: paying
+# for a song and then reporting none is the one outcome worth guarding against.
+SONG_TOOLS = ("lyria__generate_song_async", "lyria__generate_song",
+              "audio__create_song_async", "audio__create_song")
+SONG_NAME = re.compile(r"(?:generate|create)_song")
+
+
+def is_song_tool(name):
+    return isinstance(name, str) and (name in SONG_TOOLS or bool(SONG_NAME.search(name)))
 
 
 def _ids(value, into):
@@ -204,7 +215,7 @@ def read_conversation(client, conversation_id):
     body = client.get(f"/mono/conversations/{conversation_id}?limit=80", "读对话")
     if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
         raise failed("API_CHANGED", "Flow Music 的对话回复和预期不一样。", client.state)
-    clips, said, running, failure = [], "", False, None
+    clips, other, said, running, failure = [], [], "", False, None
     for message in body["messages"]:
         for part in (message.get("parts") or []):
             if not isinstance(part, dict):
@@ -212,20 +223,23 @@ def read_conversation(client, conversation_id):
             kind = part.get("part_kind")
             if kind == "text" and isinstance(part.get("content"), str):
                 said = part["content"]
-            elif kind == "tool-call" and part.get("tool_name") in SONG_TOOLS:
+            elif kind == "tool-call" and is_song_tool(part.get("tool_name")):
                 running = True
             elif kind == "tool-return":
                 content = part.get("content")
-                if part.get("tool_name") in SONG_TOOLS or (
-                        isinstance(content, dict) and content.get("tool_name") in SONG_TOOLS):
-                    found = []
-                    _ids(content, found)
-                    clips.extend(found)
-                    outcome = content.get("outcome") if isinstance(content, dict) else None
-                    status = content.get("status") if isinstance(content, dict) else None
-                    if outcome in ("failed", "error") or status in ("failed", "error"):
-                        failure = str(content.get("message") or outcome or status)[:300]
-    return {"clips": list(dict.fromkeys(clips)), "said": said[:600], "running": running,
+                inner = content.get("tool_name") if isinstance(content, dict) else None
+                song = is_song_tool(part.get("tool_name")) or is_song_tool(inner)
+                found = []
+                _ids(content, found)
+                if found:
+                    (clips if song else other).extend(found)
+                elif not song:
+                    continue
+                outcome = content.get("outcome") if isinstance(content, dict) else None
+                status = content.get("status") if isinstance(content, dict) else None
+                if outcome in ("failed", "error") or status in ("failed", "error"):
+                    failure = str(content.get("message") or outcome or status)[:300]
+    return {"clips": list(dict.fromkeys(clips or other)), "said": said[:600], "running": running,
             "failure": failure, "title": body.get("title")}
 
 

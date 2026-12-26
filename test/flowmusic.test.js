@@ -40,7 +40,8 @@ const script = `
     if (how === 'BROKE') return error('CREDITS_EXHAUSTED', 'notStarted', '只剩 1 个积分');
     if (how === 'EARLY') return error('LOGIN_REQUIRED', 'notStarted', 'x');
     if (how === 'CRASH') process.exit(1);
-    if (request.action === 'create') process.stdout.write(JSON.stringify({ event: 'submitted', conversationId: 'conv-1' }) + '\\n');
+    // Spaced out on purpose: the reader must not depend on how the worker spells the line.
+    if (request.action === 'create') process.stdout.write('{"event": "submitted", "conversationId": "conv-1"}' + '\\n');
     if (how === 'HOLD') while (!fs.existsSync(path.join(home, 'go-' + request.accountId))) await new Promise(r => setTimeout(r, 15));
     if (how === 'LOST') process.exit(1);
     if (how === 'SLOW') return error('REPLY_TIMEOUT', 'unknown', '歌曲编号 clip-late');

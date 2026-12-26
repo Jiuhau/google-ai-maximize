@@ -107,6 +107,25 @@ def balance(client):
             "lastRefills": refill_times(left["grants"])}
 
 
+# Flow Music takes the credits off a few seconds after the song is there (seen 2026-12-26: read
+# right away it was still the old figure, 20 seconds later it had gone down by 5). So the reading
+# after a song waits for it to move, rather than reporting a spend of nothing.
+SETTLE_TRIES = 8
+SETTLE_PAUSE = 2.5
+
+
+def settled_balance(client, before, tries=None, pause=None):
+    tries = SETTLE_TRIES if tries is None else tries
+    pause = SETTLE_PAUSE if pause is None else pause
+    after = balance(client)
+    for _ in range(tries):
+        if after["credits"] < before:
+            return after, True
+        time.sleep(pause)
+        after = balance(client)
+    return after, after["credits"] < before
+
+
 def quota(access):
     def work(client):
         out = balance(client)
@@ -162,12 +181,13 @@ def create(access, request, announce):
     def finish(client):
         client.state = "unknown"
         state, ready = api.wait_for(client, conversation, deadline)
-        after = balance(client)
+        # Only a song is waited out: with no song there is nothing to be taken off.
+        after, settled = settled_balance(client, before["credits"]) if ready else (balance(client), True)
         spent = round(before["credits"] - after["credits"], 2)
         common = {"conversationId": conversation, "model": request["model"],
                   "creditsBefore": before["credits"], "creditsAfter": after["credits"],
                   "creditsSpent": spent, "creditsLeft": after["credits"],
-                  "lastRefills": after["lastRefills"]}
+                  "lastRefills": after["lastRefills"], **({} if settled else {"creditsSettled": False})}
         if state["failure"]:
             raise Failure("GENERATION_FAILED",
                           f"Flow Music 没有做出这首歌：{state['failure']}（扣了 {spent} 个积分）。", "completed")
@@ -278,7 +298,8 @@ def main():
         request = None
 
     def announce(conversation):
-        os.write(out, json.dumps({"event": "submitted", "conversationId": conversation}).encode() + b"\n")
+        os.write(out, json.dumps({"event": "submitted", "conversationId": conversation},
+                                 separators=(",", ":")).encode() + b"\n")
 
     reply = process(request, announce)
     with os.fdopen(out, "wb") as stream:

@@ -152,6 +152,28 @@ class ReadingTests(unittest.TestCase):
         self.assertIsNone(state["failure"])
         self.assertEqual(state["said"], "做好了")
 
+    def test_the_producer_may_call_the_tool_by_another_name(self):
+        # Seen 2026-12-26: Lyria 4 called lyria__generate_song_async, Lyria 3.5 audio__create_song_async.
+        for name in ("audio__create_song_async", "audio__create_song", "lyria__generate_song"):
+            body = {"messages": [a_message("request", tool_return(
+                name, {"status": "success", "clip_id": "clip-2"}))]}
+            self.assertEqual(read_with(body)["clips"], ["clip-2"], name)
+        # Wrapped in the synthetic result the producer reads back.
+        body = {"messages": [a_message("request", tool_return("synthetic__task_result", {
+            "tool_name": "audio__create_song_async",
+            "result": {"output": {"clip_id": "clip-3"}}}))]}
+        self.assertEqual(read_with(body)["clips"], ["clip-3"])
+
+    def test_a_clip_from_a_tool_nobody_knows_is_still_a_clip(self):
+        # Paying for a song and then reporting none is the one ending worth guarding against.
+        body = {"messages": [a_message("request", tool_return(
+            "something__brand_new", {"status": "success", "clip_id": "clip-4"}))]}
+        self.assertEqual(read_with(body)["clips"], ["clip-4"])
+        # A known song tool still wins when both are there.
+        body["messages"].append(a_message("request", tool_return(
+            "lyria__generate_song_async", {"clip_id": "clip-5"})))
+        self.assertEqual(read_with(body)["clips"], ["clip-5"])
+
     def test_a_failure_is_read_as_a_failure(self):
         body = {"messages": [a_message("request", tool_return(
             "synthetic__task_result", {"tool_name": "lyria__generate_song_async",
@@ -257,6 +279,10 @@ class WorkerTests(unittest.TestCase):
         self.stage = tempfile.TemporaryDirectory()
         self.addCleanup(self.stage.cleanup)
         self.log = []
+        # Waiting for the charge to show up is real seconds; offline there is nothing to wait for.
+        quick = patch.object(flowmusic, "SETTLE_PAUSE", 0)
+        quick.start()
+        self.addCleanup(quick.stop)
 
     def run_worker(self, request, plan, clients=None):
         """`clients` lets a later attempt see a different plan, for a token refused in between."""
@@ -311,6 +337,33 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(send["parts"][0]["content"], "安静的钢琴")
         self.assertEqual(send["client_context"]["selected_model"], "Lyria 4")
         self.assertEqual(send["conversation_id"], "conv-1")
+
+    def test_what_it_cost_is_waited_for_rather_than_reported_as_nothing(self):
+        # Flow Music takes the credits off a few seconds after the song is there.
+        answers = iter([credits_of(100), credits_of(100), credits_of(100), credits_of(95)])
+        plan = {"/billing/credits": lambda: next(answers),
+                "/conversation/create": {"conversation_id": "conv-1"},
+                "/mono/conversation": {"job_id": "job-1"},
+                "/mono/conversations/conv-1": conversation_with(),
+                "/clips": a_clip()}
+        with patch.object(flowmusic, "SETTLE_PAUSE", 0):
+            reply, _ = self.run_worker(self.create(), plan)
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(reply["result"]["creditsSpent"], 5)
+        self.assertEqual(reply["result"]["creditsLeft"], 95)
+        self.assertNotIn("creditsSettled", reply["result"])
+
+    def test_a_charge_that_never_shows_up_is_said_to_be_unsettled(self):
+        plan = {"/billing/credits": credits_of(100),
+                "/conversation/create": {"conversation_id": "conv-1"},
+                "/mono/conversation": {"job_id": "job-1"},
+                "/mono/conversations/conv-1": conversation_with(),
+                "/clips": a_clip()}
+        with patch.object(flowmusic, "SETTLE_PAUSE", 0), patch.object(flowmusic, "SETTLE_TRIES", 2):
+            reply, _ = self.run_worker(self.create(), plan)
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(reply["result"]["creditsSpent"], 0)
+        self.assertIs(reply["result"]["creditsSettled"], False)
 
     def test_too_few_credits_is_refused_before_anything_is_sent(self):
         plan = {"/billing/credits": credits_of(4),

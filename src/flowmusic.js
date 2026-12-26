@@ -173,11 +173,15 @@ function runWorker(home, request, accepts, signal, spawnProcess, onSubmitted) {
       if (size > outputLimit) return stop('WORKER_ERROR');
       chunks.push(chunk);
       if (submitted) return;
-      const [first] = Buffer.concat(chunks).toString('utf8').split('\n');
-      if (!first.startsWith('{"event":"submitted"')) return;
+      const text = Buffer.concat(chunks).toString('utf8');
+      // Only once the whole line is there, and whatever spacing the worker used.
+      if (!text.includes('\n')) return;
+      let event;
+      try { event = JSON.parse(text.slice(0, text.indexOf('\n'))); } catch { return; }
+      if (event?.event !== 'submitted') return;
       submitted = true;
       // A note that cannot be saved only costs reading the song back by hand later.
-      try { onSubmitted?.(JSON.parse(first)); } catch { /* The line is still the sending mark. */ }
+      try { onSubmitted?.(event); } catch { /* The line is still the sending mark. */ }
     });
     child.stdin.on('error', () => stop('WORKER_ERROR'));
     child.on('error', () => stop('NOT_INSTALLED'));
@@ -282,6 +286,9 @@ export function createFlowMusicTools(home, gemini, { spawnProcess = spawn, timeo
     ...(result.createdAt && { createdAt: result.createdAt }),
     ...(result.alternates?.length && { alternates: result.alternates }),
     ...(typeof result.creditsSpent === 'number' && { creditsSpent: result.creditsSpent }),
+    // Flow Music takes the credits off a little after the song is there; false means it had not
+    // yet when the worker gave up waiting, so what it cost is not in this number.
+    ...(result.creditsSettled === false && { creditsSettled: false }),
     ...(typeof result.creditsBefore === 'number' && { creditsBefore: result.creditsBefore }),
     ...(typeof result.creditsLeft === 'number' && { creditsLeft: result.creditsLeft }),
     accountId,
