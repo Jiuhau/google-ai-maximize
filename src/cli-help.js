@@ -8,6 +8,7 @@ import { directOperations } from './gemini/access/accounts.js';
 import { definitions } from './gemini/contracts.js';
 import { createStudioTools } from './aistudio.js';
 import { createAiModeTools } from './aimode.js';
+import { createFlowMusicTools } from './flowmusic.js';
 import { echoTool } from './tools/echo.js';
 
 const unsupported = '本机订阅直连账号不支持（只有网页账号实现过），现在调用会被拒';
@@ -103,6 +104,7 @@ const meanings = {
 // Tools with a single action take their fields directly, without `operation`.
 const studioTools = createStudioTools();
 const aiModeTools = createAiModeTools();
+const flowMusicTools = createFlowMusicTools();
 const single = new Map([
   [echoTool.name, { tool: echoTool, operation: 'echo', description: '回显文字，用来验证服务和命令行。' }],
   ...studioTools.map(tool => [tool.name, { tool, operation: tool.name.split('.')[1], description: tool.description }]),
@@ -198,6 +200,20 @@ const guides = {
     examples: { search: { requestId: 'aimode-001', query: '光合作用的主要产物是什么' },
       model: { requestId: 'aimode-002', query: '潮汐是怎样形成的？请附上可查证的来源链接', model: 'Neon' },
       get: { requestId: 'aimode-003', operation: 'get', conversationId: '<result.conversationId>', accountId: '<result.accountId>' } },
+  },
+  'flowmusic.song': {
+    time: '实测一首 20 秒左右的纯音乐约 30–60 秒，最多等 7 分钟；get 几秒。',
+    ids: '音频在 result.artifacts，时长在 result.durationSeconds，扣了多少积分在 result.creditsSpent、还剩多少在 result.creditsLeft。'
+      + '返回的 id 是任务号，result.clipId 是 Flow Music 那边这首歌的编号，result.conversationId 是那条对话的编号；'
+      + 'get 用它们任一取回，只读、不扣积分。',
+    fields: { prompt: '要什么样的音乐：风格、乐器、情绪、速度、语言。Flow Music 没有时长、曲风的表单，全写在这里，写了不保证',
+      lyrics: '歌词，随提示词交给 Flow Music 的制作人，通常照用但不保证逐字；和 instrumental 不能同时填',
+      instrumental: '纯音乐，不要人声', title: '想要的歌名，不保证照用',
+      model: '模型，默认 lyria-4，另一个是 lyria-3.5', format: '存成 wav（默认，Flow Music 的无损原件）或 m4a',
+      waitSeconds: '最多等多久，60 到 900 秒，默认 420',
+      clipId: 'result.clipId', conversationId: 'result.conversationId（结果不明时错误信息里也有）' },
+    examples: { create: { requestId: 'flowmusic-001', prompt: '安静的独奏钢琴小品，大约 20 秒', instrumental: true },
+      get: { requestId: 'flowmusic-002', operation: 'get', clipId: '<result.clipId>' } },
   },
   'gemini.chat': {
     time: '10–60 秒。',
@@ -325,7 +341,7 @@ const guides = {
 };
 
 export const toolNames = [echoTool.name, ...definitions.map(item => item.name), ...studioTools.map(tool => tool.name),
-  ...aiModeTools.map(tool => tool.name)];
+  ...aiModeTools.map(tool => tool.name), ...flowMusicTools.map(tool => tool.name)];
 
 function distance(a, b) {
   let row = Array.from({ length: b.length + 1 }, (_, i) => i);
@@ -386,7 +402,7 @@ export function operationsFor(name) {
     const { tool, operation } = single.get(name);
     return [{ name: operation, supported: true, shape: tool.inputSchema.shape }];
   }
-  const own = aiModeTools.find(tool => tool.name === name);
+  const own = [...aiModeTools, ...flowMusicTools].find(tool => tool.name === name);
   const definition = own ?? definitions.find(item => item.name === name);
   const direct = own ? own.operations : directOperations[name] ?? [];
   return definition.operations.map(operation => ({
@@ -420,7 +436,7 @@ const encodingLines = [
 
 function describe(name) {
   return single.get(name)?.description
-    ?? [...aiModeTools, ...definitions].find(item => item.name === name).description;
+    ?? [...aiModeTools, ...flowMusicTools, ...definitions].find(item => item.name === name).description;
 }
 
 export function helpText(name, operation) {

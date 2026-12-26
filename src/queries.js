@@ -9,7 +9,9 @@ import { describeIssues } from './refusals.js';
 import { unfinished } from './task-state.js';
 
 const maxWaitSeconds = 60; // Under the bridge's 75 s for one call and Codex's 90 s.
-const poolIds = ['gemini', 'aistudio', 'aimode'];
+const poolIds = ['gemini', 'aistudio', 'aimode', 'flowmusic'];
+// The pools that publish a real figure of their own.
+const counted = new Set(['gemini', 'flowmusic']);
 // Operations that cost no quota: an account left with only these cannot take new work.
 const reads = new Set(['get', 'versions', 'status', 'list', 'history']);
 const noNumbers = 'Google 不提供剩余额度';
@@ -20,7 +22,7 @@ const taskSchema = z.strictObject({
     .describe(`任务没结束时最多等这么多秒再返回，不填不等，最多 ${maxWaitSeconds}`),
 });
 const quotaSchema = z.strictObject({
-  pool: z.enum(poolIds).optional().describe('只看一个池：gemini（Gemini 网页版）、aistudio、aimode。不填看全部'),
+  pool: z.enum(poolIds).optional().describe('只看一个池：gemini（Gemini 网页版）、aistudio、aimode、flowmusic。不填看全部'),
   accountId: z.string().min(1).max(128).optional().describe('只看一个账号'),
 });
 
@@ -82,10 +84,15 @@ export function createQueries({ getTask, store, gemini }, { pollMs = 500, freshW
     }
   }
 
-  // The pools without numbers: what their own records say, as in the `tools` command.
-  function recordedAccounts(catalog, pool) {
-    const status = catalog.tools.filter(row => row.pool === pool)
-      .map(row => store.getTool(row.id).poolAccounts).find(Boolean);
+  // The pools that keep their own records: what those say, as in the `tools` command. One that can
+  // read a real figure reads it first, so that nobody plans a large job on an old note.
+  async function recordedAccounts(catalog, pool, signal) {
+    const tools = catalog.tools.filter(row => row.pool === pool).map(row => store.getTool(row.id));
+    const refresh = tools.map(tool => tool.refreshQuota).find(Boolean);
+    if (refresh) {
+      try { await refresh(signal); } catch { /* The listing says when it was last read. */ }
+    }
+    const status = tools.map(tool => tool.poolAccounts).find(Boolean);
     return { accounts: (status?.() ?? []).map(({ id, enabled, ...rest }) => ({
       accountId: id, enabled, resting: Boolean(rest.quotaExhausted || rest.paused), ...rest,
     })) };
@@ -95,12 +102,12 @@ export function createQueries({ getTask, store, gemini }, { pollMs = 500, freshW
     const catalog = store.describe();
     const pools = {};
     for (const id of pool ? [pool] : poolIds) {
-      const { accounts, note } = id === 'gemini' ? await geminiAccounts(signal) : recordedAccounts(catalog, id);
+      const { accounts, note } = id === 'gemini' ? await geminiAccounts(signal) : await recordedAccounts(catalog, id, signal);
       const shown = accountId === undefined ? accounts : accounts.filter(account => account.accountId === accountId);
       const empty = accountId === undefined ? '没有开通账号' : '这个池里没有这个账号';
       pools[id] = {
         enabled: catalog.pools.find(item => item.id === id)?.enabled === true,
-        ...(id !== 'gemini' && { remaining: noNumbers }),
+        ...(!counted.has(id) && { remaining: noNumbers }),
         accounts: shown,
         ...((note || !shown.length) && { note: note ?? empty }),
       };
@@ -129,6 +136,7 @@ export function createQueries({ getTask, store, gemini }, { pollMs = 500, freshW
       tool('task.get', '按任务编号查状态、结果、错误和产物，内容和资源 tasks:///<id> 相同，三个池的任务都能查。'
         + '可以用 waitSeconds 等任务结束；只读，不会发送、重发或取消。', taskSchema, task),
       tool('quota.status', '看剩余额度，只读，不发生成请求。Gemini 网页版给出每个账号 5 小时和每周的剩余百分比、重置时间、观测时间和能不能用；'
+        + 'Flow Music 给出每个账号现在剩多少积分、档位和最近几次发放；'
         + 'AI Studio 和 AI Mode 没有剩余数字，只列账号是否启用、是否在歇、歇到什么时候。', quotaSchema, quota),
     ],
     // Ends the waits, so that the service can stop.

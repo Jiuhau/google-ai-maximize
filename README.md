@@ -115,14 +115,16 @@ args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
 
 第三个池是 Google 搜索的 AI Mode（`aimode.search`）：提问并返回回答和来源链接，可选模型，也能按对话标识只读取回已有对话。提问靠程序操作网页，查不到剩余次数，默认不开。[说明和开通](docs/aimode.md)
 
+第四个池是 Flow Music（`flowmusic.song`）：用订阅送的音乐积分生成歌曲或纯音乐，存成无损 WAV，也能按编号只读取回已经生成好的。不开网页，走普通接口；剩余积分能读到实数，一首 5 个积分，不够时发送前拒绝。本人要先在专用浏览器里用 Google 登录一次 Flow Music，默认不开。[说明和开通](docs/flowmusic.md)
+
 另有一套网页账号（BrowserSkill 操作网页）实现，尚未通过真实账号验收，见[号池接入](docs/pool-connect.md)。
 
 MCP 里还有两个只读查询工具，直接返回内容，不建任务，也不受池和工具开关管（[说明](docs/runtime.md#在-mcp-里查任务和额度)）：
 
 | 工具 | 作用 |
 | --- | --- |
-| 查任务 `task.get` | 按任务编号查状态、结果、错误和产物，三个池都能查；可以最多等 60 秒 |
-| 看额度 `quota.status` | Gemini 网页版每个账号的 5 小时和每周剩余百分比、重置时间；AI Studio 和 AI Mode 没有数字，只列账号是否在歇 |
+| 查任务 `task.get` | 按任务编号查状态、结果、错误和产物，四个池都能查；可以最多等 60 秒 |
+| 看额度 `quota.status` | Gemini 网页版每个账号的 5 小时和每周剩余百分比、重置时间；Flow Music 每个账号现在剩多少积分、档位和最近几次发放；AI Studio 和 AI Mode 没有数字，只列账号是否在歇 |
 
 ## 出错和收尾
 
@@ -146,9 +148,9 @@ MCP 里还有两个只读查询工具，直接返回内容，不建任务，也�
 
 ## 更多文档
 
-- [功能覆盖表](docs/coverage.md)：三个池每个工具每个操作的实现与真实验证情况
+- [功能覆盖表](docs/coverage.md)：四个池每个工具每个操作的实现与真实验证情况
 - 直连：[账号](docs/direct-accounts.md)、[登录与进程](docs/direct-sdk.md)、[额度读取](docs/direct-quota.md)、[进程适配层](docs/direct-transport.md)
-- [AI Studio 网页额度池](docs/aistudio.md)、[AI Mode 池](docs/aimode.md)
+- [AI Studio 网页额度池](docs/aistudio.md)、[AI Mode 池](docs/aimode.md)、[Flow Music 池](docs/flowmusic.md)
 - 通用：[账号与未决提交](docs/accounts.md)、[任务与错误码](docs/runtime.md)、[一次性授权](docs/consent.md)、[素材导入](docs/assets.md)
 - 网页账号：[登记](docs/onboard.md)、[浏览器适配](docs/browser.md)、[号池接入](docs/pool-connect.md)、[调度与对象](docs/pool-access.md)、[对话排障](docs/chat-troubleshooting.md)、[回执核对](docs/reconcile.md)、[调研](docs/research.md)、[搜索与分析](docs/find.md)、[媒体](docs/media.md)、[画布等](docs/studio.md)、[任务与计划](docs/automation.md)、[文件传输](docs/transfer.md)、[本地接口](docs/local-provider.md)
 

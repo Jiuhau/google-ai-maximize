@@ -7,12 +7,13 @@ import { accountReader } from './gemini/access/accounts.js';
 import { definitions } from './gemini/contracts.js';
 import { forgetNotes, setStudioAccounts, studioAccounts, studioStatus } from './aistudio-accounts.js';
 import { aiModeStatus, forgetNotes as forgetAiModeNotes, pauseMinutes, restMinutes, setAiModeAccounts } from './aimode-accounts.js';
+import { flowMusicStatus, forgetNotes as forgetFlowMusicNotes, setFlowMusicAccounts } from './flowmusic-accounts.js';
 import { failoverStatus, setFailover } from './gemini/access/failover.js';
 import { autoCleanupStatus, maxDelayMinutes, setAutoCleanup } from './gemini/auto-cleanup.js';
 import { runStudioSetup } from './aistudio-setup.js';
 import { dataHome } from './data-home.js';
 
-const usage = 'Usage: accounts-cli.js list | add <alias> --browser <unique-label> [--profile 0] | direct-check <alias> | direct-add <alias> | check <alias> | enable <alias> | disable <alias> | tasks-connect <alias> | tasks-reset <alias> | prioritize <alias> | aistudio-setup <alias> | aistudio-on <alias> [<alias>...] | aistudio-status | aistudio-off | aimode-on <alias> [<alias>...] [--pause-minutes <minutes>] [--rest-minutes <minutes>] | aimode-status | aimode-off | failover-on | failover-off | failover-status | autoclean-on | autoclean-off | autoclean-status | autoclean-after <minutes> | accept <alias> <tool> <operation> --record <reference> | revoke <alias> <tool> <operation>';
+const usage = 'Usage: accounts-cli.js list | add <alias> --browser <unique-label> [--profile 0] | direct-check <alias> | direct-add <alias> | check <alias> | enable <alias> | disable <alias> | tasks-connect <alias> | tasks-reset <alias> | prioritize <alias> | aistudio-setup <alias> | aistudio-on <alias> [<alias>...] | aistudio-status | aistudio-off | aimode-on <alias> [<alias>...] [--pause-minutes <minutes>] [--rest-minutes <minutes>] | aimode-status | aimode-off | flowmusic-on <alias> [<alias>...] | flowmusic-status | flowmusic-off | failover-on | failover-off | failover-status | autoclean-on | autoclean-off | autoclean-status | autoclean-after <minutes> | accept <alias> <tool> <operation> --record <reference> | revoke <alias> <tool> <operation>';
 
 // Enabled, with a dedicated SDK login.
 const usableIn = home => id => accountReader(home, definitions)().accounts.some(a => a.id === id && a.transport === 'gemini-webapi' && a.enabled);
@@ -26,6 +27,17 @@ function manageAiMode(home, action, ids, pause, rest) {
   forgetAiModeNotes(home, ids);
   setAiModeAccounts(home, ids, pause, rest);
   return { aimode: ids.length > 1 ? ids : ids[0] ?? null, ...settings() };
+}
+
+// Its own small file, read on every use: works while the service runs.
+function manageFlowMusic(home, action, ids) {
+  const usable = usableIn(home);
+  if (action === 'flowmusic-status') return { flowmusic: flowMusicStatus(home, usable) };
+  if (!ids.every(usable)) throw new OnboardError('Flow Music needs an enabled account with a dedicated SDK login.');
+  // A balance read for an earlier sign-in means nothing.
+  forgetFlowMusicNotes(home, ids);
+  setFlowMusicAccounts(home, ids);
+  return { flowmusic: ids.length > 1 ? ids : ids[0] ?? null };
 }
 
 async function manageStudio(home, action, ids, setup) {
@@ -91,13 +103,16 @@ export async function runAccountsCli(args, {
         ? positionals.length > 1 && new Set(positionals).size === positionals.length && options.every(length)
           && new Set(options.map(token => token.name)).size === options.length
         : ['aimode-off', 'aimode-status'].includes(action) && positionals.length === 1 && !options.length;
+      const flowMusic = !options.length && ((action === 'flowmusic-on' && positionals.length > 1
+          && new Set(positionals).size === positionals.length)
+        || (['flowmusic-off', 'flowmusic-status'].includes(action) && positionals.length === 1));
       const failover = ['failover-on', 'failover-off', 'failover-status'].includes(action)
         && positionals.length === 1 && !options.length;
       // A delay of whole minutes, from none at all up to a week.
       const autoclean = !options.length && (action === 'autoclean-after'
         ? positionals.length === 2 && /^(0|[1-9]\d{0,4})$/.test(id) && Number(id) <= maxDelayMinutes
         : ['autoclean-on', 'autoclean-off', 'autoclean-status'].includes(action) && positionals.length === 1);
-      if (!aiMode && !studio && !add && !list && !manage && !accept && !revoke && !failover && !autoclean) throw new Error();
+      if (!aiMode && !studio && !flowMusic && !add && !list && !manage && !accept && !revoke && !failover && !autoclean) throw new Error();
       command = { action, id, name, operation, ids: positionals.slice(1), ...values };
     } catch {
       throw new OnboardError(usage);
@@ -119,6 +134,10 @@ export async function runAccountsCli(args, {
     if (command.action.startsWith('aimode-')) {
       const [pause, rest] = ['pause-minutes', 'rest-minutes'].map(name => command[name] && Number(command[name]));
       stdout(JSON.stringify(manageAiMode(home, command.action, command.ids, pause, rest), null, 2));
+      return 0;
+    }
+    if (command.action.startsWith('flowmusic-')) {
+      stdout(JSON.stringify(manageFlowMusic(home, command.action, command.ids), null, 2));
       return 0;
     }
     if (command.action.startsWith('aistudio-')) {

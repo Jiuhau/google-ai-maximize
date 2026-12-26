@@ -1,0 +1,289 @@
+"""One Flow Music request, one process. See docs/flowmusic.md and src/flowmusic.js.
+
+stdin  one JSON line:
+  {"accountId": "...", "action": "quota"}
+  {"accountId": "...", "action": "create", "prompt": "...", "model": "Lyria 4",
+   "format": "wav", "stagingDir": "...", "waitSeconds": 420}
+  {"accountId": "...", "action": "get", "clipId"|"conversationId": "...",
+   "format": "wav", "stagingDir": "..."}
+stdout at most one `{"event":"submitted", ...}` line, then one reply line:
+  {"ok": true, "result": {...}} | {"ok": false, "error": {code, message, remoteState, retryable}}
+
+Nothing is ever sent twice. Once the prompt has left this machine the outcome is `completed` or
+`unknown`, never `notStarted`.
+"""
+
+import hashlib
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import flowmusic_api as api
+import flowmusic_session as session
+from vault import Failure, Vault, valid
+
+WAIT_SECONDS = 420
+
+
+class Access:
+    """The token to use, renewed or re-read from the browser as needed."""
+
+    def __init__(self, vault):
+        self.vault = vault
+        with vault.reading():
+            self.sid = vault.load()["sid"]
+        self.saved = session.load(vault.account, self.sid)
+        self.read_browser = False
+
+    def _plain(self):
+        from curl_cffi.requests import Session
+
+        return Session(impersonate="chrome", proxy=api.proxy(), trust_env=False)
+
+    def token(self):
+        """A token with time left on it. Renews first; the browser is the last resort."""
+        if session.fresh(self.saved):
+            return self.saved["access_token"]
+        if self.saved and self.saved.get("apikey"):
+            with self._plain() as http:
+                renewed = session.renew(http, self.vault.account, self.sid, self.saved)
+            if renewed:
+                self.saved = renewed
+                return renewed["access_token"]
+        return self.from_browser()
+
+    def from_browser(self):
+        if self.read_browser:
+            raise session.login_required()
+        self.read_browser = True
+        self.saved = session.from_browser(self.vault)
+        return self.saved["access_token"]
+
+    def again(self):
+        """Flow Music refused the token: get another one, once."""
+        if self.saved:
+            self.saved = {**self.saved, "expires_at": 0}
+        return self.token()
+
+
+def connected(access, work, state="notStarted"):
+    """Run `work(client)`, and once more with a new token should Flow Music refuse this one."""
+    for last in (False, True):
+        client = api.Client(access.token(), state)
+        try:
+            return work(client)
+        except api.Stale:
+            if last:
+                raise session.login_required("Flow Music 不再接受这个登录") from None
+            access.again()
+        finally:
+            client.close()
+
+
+def staged(stage, name, data):
+    (stage / name).write_bytes(data)
+    return {"name": name, "sizeBytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def refill_times(grants):
+    """When each kind of grant last arrived. The site does not publish the next one, so only what
+    was actually seen is reported."""
+    seen = {}
+    for grant in grants:
+        kind = grant.get("type")
+        if isinstance(kind, str) and kind not in seen and grant.get("at"):
+            seen[kind] = {"at": grant["at"], "credits": grant.get("credits")}
+    return seen
+
+
+def balance(client):
+    left = api.credits(client)
+    return {"credits": left["credits"], "tokens": left["tokens"],
+            "lastRefills": refill_times(left["grants"])}
+
+
+def quota(access):
+    def work(client):
+        out = balance(client)
+        out["tier"] = api.tier(client)
+        out["models"] = api.models(client)
+        out["songCredits"] = api.SONG_CREDITS
+        return out
+    return connected(access, work)
+
+
+def collect(client, clip, want, stage):
+    """Save the audio. Falls back to the other format the site keeps, rather than nothing."""
+    for form in (want, "m4a" if want == "wav" else "wav"):
+        data = client.download(api.media_url(clip, form))
+        if data:
+            return form, staged(stage, f"song.{form}", data)
+    return None, None
+
+
+def described(clip, form, file, extra=None):
+    out = {"clipId": clip["clipId"], "title": clip.get("title"),
+           "durationSeconds": clip.get("durationSeconds"), "format": form,
+           "lyrics": clip.get("lyrics"), "soundPrompt": clip.get("soundPrompt"),
+           "description": clip.get("description"), "createdAt": clip.get("createdAt"),
+           "file": file}
+    out.update(extra or {})
+    return out
+
+
+def create(access, request, announce):
+    """Send once, then wait for the song. The sending and the waiting are kept apart, so that a
+    token refused in between can be renewed without the prompt going out a second time."""
+    stage = Path(request["stagingDir"])
+    want = request.get("format", "wav")
+    asked = request.get("waitSeconds")
+    deadline = time.monotonic() + (WAIT_SECONDS if asked is None else max(0, min(int(asked), 900)))
+
+    def start(client):
+        before = balance(client)
+        if before["credits"] < api.SONG_CREDITS:
+            raise Failure("CREDITS_EXHAUSTED",
+                          f"Flow Music 这个账号只剩 {before['credits']:.0f} 个积分，一首要 "
+                          f"{api.SONG_CREDITS} 个，没有发送。")
+        conversation = api.new_conversation(client)
+        # A refusal of the token by either call above means Flow Music did not take it: nothing
+        # has left yet, so running this again is safe. After `ask` returns, it has.
+        api.ask(client, conversation, request["prompt"], request["model"])
+        return before, conversation
+
+    before, conversation = connected(access, start)
+    announce(conversation)
+
+    def finish(client):
+        client.state = "unknown"
+        state, ready = api.wait_for(client, conversation, deadline)
+        after = balance(client)
+        spent = round(before["credits"] - after["credits"], 2)
+        common = {"conversationId": conversation, "model": request["model"],
+                  "creditsBefore": before["credits"], "creditsAfter": after["credits"],
+                  "creditsSpent": spent, "creditsLeft": after["credits"],
+                  "lastRefills": after["lastRefills"]}
+        if state["failure"]:
+            raise Failure("GENERATION_FAILED",
+                          f"Flow Music 没有做出这首歌：{state['failure']}（扣了 {spent} 个积分）。", "completed")
+        if not ready:
+            if not state["clips"]:
+                said = state["said"] or "没有开始生成"
+                raise Failure("NO_SONG",
+                              f"Flow Music 回了话但没有生成歌曲：{said}（扣了 {spent} 个积分）。", "completed")
+            raise Failure("REPLY_TIMEOUT",
+                          f"已经发出，到时限还没有生成完。歌曲编号 {state['clips'][0]}，"
+                          f"用 operation=get 再取一次，不要重发。", "unknown")
+        clip = ready[0]
+        form, file = collect(client, clip, want, stage)
+        if not file:
+            raise Failure("DOWNLOAD_FAILED",
+                          f"歌曲已经生成（编号 {clip['clipId']}，扣了 {spent} 个积分），音频没有下载下来，"
+                          f"用 operation=get 再取一次。", "completed")
+        return described(clip, form, file, {**common,
+                                            **({"alternates": [one["clipId"] for one in ready[1:]]}
+                                               if len(ready) > 1 else {})})
+
+    return connected(access, finish, state="unknown")
+
+
+def fetch(access, request):
+    """Read back a song that already exists. Nothing is sent and nothing is charged."""
+    stage = Path(request["stagingDir"])
+    want = request.get("format", "wav")
+
+    def work(client):
+        if valid(request.get("clipId")):
+            clip_ids = [request["clipId"]]
+        else:
+            state, _ = api.wait_for(client, request["conversationId"], time.monotonic())
+            if state["failure"]:
+                raise Failure("GENERATION_FAILED", f"这条对话里的生成失败了：{state['failure']}。", "completed")
+            if not state["clips"]:
+                raise Failure("CLIP_NOT_FOUND", "这条对话里还没有生成出歌曲。", "completed")
+            clip_ids = state["clips"][:2]
+        found = api.clips(client, clip_ids)
+        if not found:
+            raise Failure("CLIP_NOT_FOUND", "没有找到这首歌（编号不对，或不属于这个账号）。", "completed")
+        clip = found[0]
+        if not clip["ready"]:
+            raise Failure("NOT_READY", f"这首歌还在生成（编号 {clip['clipId']}），稍后再取。", "completed")
+        form, file = collect(client, clip, want, stage)
+        if not file:
+            raise Failure("DOWNLOAD_FAILED", f"这首歌在（编号 {clip['clipId']}），音频没有下载下来。", "completed")
+        left = balance(client)
+        return described(clip, form, file, {"creditsLeft": left["credits"],
+                                            "lastRefills": left["lastRefills"],
+                                            **({"conversationId": request["conversationId"]}
+                                               if valid(request.get("conversationId")) else {})})
+
+    return connected(access, work)
+
+
+def handle(request, announce):
+    if not isinstance(request, dict) or not valid(request.get("accountId")):
+        raise Failure("INVALID_REQUEST", "Invalid Flow Music request.")
+    action = request.get("action")
+    access = Access(Vault(request["accountId"]))
+    if action == "quota":
+        return quota(access)
+    if not (valid(request.get("stagingDir")) and Path(request["stagingDir"]).is_dir()
+            and request.get("format") in api.FORMATS):
+        raise Failure("INVALID_REQUEST", "Invalid Flow Music request.")
+    if action == "create":
+        if not (valid(request.get("prompt")) and request.get("model") in api.MODELS.values()):
+            raise Failure("INVALID_REQUEST", "Invalid Flow Music request.")
+        return create(access, request, announce)
+    if action == "get":
+        if not (valid(request.get("clipId")) or valid(request.get("conversationId"))):
+            raise Failure("INVALID_REQUEST", "Invalid Flow Music request.")
+        return fetch(access, request)
+    raise Failure("INVALID_REQUEST", "Invalid Flow Music request.")
+
+
+def process(request, announce=lambda conversation: None):
+    sent = False
+
+    def mark(conversation):
+        nonlocal sent
+        sent = True
+        announce(conversation)
+
+    try:
+        return {"ok": True, "result": handle(request, mark)}
+    except Failure as exc:
+        # Once it has left, nothing may say it never did: that would allow sending it again.
+        if sent and exc.error["remoteState"] == "notStarted":
+            exc.error["remoteState"] = "unknown"
+        return {"ok": False, "error": exc.error}
+    except Exception:
+        return {"ok": False, "error": Failure("WORKER_ERROR", "Flow Music worker failed.",
+                                              "unknown" if sent else "notStarted").error}
+
+
+def main():
+    # Third-party code must not write into the reply.
+    out = os.dup(1)
+    with open(os.devnull, "wb") as sink:
+        os.dup2(sink.fileno(), 1)
+        os.dup2(sink.fileno(), 2)
+    try:
+        request = json.loads(sys.stdin.buffer.readline().decode("utf-8"))
+    except Exception:
+        request = None
+
+    def announce(conversation):
+        os.write(out, json.dumps({"event": "submitted", "conversationId": conversation}).encode() + b"\n")
+
+    reply = process(request, announce)
+    with os.fdopen(out, "wb") as stream:
+        stream.write(json.dumps(reply, ensure_ascii=False).encode() + b"\n")
+
+
+if __name__ == "__main__":
+    main()

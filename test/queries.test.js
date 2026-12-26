@@ -16,6 +16,8 @@ import { noteQuota as noteModeQuota, notePause, setAiModeAccounts } from '../src
 import { createAiModeTools } from '../src/aimode.js';
 import { noteModel, noteQuota as noteStudioQuota, setStudioAccounts } from '../src/aistudio-accounts.js';
 import { createStudioTools } from '../src/aistudio.js';
+import { setFlowMusicAccounts } from '../src/flowmusic-accounts.js';
+import { createFlowMusicTools } from '../src/flowmusic.js';
 import { acceptanceBinding } from '../src/gemini/access/accounts.js';
 import { createAccess } from '../src/gemini/access/gateway.js';
 import { definitions } from '../src/gemini/contracts.js';
@@ -49,6 +51,7 @@ async function fixture(t, { pools = true } = {}) {
   if (pools) {
     setStudioAccounts(home, ['a']);
     setAiModeAccounts(home, ['a']);
+    setFlowMusicAccounts(home, ['a']);
   }
   const calls = { probe: 0, execute: 0 };
   const direct = {
@@ -69,7 +72,9 @@ async function fixture(t, { pools = true } = {}) {
   const gemini = createAccess(home, { probe() { throw new Error('browser'); } }, definitions, { loadDirect: async () => direct });
   const store = createStore(join(home, 'tasks.sqlite'), [echoTool, ...gemini.tools,
     ...createStudioTools(home, gemini, { spawnProcess: worker({ text: '长文', format: 'markdown', sources: [] }) }),
-    ...createAiModeTools(home, gemini, { spawnProcess: worker({ text: '搜到了', sources: [] }) })]);
+    ...createAiModeTools(home, gemini, { spawnProcess: worker({ text: '搜到了', sources: [] }) }),
+    ...createFlowMusicTools(home, gemini, { spawnProcess: worker({ credits: 10520, tokens: 126240, tier: 'plus',
+      lastRefills: { 'daily-free': { at: '2026-12-26T04:19:19Z', credits: 30 } } }) })]);
   const tasks = createTasks(store, home, gemini);
   const queries = createQueries({ getTask: tasks.getTask, store, gemini }, { pollMs: 20 });
   const token = 'f'.repeat(64);
@@ -163,7 +168,7 @@ test('a failed task is an answer, an unknown number and bad input are errors', a
     await assert.rejects(f.client.callTool({ name: 'task.get', arguments: input }), { code: ErrorCode.InvalidParams, message });
   }
   await assert.rejects(f.client.callTool({ name: 'quota.status', arguments: { pool: 'other' } }),
-    { code: ErrorCode.InvalidParams, message: /pool 只能是 gemini\/aistudio\/aimode/ });
+    { code: ErrorCode.InvalidParams, message: /pool 只能是 gemini\/aistudio\/aimode\/flowmusic/ });
 });
 
 test('waiting returns when the time is up and leaves the task running', async t => {
@@ -210,7 +215,7 @@ test('quota.status gives the numbers of Gemini accounts and says which can take 
   const f = await fixture(t);
   const { pools, readAt } = await f.call('quota.status');
   assert.ok(Date.parse(readAt));
-  assert.deepEqual(Object.keys(pools), ['gemini', 'aistudio', 'aimode']);
+  assert.deepEqual(Object.keys(pools), ['gemini', 'aistudio', 'aimode', 'flowmusic']);
   const { gemini } = pools;
   assert.equal(gemini.enabled, true);
   assert.equal(gemini.remaining, undefined);
@@ -268,11 +273,11 @@ test('the lookups stay when the pools are switched off, and say so', async t => 
   const f = await fixture(t);
   const task = await f.tasks.submit('test.echo', { text: '旧' });
   await f.finished(task);
-  for (const pool of ['test', 'gemini', 'aistudio', 'aimode']) f.tasks.setEnabled('pool', pool, false);
+  for (const pool of ['test', 'gemini', 'aistudio', 'aimode', 'flowmusic']) f.tasks.setEnabled('pool', pool, false);
   assert.deepEqual((await f.client.listTools()).tools.map(tool => tool.name), ['task.get', 'quota.status']);
   assert.equal((await f.call('task.get', { id: task.id })).result.text, '旧');
   const { pools } = await f.call('quota.status');
-  assert.deepEqual(Object.values(pools).map(pool => pool.enabled), [false, false, false]);
+  assert.deepEqual(Object.values(pools).map(pool => pool.enabled), [false, false, false, false]);
   assert.equal(pools.gemini.accounts.length, 3);
 });
 

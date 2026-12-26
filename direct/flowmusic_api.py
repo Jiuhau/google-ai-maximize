@@ -1,0 +1,286 @@
+"""The Flow Music endpoints, over plain HTTP. No browser, no page script.
+
+All of these were read off the wire from the site's own pages on 2026-12-26 (the request the chat
+box makes was recorded with the request itself stopped, so it cost nothing). The shape of the
+conversation call also matches what the public project deluxebear/flowmusic-cli (MIT) describes for
+the older, non-`mono` form of the same API; nothing was copied from it.
+
+The site has no reCAPTCHA, no Turnstile and no BotGuard (measured 2026-12-26), so nothing here has
+to be computed by a page, and nothing here forges a check value.
+"""
+
+import json
+import os
+import time
+import uuid
+from urllib.parse import urlsplit
+
+from vault import Failure
+
+BASE = "https://www.flowmusic.app/__api"
+MEDIA = "https://media.flowmusic.app/clips"
+ORIGIN = "https://www.flowmusic.app"
+TIMEOUT = 90
+# What one song costs, measured on both accounts on 2026-12-26 (10,525 -> 10,520; 30,530 -> 30,525).
+SONG_CREDITS = 5
+# The two models the site offers, by the name its own requests carry.
+MODELS = {"lyria-4": "Lyria 4", "lyria-3.5": "Lyria 3.5"}
+FORMATS = {"wav": "audio/wav", "m4a": "audio/mp4"}
+MAX_AUDIO_BYTES = 200 * 1024 * 1024
+
+
+class Stale(Exception):
+    """Flow Music did not take the token: worth renewing it once."""
+
+
+def failed(code, message, state="notStarted"):
+    return Failure(code, message, state)
+
+
+def proxy():
+    for key in ("GAM_PROXY", "HTTPS_PROXY", "https_proxy"):
+        value = os.getenv(key, "").strip()
+        if value:
+            if urlsplit(value).scheme not in ("http", "https", "socks5", "socks5h"):
+                raise Failure("INVALID_PROXY", "代理地址无效，请检查 GAM_PROXY。")
+            return value
+    return None
+
+
+class Client:
+    """One session against Flow Music, with one access token."""
+
+    def __init__(self, token, state="notStarted"):
+        from curl_cffi.requests import Session
+
+        self.state = state  # what an error here means for the request that is under way
+        self.http = Session(impersonate="chrome", proxy=proxy(), trust_env=False, headers={
+            "Authorization": "Bearer " + token,
+            "Origin": ORIGIN,
+            "Referer": ORIGIN + "/",
+            "content-type": "application/json",
+        })
+
+    def close(self):
+        try:
+            self.http.close()
+        except Exception:
+            pass
+
+    def _answer(self, reply, what):
+        status = reply.status_code
+        if status == 200:
+            try:
+                return reply.json()
+            except Exception:
+                raise failed("API_CHANGED", f"Flow Music 的 {what} 回复不是 JSON。", self.state) from None
+        if status in (401, 403):
+            raise Stale()
+        if status == 429:
+            raise failed("RATE_LIMITED", "Flow Music 暂时限流了，稍后再试。", self.state)
+        if status >= 500:
+            raise failed("READ_FAILED", f"Flow Music 返回 {status}（{what}），可以稍后再试。", self.state)
+        detail = ""
+        try:
+            detail = str(reply.json().get("detail", ""))[:200]
+        except Exception:
+            detail = reply.text[:200]
+        raise failed("API_CHANGED", f"Flow Music 拒绝了 {what}（HTTP {status}{'：' + detail if detail else ''}）。",
+                     self.state)
+
+    def get(self, path, what):
+        try:
+            reply = self.http.get(BASE + path, timeout=TIMEOUT)
+        except Exception:
+            raise failed("READ_FAILED", f"连不上 Flow Music（{what}）。", self.state) from None
+        return self._answer(reply, what)
+
+    def post(self, path, body, what, state=None):
+        try:
+            reply = self.http.post(BASE + path, data=json.dumps(body).encode("utf-8"), timeout=TIMEOUT)
+        except Exception:
+            raise failed("READ_FAILED", f"连不上 Flow Music（{what}）。", state or self.state) from None
+        return self._answer(reply, what)
+
+    def download(self, url, limit=MAX_AUDIO_BYTES):
+        """The finished audio, straight from the site's media host. No token is needed there."""
+        try:
+            reply = self.http.get(url, timeout=TIMEOUT, headers={"content-type": None})
+        except Exception:
+            return None
+        if reply.status_code != 200 or not reply.content or len(reply.content) > limit:
+            return None
+        return reply.content
+
+
+# ---- the calls themselves -------------------------------------------------------------------
+
+def credits(client):
+    """Credits left, and the grants that put them there."""
+    body = client.get("/billing/credits", "余额")
+    data = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(data, dict) or type(data.get("credits_remaining")) not in (int, float):
+        raise failed("API_CHANGED", "Flow Music 的余额回复和预期不一样。", client.state)
+    grants = []
+    for row in body.get("add_token_transactions") or []:
+        if isinstance(row, dict) and isinstance(row.get("type"), str):
+            grants.append({"type": row["type"], "credits": row.get("credits"), "at": row.get("created_at")})
+    return {"credits": float(data["credits_remaining"]),
+            "tokens": float(data.get("tokens_remaining") or 0), "grants": grants[:10]}
+
+
+def tier(client):
+    body = client.get("/billing/subscription", "档位")
+    data = body.get("data") if isinstance(body, dict) else {}
+    name = (data or {}).get("subscription_tier") or body.get("has_g1_entitlement")
+    return str(name) if isinstance(name, str) else None
+
+
+def models(client):
+    body = client.get("/models", "模型表")
+    return [row.get("public_name") for row in (body.get("models") or []) if isinstance(row, dict)]
+
+
+def new_conversation(client):
+    body = client.post("/conversation/create", {}, "新建对话")
+    found = body.get("conversation_id") if isinstance(body, dict) else None
+    if not isinstance(found, str) or not found:
+        raise failed("API_CHANGED", "Flow Music 没有给出对话编号。", client.state)
+    return found
+
+
+def ask(client, conversation_id, text, model):
+    """Send the prompt. From here on the request has left this machine."""
+    body = {
+        "parts": [{"content": text, "part_kind": "user-prompt"}],
+        "reply_to": None,
+        "onboarding_pick_version": None,
+        "client_context": {
+            "current_song_id": None,
+            "song_queue": [],
+            "selected_model": model,
+            "lyrics_id_map": {},
+            "ghostwriter_version": "standard",
+            "onboarding_variant": None,
+            "client_platform": "web",
+            "supports_ab_comparison": False,
+            "clarifying_questions": {"supports_question_options": True,
+                                     "supports_multi_question_options": True},
+            "is_mono_app": True,
+        },
+        "model_name": "producer:standard",
+        "mode": "standard",
+        "client_send_id": str(uuid.uuid4()),
+        "conversation_id": conversation_id,
+    }
+    answer = client.post("/mono/conversation", body, "发送", state="notStarted")
+    job = answer.get("job_id") if isinstance(answer, dict) else None
+    if not isinstance(job, str) or not job:
+        raise failed("API_CHANGED", "Flow Music 没有给出任务编号。", "unknown")
+    return job
+
+
+SONG_TOOLS = ("lyria__generate_song_async", "lyria__generate_song")
+
+
+def _ids(value, into):
+    """Every clip id a tool's answer carries, whatever it nests them in."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in ("clip_id", "clip_id_b") and isinstance(item, str) and item:
+                into.append(item)
+            elif key == "clip_ids" and isinstance(item, list):
+                into.extend(one for one in item if isinstance(one, str) and one)
+            else:
+                _ids(item, into)
+    elif isinstance(value, list):
+        for item in value:
+            _ids(item, into)
+
+
+def read_conversation(client, conversation_id):
+    """What the producer has done so far: the clips it made, whether it is still working, and the
+    last thing it said."""
+    body = client.get(f"/mono/conversations/{conversation_id}?limit=80", "读对话")
+    if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
+        raise failed("API_CHANGED", "Flow Music 的对话回复和预期不一样。", client.state)
+    clips, said, running, failure = [], "", False, None
+    for message in body["messages"]:
+        for part in (message.get("parts") or []):
+            if not isinstance(part, dict):
+                continue
+            kind = part.get("part_kind")
+            if kind == "text" and isinstance(part.get("content"), str):
+                said = part["content"]
+            elif kind == "tool-call" and part.get("tool_name") in SONG_TOOLS:
+                running = True
+            elif kind == "tool-return":
+                content = part.get("content")
+                if part.get("tool_name") in SONG_TOOLS or (
+                        isinstance(content, dict) and content.get("tool_name") in SONG_TOOLS):
+                    found = []
+                    _ids(content, found)
+                    clips.extend(found)
+                    outcome = content.get("outcome") if isinstance(content, dict) else None
+                    status = content.get("status") if isinstance(content, dict) else None
+                    if outcome in ("failed", "error") or status in ("failed", "error"):
+                        failure = str(content.get("message") or outcome or status)[:300]
+    return {"clips": list(dict.fromkeys(clips)), "said": said[:600], "running": running,
+            "failure": failure, "title": body.get("title")}
+
+
+def clips(client, clip_ids):
+    """The finished songs: title, length, lyrics and where the audio is."""
+    body = client.post("/clips", {"clip_ids": list(clip_ids)}, "取件")
+    found = body.get("clips") if isinstance(body, dict) else None
+    if not isinstance(found, dict):
+        raise failed("API_CHANGED", "Flow Music 的取件回复和预期不一样。", client.state)
+    out = []
+    for clip_id in clip_ids:
+        clip = found.get(clip_id)
+        if not isinstance(clip, dict):
+            continue
+        duration = clip.get("duration") or {}
+        lyrics = (clip.get("lyrics") or {}).get("value") or {}
+        seconds = None
+        if duration.get("status") == "completed":
+            try:
+                seconds = float(duration.get("value"))
+            except (TypeError, ValueError):
+                seconds = None
+        out.append({
+            "clipId": clip_id,
+            "title": clip.get("title"),
+            "durationSeconds": seconds,
+            "ready": bool(clip.get("wav_url") or clip.get("audio_url")) and seconds is not None,
+            "lyrics": lyrics.get("text") if isinstance(lyrics, dict) else None,
+            "soundPrompt": (clip.get("operation") or {}).get("sound_prompt"),
+            "description": clip.get("short_description"),
+            "createdAt": clip.get("created_at"),
+            "wavUrl": clip.get("wav_url"),
+            "audioUrl": clip.get("audio_url"),
+        })
+    return out
+
+
+def media_url(clip, want):
+    """Where the audio lives. The site keeps a lossless WAV and an M4A beside it."""
+    saved = clip.get("wavUrl") if want == "wav" else clip.get("audioUrl")
+    if isinstance(saved, str) and saved.startswith(MEDIA + "/"):
+        return saved
+    return f"{MEDIA}/{clip['clipId']}.{want}"
+
+
+def wait_for(client, conversation_id, deadline, every=3.0):
+    """Read the conversation until it has a finished song, said it failed, or the time is up."""
+    while True:
+        state = read_conversation(client, conversation_id)
+        if state["failure"]:
+            return state, None
+        if state["clips"]:
+            ready = [clip for clip in clips(client, state["clips"][:2]) if clip["ready"]]
+            if ready:
+                return state, ready
+        if time.monotonic() >= deadline:
+            return state, None
+        time.sleep(min(every, max(0.5, deadline - time.monotonic())))
