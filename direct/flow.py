@@ -540,14 +540,21 @@ def attach_references(window, stage, names):
         attached = lambda: len(chips(window.nodes())) > before
         if not attached():
             press(window, row, f"第 {number} 张参考图")
-            # Either the press was enough, or the detail panel now stands open on this very
-            # picture with its own button live. Anything else and the picture never went up.
-            ready = lambda: (n := window.nodes()) and shows(n) \
-                and (b := add_to_prompt_button(n)) is not None and b.enabled
-            if not wait_for(lambda: attached() or ready(), ATTACH_SECONDS):
-                raise Failure("FLOW_UPLOAD_FAILED", f"第 {number} 张参考图按下去之后没有反应。")
-            if not attached():
-                press(window, add_to_prompt_button, "添加到提示")
+            # Pressing the row is normally the whole of it, so that is given its own time to take
+            # effect first: pressing anything else while it is still on its way would put the same
+            # picture in twice.
+            if not wait_for(attached, SETTING_SECONDS):
+                # It did not, so there is the detail panel's own button — but only once the panel
+                # stands open on this very picture and the button is live. Anything else and the
+                # picture never went up at all.
+                ready = lambda: (n := window.nodes()) and shows(n) \
+                    and (b := add_to_prompt_button(n)) is not None and b.enabled
+                if not wait_for(lambda: attached() or ready(), ATTACH_SECONDS):
+                    raise Failure("FLOW_UPLOAD_FAILED", f"第 {number} 张参考图按下去之后没有反应。")
+                # The row may have taken effect after all while that was being waited on, and then
+                # there is nothing left to press.
+                if not attached() and not window.press(add_to_prompt_button) and not attached():
+                    raise Failure("PAGE_CHANGED", "Flow 页面上找不到或按不动详情面板里的“添加到提示”。")
                 if not wait_for(attached, SETTING_SECONDS):
                     raise Failure("FLOW_UPLOAD_FAILED", f"第 {number} 张参考图没有进到提示框里。")
     settle(window, lambda n: prompt_box(n) and generate_button(n) and not upload_button(n),

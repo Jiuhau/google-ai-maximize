@@ -66,55 +66,79 @@ def item(name):
     return Node(flow.MENU_ITEM, name, cls="mat-mdc-menu-item flow-internal-menu-item")
 
 
-class Panel:
-    """A made-up Flow window for the upload steps: every look at it gives the next frame.
+class Once(list):
+    """A frame the page only holds for a moment: the next look already sees the one after it."""
 
-    The frames are written out one per look, the last one standing for ever after, so a step that
-    looks twice sees the page as it was both times. Every press is written down by name.
+
+class Panel:
+    """A made-up Flow window for the upload steps, written as the pages it goes through.
+
+    A page stays up until something is pressed on it, however often it is looked at — which is how
+    a real page behaves, and keeps these tests from depending on how many times a step happens to
+    look. An `Once` page is the exception, for what the page shows only in passing. Every press is
+    written down by name, and a press of something that is not there says so, as the real one does.
     """
 
-    def __init__(self, frames):
-        self.frames, self.at, self.pressed = frames, 0, []
+    def __init__(self, pages):
+        self.pages, self.at, self.pressed = pages, 0, []
 
     def nodes(self):
-        frame = self.frames[min(self.at, len(self.frames) - 1)]
-        self.at += 1
-        return frame
+        page = self.pages[self.at]
+        if isinstance(page, Once) and self.at < len(self.pages) - 1:
+            self.at += 1
+        return page
 
     def press(self, choose):
         found = choose(self.nodes())
         if found is None:
             return False
         self.pressed.append(found.name)
+        self.at = min(self.at + 1, len(self.pages) - 1)
         return True
 
     def pick_file(self, choose, path):
         return self.press(choose)
 
 
-# The material panel, open and empty.
-PANEL = [[root(), Node(BUTTON, "在提示框中添加素材", cls="add-menu-trigger"),
-          Node(BUTTON, "上传媒体", cls="sidebar-upload-btn")]]
-# The bytes are still going up: the row is listed already, under a name that holds the file name
-# all the same, and the detail panel's button is dead.
-UPLOADING = [[root(), Node(BUTTON, "上传媒体", cls="sidebar-upload-btn"),
-              Node(OPTION, "正在上传 ref-1.png 图片", cls="asset-item"),
-              Node(BUTTON, "添加到提示", cls="detail-add-to-prompt", enabled=False)]]
-# The upload is over and the row is pressable.
-LISTED = [[root(), Node(BUTTON, "上传媒体", cls="sidebar-upload-btn"),
-           Node(OPTION, "ref-1.png 图片", cls="asset-item")]]
-# Pressed, and all that happened is the detail panel opened on this very picture.
-DETAIL = [[root(), Node(BUTTON, "上传媒体", cls="sidebar-upload-btn"),
-           Node(OPTION, "ref-1.png 图片", cls="asset-item"),
-           Node(flow.IMAGE, "“ref-1.png”的预览", cls="detail-preview-image"),
-           Node(BUTTON, "添加到提示", cls="detail-add-to-prompt")]]
-# The picture stands in the prompt box and the panel is closed again.
-ATTACHED = [[root(), Node(BUTTON, "素材", cls="chip-container"),
-             Node(EDIT, "描述您的目标", cls="ProseMirror"),
-             Node(BUTTON, "开始生成", cls="generate-icon-button")]]
+def panel(chips=()):
+    """The material panel, open, with whatever is already standing in the prompt box."""
+    return [root(), Node(BUTTON, "在提示框中添加素材", cls="add-menu-trigger"),
+            Node(BUTTON, "上传媒体", cls="sidebar-upload-btn"), *chips]
+
+
+def uploading(name="ref-1.png"):
+    """The bytes are still going up: the row is listed already, under a name that holds the file
+    name all the same, and the detail panel's button is dead."""
+    return [root(), Node(BUTTON, "上传媒体", cls="sidebar-upload-btn"),
+            Node(OPTION, f"正在上传 {name} 图片", cls="asset-item"),
+            Node(BUTTON, "添加到提示", cls="detail-add-to-prompt", enabled=False)]
+
+
+def listed(name="ref-1.png", chips=()):
+    """The upload is over and the row is pressable."""
+    return [root(), Node(BUTTON, "上传媒体", cls="sidebar-upload-btn"),
+            Node(OPTION, f"{name} 图片", cls="asset-item"), *chips]
+
+
+def detail(shown="ref-1.png", live=True):
+    """Pressed, and all that happened is the detail panel opened on some picture."""
+    return [*listed(), Node(flow.IMAGE, f"“{shown}”的预览", cls="detail-preview-image"),
+            Node(BUTTON, "添加到提示", cls="detail-add-to-prompt", enabled=live)]
+
+
+def box(many=1):
+    """The pictures stand in the prompt box and the material panel is closed again."""
+    return [root(), *[Node(BUTTON, "素材", cls="chip-container") for _ in range(many)],
+            Node(BUTTON, "在提示框中添加素材", cls="add-menu-trigger"),
+            Node(EDIT, "描述您的目标", cls="ProseMirror"),
+            Node(BUTTON, "开始生成", cls="generate-icon-button")]
+
+
 # The window Flow shows before an account's first upload.
-CONSENT = [[root(), Node(flow.WINDOW, "此图片的使用权", cls="mat-mdc-dialog-container"),
-            Node(BUTTON, "取消"), Node(BUTTON, "我同意")]]
+CONSENT = [root(), Node(flow.WINDOW, "此图片的使用权", cls="mat-mdc-dialog-container"),
+           Node(BUTTON, "取消"), Node(BUTTON, "我同意")]
+# The two presses every round opens with: the panel, then the file dialog.
+OPENING = [panel(), panel()]
 
 
 def hurried():
@@ -267,28 +291,65 @@ class Pages(unittest.TestCase):
 
     def test_a_reference_picture_goes_in_only_once_the_upload_is_over(self):
         with hurried():
-            window = Panel(PANEL * 4 + UPLOADING * 1 + LISTED * 4 + ATTACHED)
+            window = Panel(OPENING + [Once(uploading()), listed(), box()])
             flow.attach_references(window, Path("."), ["ref-1.png"])
         # 按的是上传完成后的那一行，名字里没有「正在上传」；上传中的那一帧一下都没按。
         self.assertEqual(window.pressed, ["在提示框中添加素材", "上传媒体", "ref-1.png 图片"])
 
     def test_a_picture_that_never_finishes_uploading_is_a_failure(self):
         with hurried():
-            window = Panel(PANEL * 4 + UPLOADING)
+            window = Panel(OPENING + [uploading()])
             with self.assertRaises(Failure) as raised:
                 flow.attach_references(window, Path("."), ["ref-1.png"])
         self.assertEqual(raised.exception.error["code"], "FLOW_UPLOAD_FAILED")
         self.assertIn("没有把它列出来", raised.exception.error["message"])
 
     def test_the_detail_button_is_used_when_the_row_alone_did_nothing(self):
+        # The row was pressed and nothing came of it but the detail panel opening on this picture.
         with hurried():
-            window = Panel(PANEL * 4 + LISTED * 5 + DETAIL * 3 + ATTACHED)
+            window = Panel(OPENING + [listed(), detail(), box()])
             flow.attach_references(window, Path("."), ["ref-1.png"])
         self.assertEqual(window.pressed[-2:], ["ref-1.png 图片", "添加到提示"])
 
+    def test_the_row_is_given_its_own_time_before_anything_else_is_pressed(self):
+        # The row did work. Pressing the second entrance as well would put the same picture in
+        # the prompt twice, and Flow would then be paid for generating from both.
+        with hurried():
+            window = Panel(OPENING + [listed(), box()])
+            flow.attach_references(window, Path("."), ["ref-1.png"])
+        self.assertNotIn("添加到提示", window.pressed)
+
+    def test_the_second_entrance_is_not_used_on_somebody_elses_picture(self):
+        # The panel remembers the material picked last: a live button beside a preview of some
+        # other picture must never be pressed, or that other picture goes into the prompt.
+        with hurried():
+            window = Panel(OPENING + [listed(), detail(shown="ref-0.png")])
+            with self.assertRaises(Failure) as raised:
+                flow.attach_references(window, Path("."), ["ref-1.png"])
+        self.assertEqual(raised.exception.error["code"], "FLOW_UPLOAD_FAILED")
+        self.assertNotIn("添加到提示", window.pressed)
+
+    def test_the_second_entrance_is_not_used_while_it_is_still_grey(self):
+        with hurried():
+            window = Panel(OPENING + [listed(), detail(live=False)])
+            with self.assertRaises(Failure) as raised:
+                flow.attach_references(window, Path("."), ["ref-1.png"])
+        self.assertEqual(raised.exception.error["code"], "FLOW_UPLOAD_FAILED")
+        self.assertNotIn("添加到提示", window.pressed)
+
+    def test_several_reference_pictures_go_in_one_after_another(self):
+        with hurried():
+            window = Panel(OPENING + [listed("ref-1.png"), box(1),
+                                      panel(box(1)[1:2]), listed("ref-2.png", box(1)[1:2]), box(2)])
+            flow.attach_references(window, Path("."), ["ref-1.png", "ref-2.png"])
+        # Each round counts from the chips already standing there, so the second picture is not
+        # taken for attached by the first one's chip.
+        self.assertEqual([p for p in window.pressed if "ref-" in p],
+                         ["ref-1.png 图片", "ref-2.png 图片"])
+
     def test_the_consent_window_still_stops_the_upload(self):
         with hurried():
-            window = Panel(PANEL * 4 + CONSENT)
+            window = Panel(OPENING + [CONSENT])
             with self.assertRaises(Failure) as raised:
                 flow.attach_references(window, Path("."), ["ref-1.png"])
         self.assertEqual(raised.exception.error["code"], "CONSENT_REQUIRED")
