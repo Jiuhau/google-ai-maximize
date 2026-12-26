@@ -439,6 +439,32 @@ class ScheduleTests(Base):
         self.change("update", back["versionId"], "c", when=later)
         self.assertEqual([name for name, _ in self.wire.writes], ["xrJXie", "xrJXie", "HRoTod"])
 
+    def test_a_rule_this_client_cannot_read_is_listed_but_never_rewritten(self):
+        # Rules the web client never writes: an odd minute, days out of order, a clock with
+        # minutes in it. One of them in the list used to make the whole list fail.
+        for slot, value in ((17, [7]), (4, [[3, 1], [9]]), (3, [[9, 30]]), (18, [[15], [9, 30]])):
+            with self.subTest(slot=slot):
+                odd = self.wire.task("t-odd")
+                odd[slot] = value
+                self.assertRaises(schedule.UnknownRepeat, schedule.read_repeat, odd)
+                view = schedule.project(odd)
+                self.assertTrue(view["repeatUnknown"])
+                self.assertNotIn("repeat", view)
+                # It is not passed off as a one-off: the version says it is something else.
+                self.assertNotEqual(view["versionId"], schedule.project(self.wire.task("t-odd"))["versionId"])
+
+        odd = self.wire.task("t-1")
+        odd[3] = [[9, 30]]
+        self.wire.tasks = [odd]
+        listed, = self.view()
+        self.assertTrue(listed["repeatUnknown"])
+        # Retiming it blind would move it to 09:00, so nothing is written at all.
+        error = self.change("update", listed["versionId"], "u", when=WHEN)["error"]
+        self.assertEqual(error["code"], "UNSUPPORTED_SETTING")
+        self.assertEqual(self.wire.writes, [])
+        # Pausing and deleting never touch the rule, so they stay available.
+        self.assertTrue(self.change("pause", listed["versionId"], "p")["ok"])
+
     def test_a_rule_google_did_not_keep_is_reported_not_claimed(self):
         self.wire.tasks = [self.wire.task("t-1")]
         first, = self.view()

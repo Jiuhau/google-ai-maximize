@@ -42,6 +42,22 @@ def valid_when(when):
             and all(type(n) is int and n >= 0 for n in when["date"] + when["time"]))
 
 
+class UnknownRepeat(ValueError):
+    """A repeat rule this client did not write and cannot describe: an hourly rule on an odd
+    minute, a clock with minutes in it, days in an order the web client never uses. Such a task
+    is listed and read as it stands, and never rewritten: rewriting means retiming it blind."""
+
+
+def clock_hour(stored):
+    """The hour a repeat rule runs at. This client writes whole hours only, so a clock that
+    carries a minute as well belongs to a rule it did not make."""
+    if not stored:
+        return 0
+    if len(stored) != 1 or type(stored[0]) is not int:
+        raise UnknownRepeat("Unexpected clock")
+    return stored[0]
+
+
 def valid_repeat(repeat):
     """A repeat rule the web client could have produced, and nothing else."""
     if not isinstance(repeat, dict) or repeat.get("mode") not in RECUR or not valid(repeat.get("timeZone")):
@@ -93,15 +109,15 @@ def recur_value(repeat):
 def read_repeat(task):
     """The repeat rule a native task holds, or None when it runs once."""
     if at(task, RECUR["daily"]) is not None:
-        rule = dict(mode="daily", hour=at(task, 3, 0, 0) or 0)
+        rule = dict(mode="daily", hour=clock_hour(at(task, 3, 0)))
     elif at(task, RECUR["weekly"]) is not None:
-        rule = dict(mode="weekly", hour=at(task, 4, 1, 0) or 0, weekdays=at(task, 4, 0) or [])
+        rule = dict(mode="weekly", hour=clock_hour(at(task, 4, 1)), weekdays=at(task, 4, 0) or [])
     elif at(task, RECUR["hourly"]) is not None:
         rule = dict(mode="hourly", minute=at(task, 17, 0) or 0)
     elif at(task, RECUR["monthly"]) is not None:
-        rule = dict(mode="monthly", hour=at(task, 18, 1, 0) or 0, dayOfMonth=at(task, 18, 0, 0))
+        rule = dict(mode="monthly", hour=clock_hour(at(task, 18, 1)), dayOfMonth=at(task, 18, 0, 0))
     elif at(task, RECUR["yearly"]) is not None:
-        rule = dict(mode="yearly", hour=at(task, 19, 1, 0) or 0,
+        rule = dict(mode="yearly", hour=clock_hour(at(task, 19, 1)),
                     month=at(task, 19, 0, 1), dayOfMonth=at(task, 19, 0, 2))
     else:
         return None
@@ -109,7 +125,7 @@ def read_repeat(task):
     end = at(task, END, 0)
     rule["endEpoch"] = end if type(end) is int else None
     if not valid_repeat(rule):
-        raise ValueError("Unexpected recurrence")
+        raise UnknownRepeat("Unexpected recurrence")
     return rule
 
 
@@ -179,12 +195,19 @@ def project(task):
         prompt=at(task, 7) or "", timeZone=at(task, 6), epoch=stamp,
         state="paused" if paused else "active",
     )
-    repeat = read_repeat(task)
+    try:
+        repeat = read_repeat(task)
+    except UnknownRepeat:
+        # Readable, listable, and not ours to rewrite. Saying so beats passing it off as one-off.
+        repeat = None
+        view["repeatUnknown"] = True
     parts = [str(view[k]) for k in ("externalId", "title", "prompt", "timeZone", "epoch", "state")]
     # A one-off task keeps the version it had before repeat rules existed.
     if repeat is not None:
         view["repeat"] = repeat
         parts.append(json.dumps(repeat, sort_keys=True, ensure_ascii=False, separators=(",", ":")))
+    elif view.get("repeatUnknown"):
+        parts.append("repeatUnknown")
     view["versionId"] = digest("\0".join(parts))[:32]
     return view
 
@@ -263,9 +286,10 @@ def repeats(task, repeat):
 
 
 def kept(task, data):
-    """Whether a task now carries the timing a request asked for."""
+    """Whether a task now carries the timing a request asked for, and nothing besides: a rule
+    left on a task that was asked to run once would repeat for ever behind a reported success."""
     repeat = data.get("repeat")
-    return repeats(task, repeat) if repeat else matches(task, data["when"])
+    return repeats(task, repeat) if repeat else single(task, data["when"])
 
 
 def repeat_text(repeat):
@@ -397,6 +421,16 @@ async def change(ctx):
     task = await find(ctx.client, task_id)
     if task is None or project(task)["versionId"] != data["expectedVersionId"]:
         raise Failure("TURN_MISMATCH", "Scheduled task changed. List it again.")
+    # Before the gate marks anything pending: a change that cannot be made must cost nothing.
+    # Every write carries the whole timing, so a rule that cannot be read cannot be written back.
+    current = None
+    if op == "update":
+        try:
+            current = read_repeat(task)
+        except UnknownRepeat:
+            raise Failure("UNSUPPORTED_SETTING",
+                          "这个计划任务的重复规律不是本工具建的，读不懂，改了会把它的时间弄乱；"
+                          "请在 Gemini 网页上改，或删掉重建。")
     key = digest(data["requestId"])
     check = await ctx.gate(key)
     check()  # rechecks binding and quota, then marks pending right before the write
@@ -409,7 +443,7 @@ async def change(ctx):
         timed = kept
         if repeat:
             rpcid, payload = "xrJXie", repeat_payload(task, prompt, title, repeat)
-        elif read_repeat(task) is not None:
+        elif current is not None:
             # Dropping a rule needs the whole object; the time-only edit cannot clear it.
             rpcid, payload = "xrJXie", single_payload(task, prompt, title, when)
             timed = lambda now, _: single(now, when)

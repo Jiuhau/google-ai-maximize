@@ -416,6 +416,20 @@ test('a repeating reminder is created, listed, retimed, paused and deleted', asy
   assert.equal((await change('delete', 'd')).state, 'deleted');
 });
 
+test('a one-off reminder whose time has gone by can still be renamed', async t => {
+  // Every write carries the whole timing, so keeping the time it already has means writing an
+  // instant that has passed. Refusing that would make the task unnameable for ever.
+  const epoch = Math.floor(Date.now() / 60_000) * 60 - 3600;
+  const f = fixture(t, { task: { prompt: '提醒我喝水', timeZone: 'Asia/Shanghai', epoch, state: 'active' } });
+  const listed = await f.run('gemini.schedule', { operation: 'list', accountId: 'alpha' });
+  const [{ scheduleId, versionId }] = listed.result.schedules;
+  const renamed = await f.approve('gemini.schedule', { operation: 'update', requestId: 'x',
+    scheduleId, expectedVersionId: versionId, changes: { title: '新标题' } });
+  assert.equal(renamed.status, 'succeeded', renamed.error);
+  assert.equal(renamed.result.title, '新标题');
+  assert.equal(Date.parse(renamed.result.nextRunAt), epoch * 1000);
+});
+
 test('schedule writes need local consent, and an ignored write is not reported as done', async t => {
   const f = fixture(t, { ignore: true,
     task: { prompt: 'p', timeZone: 'Asia/Shanghai', epoch: 4_000_000_000, state: 'active' } });

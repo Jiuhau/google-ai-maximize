@@ -119,10 +119,11 @@ function timingFields(timing, past) {
 
 export function scheduleView(row, DirectError, state) {
   const invalid = () => new DirectError('INVALID_RESPONSE', state);
-  const { externalId, externalConversationId, versionId, timeZone, epoch, repeat } = row ?? {};
+  const { externalId, externalConversationId, versionId, timeZone, epoch, repeat, repeatUnknown } = row ?? {};
   if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(externalId) || !/^[a-f0-9]{32}$/.test(versionId)
       || !['active', 'paused', 'deleted'].includes(row.state)) throw invalid();
   const base = { externalId, versionId, kind: 'chat', state: row.state,
+    ...(repeatUnknown && { repeatUnknown: true }),
     ...(chatId(externalConversationId) && { externalConversationId }) };
   if (row.state === 'deleted') return { ...base, nextRunAt: null };
   let scheduledAt;
@@ -131,9 +132,10 @@ export function scheduleView(row, DirectError, state) {
   if (repeat) {
     if (repeat.timeZone !== timeZone) throw invalid();
     try { timing = repeatTiming(repeat); } catch { throw invalid(); }
-  } else if (scheduledAt) timing = { timeZone, mode: 'once', runAt: scheduledAt };
-  // A repeating task has no stored next run: Google keeps only the rule.
-  if (row.state === 'active' && !timing) throw invalid();
+  } else if (scheduledAt && !repeatUnknown) timing = { timeZone, mode: 'once', runAt: scheduledAt };
+  // A repeating task has no stored next run: Google keeps only the rule. A task whose rule the
+  // worker could not read keeps no notation at all rather than passing for a one-off.
+  if (row.state === 'active' && !timing && !repeatUnknown) throw invalid();
   return { ...base, title: row.title, prompt: row.prompt, timeZone, scheduledAt,
     ...(timing && { timing }),
     nextRunAt: row.state === 'active' && scheduledAt ? scheduledAt : null };

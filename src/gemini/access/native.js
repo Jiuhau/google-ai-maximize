@@ -236,7 +236,7 @@ export function nativeResult(name, input, result, artifacts, refs) {
       }
       // A repeating task may carry a next run or only its rule, depending on how Google last
       // wrote it. A one-off task must always say when it runs.
-      const repeating = timing != null && timing.mode !== 'once';
+      const repeating = result.repeatUnknown === true || (timing != null && timing.mode !== 'once');
       const runs = state !== 'active' ? nextRunAt === null
         : Number.isFinite(Date.parse(nextRunAt)) || (repeating && nextRunAt === null);
       check(['chat', 'tasks'].includes(kind) && ['active', 'paused', 'deleted'].includes(state) && runs);

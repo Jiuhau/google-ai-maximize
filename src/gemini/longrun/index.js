@@ -179,7 +179,9 @@ export function createLongrun(home, { run, probe, authorize, begin, DirectError,
         const reply = await call({ operation: 'read', externalId: input.externalId });
         const current = scheduleView({ ...reply, state: reply.taskState }, DirectError, 'notStarted');
         if (!current.timing) throw new DirectError('INVALID_REQUEST');
-        fields = scheduleRequest(input, current.timing);
+        // Keeping the time it already has means writing it back even when it has gone by.
+        fields = scheduleRequest(input, current.timing, { past: true });
+        if (!fields) throw new DirectError('INVALID_REQUEST');
       }
       let reply = await call(fields, guard, undefined, op === 'create' ? turn.opens(bind) : undefined);
       if (op !== 'create') return scheduleResult(reply, DirectError, 'completed', input);

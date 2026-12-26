@@ -68,6 +68,7 @@ node src\main.js tool gemini.podcast on
 - `pause`、`resume`、`delete` 对周期任务照常可用。
 - 周期任务改回单次（`update` 传 `timing.mode=once`）会一起清掉规则。
 - 建周期任务时，让 Gemini 自己建出来的规则不一定对，服务建完一律按请求回写一次再核对；核对不上就删掉并报失败，和单次一样。
+- 规律读不懂的任务（在网页上建的、用了上表以外的频率，比如每小时第 7 分）照样能 `list`、`get`、`pause`、`resume`、`delete`，但不带 `timing`，`update` 会报 `UNSUPPORTED_SETTING`：每次写入都要带上完整时间，规律读不懂就只能瞎写，会把它的时间弄乱。这种要改去网页上改。
 
 ## Agent
 
