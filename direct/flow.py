@@ -1,0 +1,817 @@
+"""Flow web page worker: one request per process, driven through Windows UI Automation.
+
+A request is a description of a video or of a picture. Flow has no form for the settings any
+more: the agent is told what to make in one sentence, repeats back what it understood, and for a
+video asks "要消耗 N 个点数…" before it spends anything. This worker reads that sentence and that
+number, and only presses 批准 when both match the request and N is within the caller's cap; it
+presses 拒绝 otherwise, which costs nothing. The model, the aspect ratio and the number of outputs
+are also set in the agent's own default settings and read back, so they are not left to the text.
+
+Every request works in a project of its own, created for it: Flow restores the last conversation
+of a project when it is opened again, and an older turn's pending question must never be answered
+by this one.
+
+Generating wants a reCAPTCHA Enterprise token the page computes for that one action, so there is
+no way round the real browser; the credits themselves are read over HTTP in flow_read.py. The
+account's dedicated browser profile is opened in an ordinary Chrome window outside the screen,
+without a debugging port, and closed again afterwards.
+
+One JSON line in; out come an optional {"event":"submitted"} line, written just before the spend
+is approved, and one reply line.
+"""
+
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+from contextlib import suppress
+from pathlib import Path
+from urllib.parse import urlsplit
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import aistudio
+import dedicated_browser as browser
+from aistudio import BUTTON, EDIT, LINK, MENU_ITEM, TEXT, clean, find, has, opened, wait_for
+from vault import Failure, Vault, valid
+
+HOST = "flow.google.com"
+HOME = f"https://{HOST}/"
+# UI Automation control types, minus 50000, beyond the ones aistudio.py names.
+IMAGE, RADIO, STATUS, GROUP, WINDOW = 6, 13, 17, 26, 32
+
+READY_SECONDS = 60
+PROJECT_SECONDS = 45
+SETTING_SECONDS = 10
+# The agent reads the request, says what it will do and asks about the credits.
+CONFIRM_SECONDS = 240
+# From 批准 to the finished media.
+GENERATE_SECONDS = 900
+DOWNLOAD_SECONDS = 180
+EDITOR_SECONDS = 45
+
+MODELS = {"omni-1.2-flash": "Omni 1.2 Flash", "veo-3.1-lite": "Veo 3.1 - Lite"}
+IMAGE_MODELS = {"nano-banana-3": "🍌 Nano Banana 3", "nano-banana-2.1": "🍌 Nano Banana 2.1",
+                "nano-banana-2-lite": "🍌 Nano Banana 2 Lite"}
+RATIOS = ("16:9", "9:16")
+IMAGE_RATIOS = ("8:1", "4:1", "21:9", "16:9", "3:2", "4:3", "5:4", "1:8", "1:4", "9:16", "2:3", "3:4", "4:5", "1:1")
+RESOLUTIONS = ("360p", "720p")
+IMAGE_RESOLUTIONS = ("1K", "2K")
+THINKING = {"low": "低", "medium": "中", "high": "高"}
+
+APPROVE = ("批准", "Approve")
+REJECT = ("拒绝", "Decline", "Reject")
+ALWAYS = ("在项目中一律批准", "Always approve in this project")
+SKIP = ("跳过", "Skip")
+GOT_IT = ("开始使用", "Get started")
+BACK = ("返回", "Back")
+CLOSE = ("关闭", "Close")
+CONFIRM_ALWAYS = ("始终", "Always")
+DOWNLOAD = ("下载媒体内容", "Download media")
+OPEN_VIDEO = ("在编辑器中打开视频", "Open video in editor")
+
+COST = re.compile(r"要消耗\s*(\d+)\s*个点数|(\d+)\s*credits?\b", re.I)
+PIECES = re.compile(r"开始生成这\s*(\d+)\s*个|generate\s+(?:these\s+)?(\d+)\b", re.I)
+RECEIPT = re.compile(r"(\d+)\s*cr\b", re.I)
+DURATION_SHOWN = re.compile(r"\d{2}:\d{2}:\d{2}")
+
+
+# ---- What a page snapshot says. ----
+
+def prompt_box(nodes):
+    return find(nodes, EDIT, cls="ProseMirror")
+
+
+def generate_button(nodes):
+    return find(nodes, BUTTON, cls="generate-icon-button")
+
+
+def stop_button(nodes):
+    return find(nodes, BUTTON, cls="stop-icon-button")
+
+
+def thinking(nodes):
+    return find(nodes, STATUS, cls="thinking-indicator")
+
+
+def new_project_button(nodes):
+    return find(nodes, BUTTON, cls="projects-grid-new-project-button")
+
+
+def settings_button(nodes):
+    """The agent settings: a labelled button in the new layout, an icon in the old one."""
+    return (find(nodes, BUTTON, cls="agent-settings-button")
+            or named(nodes, BUTTON, ("智能体设置", "Agent settings")))
+
+
+def defaults_row(kind):
+    return lambda nodes: find(nodes, BUTTON, cls=f"{kind}-defaults-row")
+
+
+def named(nodes, type, names):
+    return next((n for n in nodes if n.type == type and n.name in names), None)
+
+
+def by_name(type, names):
+    return lambda nodes: named(nodes, type, names)
+
+
+def option_rows(nodes):
+    """The agent's own choices, the credit question among them."""
+    return [n for n in nodes if n.type == RADIO and has(n, "option-row")]
+
+
+def awaiting_choice(nodes):
+    rows = option_rows(nodes)
+    return bool(rows) and not any(has(row, "read-only") for row in rows)
+
+
+def tour(nodes):
+    """What closes the product tour that is placed over the page."""
+    dialog = find(nodes, WINDOW, cls="walkthrough-dialog")
+    return named(nodes[nodes.index(dialog):], BUTTON, SKIP) if dialog else None
+
+
+def changelog(nodes):
+    """What closes the release notes window."""
+    if find(nodes, GROUP, cls="change-log-modal-content"):
+        return named(nodes, BUTTON, GOT_IT)
+    return None
+
+
+def modal(nodes):
+    """A window over the page that this worker did not open."""
+    found = find(nodes, WINDOW, cls="mat-mdc-dialog-container")
+    return None if found and find(nodes, GROUP, cls="change-log-modal-content") else found
+
+
+def address(nodes):
+    return urlsplit(nodes[0].value) if nodes else urlsplit("")
+
+
+def blocked(nodes):
+    """Why this page can never take a request, if that is already certain."""
+    where = address(nodes)
+    if where.hostname == "accounts.google.com":
+        return Failure("LOGIN_REQUIRED", "Flow 要求重新登录。")
+    if "/sorry/" in where.path:
+        return Failure("VERIFICATION_REQUIRED", "Google 要求人机验证。")
+    return None
+
+
+def project_id(nodes):
+    parts = address(nodes).path.strip("/").split("/")
+    return parts[1] if len(parts) > 1 and parts[0] == "project" else None
+
+
+def media_id(nodes):
+    parts = address(nodes).path.strip("/").split("/")
+    return parts[3] if len(parts) > 3 and parts[2] == "edit" else None
+
+
+def group_options(nodes, label):
+    """The radio buttons under one heading of a settings panel, in page order."""
+    start = next((i for i, n in enumerate(nodes) if n.type == GROUP and n.name == label), None)
+    if start is None:
+        return []
+    found = []
+    for node in nodes[start + 1:]:
+        if node.type == RADIO:
+            found.append(node)
+        elif node.type == GROUP and node.name and node.name != label:
+            break
+    return found
+
+
+def option_named(nodes, label, name):
+    """An option of that group whose name is, or begins with, `name`."""
+    for node in group_options(nodes, label):
+        if node.name == name or node.name.split(" ")[0] == name:
+            return node
+    return None
+
+
+def chat_slice(nodes):
+    """Only the conversation. The older layout shows the project's whole library beside it."""
+    start = next((i for i, n in enumerate(nodes)
+                  if has(n, "scroll-viewport") or has(n, "feed-scroller")), None)
+    return nodes[start:] if start is not None else nodes
+
+
+def turn_text(nodes):
+    """Every line the page shows in the conversation, in order."""
+    chat = chat_slice(nodes)
+    end = next((i for i, n in enumerate(chat) if n.type == EDIT and has(n, "ProseMirror")), len(chat))
+    return [n.name.strip() for n in chat[:end] if n.type == TEXT and n.name.strip()]
+
+
+def receipt_credits(nodes):
+    """What the turn's own receipt says this cost, when the layout has one."""
+    note = find(nodes, BUTTON, cls="turn-receipt-summary")
+    found = RECEIPT.search(note.name) if note else None
+    return int(found.group(1)) if found else None
+
+
+def video_ready(nodes):
+    """The still a finished video gets in the conversation.
+
+    The older layout gives it a class of its own; the newer one puts the piece on a card whose
+    picture is only there to be clicked once the video exists.
+    """
+    return [n for n in chat_slice(nodes) if n.type == IMAGE
+            and (has(n, "video-thumbnail") or (has(n, "fluid-media") and has(n, "clickable")))]
+
+
+def image_outputs(nodes):
+    """The picture a finished turn shows, told apart the same way as a finished video."""
+    return [n for n in chat_slice(nodes) if n.type == IMAGE
+            and (has(n, "image-thumbnail") or (has(n, "fluid-image") and has(n, "clickable")))]
+
+
+def failure_notice(nodes, before=frozenset()):
+    """A line of the conversation that says this went wrong, if there is one."""
+    for line in turn_text(nodes):
+        if line in before:
+            continue
+        for code, pattern in NOTICES:
+            if pattern.search(line):
+                return code, clean(line)
+    return None
+
+
+NOTICES = [
+    ("VERIFICATION_REQUIRED", re.compile(r"unusual traffic|not a robot|异常流量|人机身份验证", re.I)),
+    ("FLOW_CREDITS_EXHAUSTED", re.compile(
+        r"点数不足|积分不足|点数已用完|没有足够的点数|out of credits|not enough credits|insufficient credits", re.I)),
+    ("FLOW_IMAGE_QUOTA_EXHAUSTED", re.compile(
+        r"今日(?:的)?图片(?:生成)?(?:额度|次数).{0,6}(?:已)?(?:用完|用尽|达到上限)|daily image limit|image quota", re.I)),
+    ("FLOW_REFUSED", re.compile(
+        r"无法生成|不能生成|违反.{0,8}政策|内容政策|cannot generate|can't generate|policy", re.I)),
+    ("FLOW_ERROR", re.compile(
+        r"出了点问题|生成失败|发生错误|请稍后再试|something went wrong|failed to generate|try again later", re.I)),
+]
+
+
+# ---- Steps. ----
+
+def press(window, choose, what):
+    if not window.press(choose):
+        raise Failure("PAGE_CHANGED", f"Flow 页面上找不到或按不动{what}。")
+
+
+def settle(window, want, seconds, what):
+    nodes = wait_for(lambda: (n := window.nodes()) and want(n) and n, seconds)
+    if not nodes:
+        nodes = window.nodes()
+        problem = blocked(nodes)
+        if problem:
+            raise problem
+        shown = modal(nodes)
+        if shown:
+            raise Failure("CONSENT_REQUIRED", "Flow 弹出了需要本人处理的窗口：" + clean(shown.name))
+        raise Failure("PAGE_CHANGED", f"Flow 页面没有出现{what}。")
+    return nodes
+
+
+def clear_overlays(window):
+    """Close the release notes and the product tour. Nothing else is ever pressed away."""
+    for _ in range(4):
+        nodes = window.nodes()
+        problem = blocked(nodes)
+        if problem:
+            raise problem
+        choose = changelog(nodes) and changelog or (tour(nodes) and tour)
+        if not choose:
+            return nodes
+        window.press(choose)
+        time.sleep(1.2)
+    return window.nodes()
+
+
+def open_project(window):
+    """A project of this request's own, so that no older turn of the account's is in the way."""
+    settle(window, new_project_button, READY_SECONDS, "项目列表")
+    clear_overlays(window)
+    press(window, new_project_button, "新建项目")
+    nodes = settle(window, lambda n: project_id(n) and prompt_box(n) and generate_button(n),
+                   PROJECT_SECONDS, "新项目的提示框")
+    clear_overlays(window)
+    return project_id(nodes)
+
+
+def choose_option(window, label, name, what):
+    """Pick one radio of a settings group and read back that it took."""
+    choose = lambda nodes: option_named(nodes, label, name)
+    nodes = window.nodes()
+    if not choose(nodes):
+        offered = "、".join(n.name for n in group_options(nodes, label)) or "（没有这一项）"
+        raise Failure("UNSUPPORTED_SETTING", f"Flow 的{what}里没有 {name}，只有：{offered}。")
+    if window.chosen(choose) is True:
+        return
+    press(window, choose, what)
+    if not wait_for(lambda: window.chosen(choose) is True, SETTING_SECONDS):
+        raise Failure("UNSUPPORTED_SETTING", f"Flow 的{what}没有切到 {name}。")
+
+
+def choose_ratio_menu(window, ratio):
+    """The picture aspect ratio, which the panel offers as a menu rather than as toggles."""
+    trigger = lambda nodes: find(nodes, BUTTON, cls="aspect-ratio-menu-trigger")
+    nodes = window.nodes()
+    shown = trigger(nodes)
+    if not shown:
+        raise Failure("UNSUPPORTED_SETTING", "Flow 的图片默认设置里没有宽高比。")
+    if shown.name.endswith("：" + ratio) or shown.name.endswith(": " + ratio):
+        return
+    press(window, trigger, "宽高比")
+    item = lambda nodes: next((n for n in nodes if n.type in (RADIO, MENU_ITEM)
+                               and has(n, "mat-mdc-menu-item") and n.name.split(" ")[0] == ratio), None)
+    if not wait_for(lambda: item(window.nodes()), SETTING_SECONDS):
+        raise Failure("UNSUPPORTED_SETTING", f"Flow 的宽高比菜单里没有 {ratio}。")
+    press(window, item, "宽高比选项")
+    if not wait_for(lambda: (n := trigger(window.nodes())) and n.name.split("：")[-1].split(": ")[-1] == ratio,
+                    SETTING_SECONDS):
+        raise Failure("UNSUPPORTED_SETTING", f"Flow 的宽高比没有切到 {ratio}。")
+
+
+def leave_settings(window):
+    """Back out of the settings, however this layout nests them."""
+    for _ in range(4):
+        nodes = window.nodes()
+        if prompt_box(nodes) and generate_button(nodes) and not settings_panel(nodes):
+            return
+        choose = (named(nodes, BUTTON, BACK) and by_name(BUTTON, BACK)) or (named(nodes, BUTTON, CLOSE) and by_name(BUTTON, CLOSE))
+        if not choose:
+            break
+        window.press(choose)
+        time.sleep(1)
+    settle(window, lambda n: prompt_box(n) and generate_button(n) and not settings_panel(n),
+           SETTING_SECONDS, "提示框（关闭设置后）")
+
+
+def settings_panel(nodes):
+    """Anything of the agent settings being open, in either layout."""
+    return (find(nodes, WINDOW, cls="agent-settings-popover") or find(nodes, GROUP, cls="settings-nav")
+            or find(nodes, TEXT, cls="defaults-title") or find(nodes, BUTTON, cls="video-defaults-row")
+            or find(nodes, GROUP, cls="aspect-ratio-toggles"))
+
+
+def open_settings(window):
+    press(window, settings_button, "智能体设置")
+    return settle(window, lambda n: find(n, BUTTON, cls="video-defaults-row"), SETTING_SECONDS, "智能体设置面板")
+
+
+def check_confirmation(window, nodes):
+    """The agent must still be set to ask before it spends. This worker never changes that."""
+    always = lambda n: option_named(n, "生成前先确认", "始终") \
+        or next((x for x in n if x.type == RADIO and x.name.startswith(CONFIRM_ALWAYS)), None)
+    if not always(nodes):
+        raise Failure("PAGE_CHANGED", "Flow 的智能体设置里找不到“生成前先确认”。")
+    if window.chosen(always) is not True:
+        raise Failure("FLOW_CONFIRM_OFF",
+                      "这个项目的“生成前先确认”不是“始终”，没有确认框就守不住点数上限，未发送。"
+                      "请本人在 Flow 的智能体设置里改回“始终”。")
+
+
+def set_video_defaults(window, request):
+    open_settings(window)
+    check_confirmation(window, window.nodes())
+    press(window, defaults_row("video"), "视频默认设置")
+    settle(window, lambda n: group_options(n, "模型"), SETTING_SECONDS, "视频默认设置")
+    choose_option(window, "模型", MODELS[request["model"]], "视频模型")
+    choose_option(window, "宽高比", request["aspectRatio"], "视频宽高比")
+    choose_option(window, "输出数量", f"x{request['count']}", "视频输出数量")
+    leave_settings(window)
+
+
+def set_image_defaults(window, request):
+    open_settings(window)
+    # A picture is free, so there is nothing here to cap. The setting is checked all the same:
+    # it is what makes the agent stop and ask should it decide to make something that does cost.
+    check_confirmation(window, window.nodes())
+    press(window, defaults_row("image"), "图片默认设置")
+    settle(window, lambda n: group_options(n, "模型"), SETTING_SECONDS, "图片默认设置")
+    choose_option(window, "模型", IMAGE_MODELS[request["model"]], "图片模型")
+    choose_ratio_menu(window, request["aspectRatio"])
+    choose_option(window, "输出数量", f"x{request['count']}", "图片输出数量")
+    choose_option(window, "分辨率", request["resolution"], "图片分辨率")
+    if request.get("thinking"):
+        choose_option(window, "思考等级", THINKING[request["thinking"]], "图片思考等级")
+    leave_settings(window)
+
+
+def sentence(request):
+    """What the agent is told. Everything the caller asked for is named, in one plain line."""
+    if request["action"] == "image":
+        parts = [f"请使用 {IMAGE_MODELS[request['model']]} 模型",
+                 f"生成 {request['count']} 张 {request['aspectRatio']}、{request['resolution']} 的图片"]
+    else:
+        parts = [f"请使用 {MODELS[request['model']]} 模型",
+                 f"生成 {request['count']} 段 {request['aspectRatio']} 的视频"]
+        if request.get("durationSeconds"):
+            parts.append(f"每段 {request['durationSeconds']} 秒")
+        if request.get("resolution"):
+            parts.append(f"分辨率 {request['resolution']}")
+    return "，".join(parts) + "。内容：" + request["prompt"].strip()
+
+
+class NotTheAgent:
+    """The lines of the conversation that are not the agent answering this request.
+
+    Those are the ones the page already held, and the request itself: Flow shows what was typed
+    back as a line of its own, and that line names every setting and carries the caller's prompt
+    word for word. Taken for the agent's answer it would confirm any request, price a generation
+    from a sentence inside the prompt, or read a prompt that mentions a policy as a refusal. The
+    exact lines are matched, and so is any line carrying the prompt, in case a layout wraps or
+    trims what it shows.
+    """
+
+    def __init__(self, held, said, prompt):
+        self.lines = frozenset(held) | {said.strip(), clean(said)} \
+            | {line.strip() for line in said.splitlines() if line.strip()}
+        self.prompt = [part for part in (prompt or "").strip().splitlines() if len(part.strip()) >= 12]
+
+    def __contains__(self, line):
+        return line in self.lines or any(part.strip() in line for part in self.prompt)
+
+
+def enter_prompt(window, text):
+    box = prompt_box
+    window.fill(text, box)
+    if not wait_for(lambda: window.filled(box).strip() == text.strip(), 10):
+        raise Failure("PAGE_CHANGED", "提示词没有完整填进 Flow 的输入框。")
+
+
+def wants(request):
+    """The words the agent's own summary has to contain for this to be the right request."""
+    needed = [MODELS[request["model"]], request["aspectRatio"]]
+    if request.get("durationSeconds"):
+        needed.append(f"{request['durationSeconds']} 秒")
+    if request.get("resolution"):
+        needed.append(request["resolution"])
+    return needed
+
+
+def says(line, word):
+    """Whether the line really names this word, and not the tail of a longer number: "13 秒"
+    holds "3 秒", and a 13-second video is not a 3-second one."""
+    return re.search(r"(?<![0-9A-Za-z])" + re.escape(word), line) is not None
+
+
+def cost(line):
+    found = COST.search(line)
+    return int(found.group(1) or found.group(2))
+
+
+def confirm_video(window, request, announce, before):
+    """Read the agent's summary and its credit question, then approve or turn it down."""
+    def ready():
+        nodes = window.nodes()
+        if awaiting_choice(nodes):
+            return nodes
+        seen = failure_notice(nodes, before)
+        if seen:
+            raise Failure(seen[0], seen[1], "notStarted")
+        return None
+    nodes = wait_for(ready, CONFIRM_SECONDS)
+    if not nodes:
+        nodes = window.nodes()
+        if all(line in before for line in turn_text(nodes)):
+            raise Failure("PAGE_CHANGED", "按下开始生成后，Flow 没有回话。")
+        raise Failure("FLOW_NO_CONFIRMATION",
+                      "Flow 没有弹出花点确认，为免误扣没有继续：" + clean(" ".join(turn_text(nodes)[-2:])))
+
+    # `before` holds this worker's own words as well as the lines that were already there, so
+    # what is left is the agent's answer. The page shows back what was typed, and that names
+    # every setting and carries the caller's prompt: read as the agent's own, it would agree
+    # with any request, and a prompt that says "1 credit" would set the price.
+    lines = [line for line in turn_text(nodes) if line not in before]
+    # The price is the last thing said before the choice, not the first line to mention a number.
+    question = next((line for line in reversed(lines) if COST.search(line)), None)
+    if not question:
+        raise Failure("PAGE_CHANGED", "Flow 的确认框里没有写要消耗多少点数。")
+    quoted = {cost(line) for line in lines if COST.search(line)}
+    if len(quoted) > 1:
+        turn_down(window)
+        raise Failure("FLOW_COST_UNCLEAR",
+                      "Flow 这一轮说了不止一个点数（" + "、".join(str(one) for one in sorted(quoted))
+                      + "），分不清要花多少，没有批准，未花点。")
+    summary = next((line for line in reversed(lines[:lines.index(question)]) if len(line) > 6), "")
+    credits = cost(question)
+    pieces = PIECES.search(question)
+    count = int(pieces.group(1) or pieces.group(2)) if pieces else None
+
+    missing = [word for word in wants(request) if not says(summary, word)]
+    # Said and wrong is a mismatch; left unsaid matters when more than one piece is being paid
+    # for, because then the price moves with it.
+    if count != request["count"] and (count is not None or request["count"] > 1):
+        missing.append(f"{request['count']} 个输出（它说 {count if count is not None else '没说'}）")
+    if missing:
+        turn_down(window)
+        raise Failure("FLOW_PARAMS_MISMATCH",
+                      "Flow 复述的参数和请求对不上（缺 " + "、".join(missing) + "），没有批准，未花点。它说：" + clean(summary or question))
+    if credits > request["maxCredits"]:
+        turn_down(window)
+        raise Failure("FLOW_COST_TOO_HIGH",
+                      f"Flow 说这次要花 {credits} 点，超过本次上限 {request['maxCredits']} 点，没有批准，未花点。")
+
+    announce()
+    press(window, by_name(RADIO, APPROVE), "批准")
+    if not wait_for(lambda: not awaiting_choice(window.nodes()), 20):
+        raise Failure("FLOW_UNCONFIRMED", "按了批准，但确认框没有关上。", "unknown")
+    return credits, summary, question
+
+
+def turn_down(window):
+    """Say no to the credit question. Nothing is spent; a failure here changes nothing either."""
+    with suppress(Exception):
+        if window.press(by_name(RADIO, REJECT)):
+            wait_for(lambda: not awaiting_choice(window.nodes()), 15)
+
+
+def await_media(window, request, before, ready, started, spent=True):
+    """Wait until the turn is over and the outputs are there.
+
+    `spent` says a credit question has already been read and answered. A picture is free and asks
+    none; one appearing all the same means the agent has gone off to do something that is not the
+    picture that was asked for, and nothing here has read a price or a cap. It is turned down.
+    """
+    def done():
+        nodes = window.nodes()
+        if not spent and awaiting_choice(nodes):
+            turn_down(window)
+            raise Failure("FLOW_UNEXPECTED_COST",
+                          "作图不该花点，Flow 却问起了点数，已按拒绝，未花点。"
+                          + clean(" ".join(line for line in turn_text(nodes) if line not in before)[:300]))
+        if len(ready(nodes)) >= request["count"] and generate_button(nodes) and not stop_button(nodes) \
+                and not thinking(nodes):
+            return nodes
+        seen = failure_notice(nodes, before)
+        if seen:
+            raise Failure(seen[0], seen[1], "completed")
+        return None
+    nodes = wait_for(done, GENERATE_SECONDS)
+    if not nodes:
+        nodes = window.nodes()
+        if len(ready(nodes)) >= request["count"]:
+            return nodes, time.monotonic() - started
+        raise Failure("FLOW_TIMEOUT", "Flow 到时限还没有生成完，成品可能稍后才出现在这个项目里。", "unknown")
+    return nodes, time.monotonic() - started
+
+
+def in_editor(nodes):
+    return bool(media_id(nodes)) and named(nodes, BUTTON, DOWNLOAD) is not None
+
+
+def library_tiles(nodes):
+    """Every piece the project holds, in the order it made them.
+
+    A project is created for one request, so its library is that request's work. Both layouts
+    lay the library out the same way, while the conversation itself differs, so the pieces are
+    taken from here rather than from the turn.
+    """
+    start = next((i for i, n in enumerate(nodes) if has(n, "tiles-container")), None)
+    if start is None:
+        return []
+    tiles = []
+    for node in nodes[start + 1:]:
+        if has(node, "scroll-viewport") or has(node, "feed-scroller") or has(node, "ProseMirror"):
+            break  # the conversation beside or below the library
+        if node.type == GROUP and has(node, "mat-context-menu-trigger"):
+            tiles.append(node)
+    return tiles
+
+
+def library_button(nodes):
+    return find(nodes, LINK, cls="library-nav-item")
+
+
+def back_button(nodes):
+    """The editor's own back arrow. It is named for what it does and has no class of its own."""
+    return next((n for n in nodes if n.type == BUTTON
+                 and ("返回" in n.name or re.match(r"back\b", n.name.strip(), re.I))), None)
+
+
+def open_library(window):
+    """Show the project's library, which the newer layout keeps on a page of its own."""
+    if library_tiles(window.nodes()):
+        return
+    press(window, library_button, "项目的媒体库")
+    if not wait_for(lambda: library_tiles(window.nodes()), EDITOR_SECONDS):
+        raise Failure("DOWNLOAD_FAILED", "Flow 的项目里没有列出成品。", "completed")
+
+
+def open_piece(window, index):
+    """Open one piece of the project in its editor and return the page there.
+
+    The library fills in a moment after it is shown, and a press while it is being laid out
+    does nothing, so both are waited for.
+    """
+    open_library(window)
+    choose = lambda nodes: next(iter(library_tiles(nodes)[index:index + 1]), None)
+    if not wait_for(lambda: choose(window.nodes()), EDITOR_SECONDS):
+        raise Failure("DOWNLOAD_FAILED",
+                      f"Flow 的项目里只列出了 {index} 件成品，其余的留在了这个项目里。", "completed")
+    for _ in range(3):
+        if window.press(choose):
+            page = wait_for(lambda: (n := window.nodes()) and in_editor(n) and n, EDITOR_SECONDS)
+            if page:
+                return page
+        time.sleep(1.5)
+    raise Failure("DOWNLOAD_FAILED", "没能打开成品的编辑器。", "completed")
+
+
+def leave_editor(window):
+    """Back to the library, for the next piece."""
+    press(window, back_button, "编辑器的返回按钮")
+    if not wait_for(lambda: library_tiles(window.nodes()), EDITOR_SECONDS):
+        raise Failure("DOWNLOAD_FAILED", "从编辑器返回后没能再看到项目里的成品。", "completed")
+
+
+def editor_facts(nodes):
+    """What the editor shows about this piece: its resolution and its length."""
+    facts = {}
+    for index, node in enumerate(nodes):
+        if node.type == TEXT and re.fullmatch(r"\d{3,4}[Pp]", node.name.strip()):
+            facts["resolutionShown"] = node.name.strip()
+        if node.type == TEXT and node.name.strip().startswith(("总时长", "Total")):
+            after = next((n.name.strip() for n in nodes[index + 1:index + 3]
+                          if n.type == TEXT and DURATION_SHOWN.fullmatch(n.name.strip())), None)
+            if after:
+                facts["durationShown"] = after
+    return facts
+
+
+def download(window, downloads, stage, name):
+    """Save the piece the editor is showing at its original size, under a name of our own."""
+    before = set(downloads.iterdir())
+
+    def arrived():
+        for file in set(downloads.iterdir()) - before:
+            if file.suffix.lower() in (".mp4", ".png", ".jpg", ".jpeg", ".webp") and file.stat().st_size > 0:
+                return file
+        return None
+
+    press(window, by_name(BUTTON, DOWNLOAD), "下载媒体内容")
+    original = lambda nodes: next((n for n in nodes if n.type in (MENU_ITEM, RADIO)
+                                   and has(n, "mat-mdc-menu-item")
+                                   and ("原始" in n.name or re.search(r"\boriginal\b", n.name, re.I))), None)
+    if not wait_for(lambda: original(window.nodes()), 15):
+        raise Failure("DOWNLOAD_FAILED", "Flow 的下载菜单里没有原始尺寸这一项。", "completed")
+    press(window, original, "原始尺寸")
+    file = wait_for(lambda: quietly(arrived), DOWNLOAD_SECONDS, every=.5)
+    if not file:
+        raise Failure("DOWNLOAD_FAILED", "Flow 的成品没有下载下来。", "completed")
+    data = file.read_bytes()
+    saved = name + file.suffix.lower()
+    (stage / saved).write_bytes(data)
+    with suppress(OSError):
+        file.unlink()
+    return dict(name=saved, sizeBytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+
+
+def quietly(check):
+    with suppress(OSError):  # still being written or renamed
+        return check()
+    return None
+
+
+def allow_repeat_downloads(profile):
+    """Let a page here save more than one file without being asked.
+
+    Chrome asks before a page's second download onwards, and nobody is watching this window to
+    answer, so every piece after the first would be refused in silence. Only this account's own
+    dedicated profile is touched, and only while its browser is closed: it writes its settings
+    back when it ends.
+    """
+    file = profile / "Default" / "Preferences"
+    try:
+        settings = json.loads(file.read_text(encoding="utf-8"))
+        values = settings.setdefault("profile", {}).setdefault("default_content_setting_values", {})
+        if values.get("automatic_downloads") == 1:
+            return
+        values["automatic_downloads"] = 1  # 1 = allow, Chrome's own numbering
+        temporary = file.with_name("Preferences.flow")
+        temporary.write_text(json.dumps(settings, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        os.replace(temporary, file)
+    except (OSError, ValueError, AttributeError):
+        raise Failure("INVALID_PROFILE", "没能让专用浏览器连续保存成品。") from None
+
+
+# ---- One request. ----
+
+def handle(request, announce):
+    check(request)
+    vault = Vault(request["accountId"])
+    stage = Path(request["stagingDir"])
+    downloads = stage / "downloads"
+    downloads.mkdir(exist_ok=True)
+    with vault.locked():
+        exe, profile = browser.browser_profile(vault)
+        browser.require_closed(exe, profile)
+        allow_repeat_downloads(profile)
+        with opened(exe, profile, HOME, downloads) as window:
+            return produce(window, request, announce, stage, downloads)
+
+
+def produce(window, request, announce, stage, downloads):
+    video = request["action"] == "video"
+    project = open_project(window)
+    (set_video_defaults if video else set_image_defaults)(window, request)
+    said = sentence(request)
+    before = NotTheAgent(turn_text(window.nodes()), said, request["prompt"])
+    enter_prompt(window, said)
+    started = time.monotonic()
+    if not video:
+        announce()  # a picture starts at once: it spends from the daily picture allowance
+    press(window, generate_button, "开始生成")
+
+    result = dict(projectId=project, count=request["count"])
+    if video:
+        credits, summary, question = confirm_video(window, request, announce, before)
+        result.update(creditsQuoted=credits, agentSummary=clean(summary), confirmText=clean(question))
+
+    nodes, seconds = await_media(window, request, before, video_ready if video else image_outputs,
+                                 started, spent=video)
+    result["generationSeconds"] = round(seconds, 1)
+    charged = receipt_credits(nodes)
+    if charged is not None:
+        result["creditsReceipt"] = charged
+
+    result.update(collect(window, request, downloads, stage))
+    return result
+
+
+def collect(window, request, downloads, stage):
+    """Open each piece of the project in its editor, note what it says and save the file."""
+    kind = "video" if request["action"] == "video" else "image"
+    files, pieces = [], []
+    for index in range(request["count"]):
+        if index:
+            leave_editor(window)
+        page = open_piece(window, index)
+        pieces.append(dict(mediaId=media_id(page), **editor_facts(page)))
+        files.append(download(window, downloads, stage, f"flow-{kind}-{index + 1}"))
+    return dict(files=files, pieces=pieces)
+
+
+def check(request):
+    """Only a request this worker can carry out exactly as it reads."""
+    def bad():
+        raise Failure("INVALID_REQUEST", "Invalid Flow request.")
+    if not isinstance(request, dict) or request.get("action") not in ("video", "image"):
+        bad()
+    if not valid(request.get("prompt")) or not valid(request.get("stagingDir")) \
+            or not Path(request["stagingDir"]).is_dir():
+        bad()
+    if request["action"] == "video":
+        if request.get("count") not in (1, 2, 3, 4):
+            bad()
+        if request.get("model") not in MODELS or request.get("aspectRatio") not in RATIOS:
+            bad()
+        if request.get("resolution") not in (None, *RESOLUTIONS):
+            bad()
+        seconds = request.get("durationSeconds")
+        if seconds is not None and (type(seconds) is not int or not 3 <= seconds <= 15):
+            bad()
+        if type(request.get("maxCredits")) is not int or not 1 <= request["maxCredits"] <= 2000:
+            bad()
+    else:
+        # One picture at a time in this first round: the picture editor has no strip of pieces
+        # to walk, so more than one could not be taken off the page.
+        if request.get("count") != 1:
+            bad()
+        if request.get("model") not in IMAGE_MODELS or request.get("aspectRatio") not in IMAGE_RATIOS:
+            bad()
+        if request.get("resolution") not in IMAGE_RESOLUTIONS or request.get("thinking") not in (None, *THINKING):
+            bad()
+
+
+def process(request, announce=lambda: None, work=None):
+    try:
+        return {"ok": True, "result": (work or handle)(request, announce)}
+    except Failure as exc:
+        return {"ok": False, "error": exc.error}
+    except Exception:
+        return {"ok": False, "error": Failure("WORKER_ERROR", "Flow worker failed.").error}
+
+
+def main(work=None):
+    # Third-party code must not write into the reply.
+    out = os.dup(1)
+    with open(os.devnull, "wb") as sink:
+        os.dup2(sink.fileno(), 1)
+        os.dup2(sink.fileno(), 2)
+    try:
+        request = json.loads(sys.stdin.buffer.readline().decode("utf-8"))
+    except Exception:
+        request = None
+    reply = process(request, lambda: os.write(out, b'{"event":"submitted"}\n'), work)
+    with os.fdopen(out, "wb") as stream:
+        stream.write(json.dumps(reply, ensure_ascii=False).encode() + b"\n")
+
+
+if __name__ == "__main__":
+    main()

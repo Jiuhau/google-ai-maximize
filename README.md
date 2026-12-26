@@ -117,14 +117,23 @@ args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
 
 第四个池是 Flow Music（`flowmusic.song`）：用订阅送的音乐积分生成歌曲或纯音乐，存成无损 WAV，也能按编号只读取回已经生成好的。不开网页，走普通接口；剩余积分能读到实数，一首 5 个积分，不够时发送前拒绝。本人要先在专用浏览器里用 Google 登录一次 Flow Music，默认不开。[说明和开通](docs/flowmusic.md)
 
+第五个池是 Google Flow：
+
+| 工具 | 交付物和限制 |
+| --- | --- |
+| Flow 视频 `flow.video` | MP4，可选模型、3–15 秒、360p / 720p、比例和段数（11 秒起要 Ultra 账号）；**花点数**，每次生成前读出 Flow 要收多少点，超过调用方给的上限就不批准 |
+| Flow 作图 `flow.image` | 图片文件，可选模型、14 种比例、1K / 2K 和思考等级；**不花点数**，走 Flow 单独的每日图片额度，一次一张 |
+
+Flow 的剩余点数、订阅档和每月刷新时间能直接读到实数，`quota.status` 里有。生成靠程序操作网页，有账号被限制的风险，默认不开。[说明和开通](docs/flow.md)
+
 另有一套网页账号（BrowserSkill 操作网页）实现，尚未通过真实账号验收，见[号池接入](docs/pool-connect.md)。
 
 MCP 里还有两个只读查询工具，直接返回内容，不建任务，也不受池和工具开关管（[说明](docs/runtime.md#在-mcp-里查任务和额度)）：
 
 | 工具 | 作用 |
 | --- | --- |
-| 查任务 `task.get` | 按任务编号查状态、结果、错误和产物，四个池都能查；可以最多等 60 秒 |
-| 看额度 `quota.status` | Gemini 网页版每个账号的 5 小时和每周剩余百分比、重置时间；Flow Music 每个账号现在剩多少积分、档位和最近几次发放；AI Studio 和 AI Mode 没有数字，只列账号是否在歇 |
+| 查任务 `task.get` | 按任务编号查状态、结果、错误和产物，五个池都能查；可以最多等 60 秒 |
+| 看额度 `quota.status` | Gemini 网页版每个账号的 5 小时和每周剩余百分比、重置时间；Flow Music 每个账号现在剩多少积分、档位和最近几次发放；Flow 每个账号的剩余点数、档位和刷新时间（当场读实数）；AI Studio 和 AI Mode 没有数字，只列账号是否在歇 |
 
 ## 出错和收尾
 
@@ -148,9 +157,9 @@ MCP 里还有两个只读查询工具，直接返回内容，不建任务，也�
 
 ## 更多文档
 
-- [功能覆盖表](docs/coverage.md)：四个池每个工具每个操作的实现与真实验证情况
+- [功能覆盖表](docs/coverage.md)：五个池每个工具每个操作的实现与真实验证情况
 - 直连：[账号](docs/direct-accounts.md)、[登录与进程](docs/direct-sdk.md)、[额度读取](docs/direct-quota.md)、[进程适配层](docs/direct-transport.md)
-- [AI Studio 网页额度池](docs/aistudio.md)、[AI Mode 池](docs/aimode.md)、[Flow Music 池](docs/flowmusic.md)
+- [AI Studio 网页额度池](docs/aistudio.md)、[AI Mode 池](docs/aimode.md)、[Flow Music 池](docs/flowmusic.md)、[Flow 池](docs/flow.md)
 - 通用：[账号与未决提交](docs/accounts.md)、[任务与错误码](docs/runtime.md)、[一次性授权](docs/consent.md)、[素材导入](docs/assets.md)
 - 网页账号：[登记](docs/onboard.md)、[浏览器适配](docs/browser.md)、[号池接入](docs/pool-connect.md)、[调度与对象](docs/pool-access.md)、[对话排障](docs/chat-troubleshooting.md)、[回执核对](docs/reconcile.md)、[调研](docs/research.md)、[搜索与分析](docs/find.md)、[媒体](docs/media.md)、[画布等](docs/studio.md)、[任务与计划](docs/automation.md)、[文件传输](docs/transfer.md)、[本地接口](docs/local-provider.md)
 

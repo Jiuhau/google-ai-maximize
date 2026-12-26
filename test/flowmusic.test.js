@@ -347,11 +347,11 @@ test('two songs on one account do not read the same credits and both send', asyn
   // The worker reads the balance and sends in one breath. This one stops before it says it has
   // sent, so a second request on the same account must wait rather than read the same number.
   const held = await f.sing('a=HOLDSEND 慢歌');
-  await f.until(() => f.tasks.getTask(held.id).status === 'running');
+  const sends = () => f.requests().filter(one => one.action === 'create').length;
+  await f.until(() => sends() === 1);
   const beside = await f.sing('a=OK 快歌');
-  await delay(80);
-  assert.equal(f.requests().filter(one => one.action === 'create').length, 1,
-    '第一首还没说出已发送，第二首不该同时在读余额');
+  await delay(200);
+  assert.equal(sends(), 1, '第一首还没说出已发送，第二首不该同时在读余额');
   f.go('a');
   assert.equal((await f.done(held)).status, 'succeeded');
   assert.equal((await f.done(beside)).status, 'succeeded');

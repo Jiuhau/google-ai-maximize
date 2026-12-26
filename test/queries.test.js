@@ -18,6 +18,8 @@ import { noteModel, noteQuota as noteStudioQuota, setStudioAccounts } from '../s
 import { createStudioTools } from '../src/aistudio.js';
 import { setFlowMusicAccounts } from '../src/flowmusic-accounts.js';
 import { createFlowMusicTools } from '../src/flowmusic.js';
+import { setFlowAccounts } from '../src/flow-accounts.js';
+import { createFlowTools } from '../src/flow.js';
 import { acceptanceBinding } from '../src/gemini/access/accounts.js';
 import { createAccess } from '../src/gemini/access/gateway.js';
 import { definitions } from '../src/gemini/contracts.js';
@@ -52,6 +54,7 @@ async function fixture(t, { pools = true } = {}) {
     setStudioAccounts(home, ['a']);
     setAiModeAccounts(home, ['a']);
     setFlowMusicAccounts(home, ['a']);
+    setFlowAccounts(home, ['a']);
   }
   const calls = { probe: 0, execute: 0 };
   const direct = {
@@ -74,7 +77,8 @@ async function fixture(t, { pools = true } = {}) {
     ...createStudioTools(home, gemini, { spawnProcess: worker({ text: '长文', format: 'markdown', sources: [] }) }),
     ...createAiModeTools(home, gemini, { spawnProcess: worker({ text: '搜到了', sources: [] }) }),
     ...createFlowMusicTools(home, gemini, { spawnProcess: worker({ credits: 10520, tokens: 126240, tier: 'plus',
-      lastRefills: { 'daily-free': { at: '2026-12-26T04:19:19Z', credits: 30 } } }) })]);
+      lastRefills: { 'daily-free': { at: '2026-12-26T04:19:19Z', credits: 30 } } }) }),
+    ...createFlowTools(home, gemini, { spawnProcess: worker({ credits: 1047, tier: 'pro', refreshAt: 1800090537 }) })]);
   const tasks = createTasks(store, home, gemini);
   const queries = createQueries({ getTask: tasks.getTask, store, gemini }, { pollMs: 20 });
   const token = 'f'.repeat(64);
@@ -215,7 +219,7 @@ test('quota.status gives the numbers of Gemini accounts and says which can take 
   const f = await fixture(t);
   const { pools, readAt } = await f.call('quota.status');
   assert.ok(Date.parse(readAt));
-  assert.deepEqual(Object.keys(pools), ['gemini', 'aistudio', 'aimode', 'flowmusic']);
+  assert.deepEqual(Object.keys(pools), ['gemini', 'aistudio', 'aimode', 'flowmusic', 'flow']);
   const { gemini } = pools;
   assert.equal(gemini.enabled, true);
   assert.equal(gemini.remaining, undefined);
@@ -273,11 +277,11 @@ test('the lookups stay when the pools are switched off, and say so', async t => 
   const f = await fixture(t);
   const task = await f.tasks.submit('test.echo', { text: '旧' });
   await f.finished(task);
-  for (const pool of ['test', 'gemini', 'aistudio', 'aimode', 'flowmusic']) f.tasks.setEnabled('pool', pool, false);
+  for (const pool of ['test', 'gemini', 'aistudio', 'aimode', 'flowmusic', 'flow']) f.tasks.setEnabled('pool', pool, false);
   assert.deepEqual((await f.client.listTools()).tools.map(tool => tool.name), ['task.get', 'quota.status']);
   assert.equal((await f.call('task.get', { id: task.id })).result.text, '旧');
   const { pools } = await f.call('quota.status');
-  assert.deepEqual(Object.values(pools).map(pool => pool.enabled), [false, false, false, false]);
+  assert.deepEqual(Object.values(pools).map(pool => pool.enabled), [false, false, false, false, false]);
   assert.equal(pools.gemini.accounts.length, 3);
 });
 

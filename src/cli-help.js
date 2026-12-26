@@ -9,6 +9,7 @@ import { definitions } from './gemini/contracts.js';
 import { createStudioTools } from './aistudio.js';
 import { createAiModeTools } from './aimode.js';
 import { createFlowMusicTools } from './flowmusic.js';
+import { createFlowTools } from './flow.js';
 import { echoTool } from './tools/echo.js';
 
 const unsupported = '本机订阅直连账号不支持（只有网页账号实现过），现在调用会被拒';
@@ -105,9 +106,11 @@ const meanings = {
 const studioTools = createStudioTools();
 const aiModeTools = createAiModeTools();
 const flowMusicTools = createFlowMusicTools();
+const flowTools = createFlowTools(undefined, { dedicated: () => false });
 const single = new Map([
   [echoTool.name, { tool: echoTool, operation: 'echo', description: '回显文字，用来验证服务和命令行。' }],
   ...studioTools.map(tool => [tool.name, { tool, operation: tool.name.split('.')[1], description: tool.description }]),
+  ...flowTools.map(tool => [tool.name, { tool, operation: tool.name.split('.')[1], description: tool.description }]),
 ]);
 
 const fileMeaning = '本机文件的绝对路径或素材引用，最多 10 个：TXT、PDF、常见图片、DOCX、PPTX、Markdown、代码和配置文本、MP3、M4A、MP4';
@@ -214,6 +217,35 @@ const guides = {
       clipId: 'result.clipId', conversationId: 'result.conversationId（结果不明时错误信息里也有）' },
     examples: { create: { requestId: 'flowmusic-001', prompt: '安静的独奏钢琴小品，大约 20 秒', instrumental: true },
       get: { requestId: 'flowmusic-002', operation: 'get', clipId: '<result.clipId>' } },
+  },
+  'flow.video': {
+    time: '实测 3 秒 360p 从提交到成片约 1–2 分钟（含开网页、等智能体回话和下载），最多等 15 分钟。',
+    ids: '成片在 result.artifacts（MP4，带每件的 mediaId、页面显示的分辨率和时长）。'
+      + '扣了多少点看 result.creditsCharged（发送前后各读一次余额算出来的），Flow 自己报的价在 result.creditsQuoted。'
+      + '返回的 id 是任务号；result.projectId 是 Flow 里为这次新建的项目。',
+    fields: {
+      prompt: '视频内容，镜头和声音也写在这里，最多 1 万字符',
+      model: '模型，默认 omni-1.2-flash；veo-3.1-lite 按段计价（Ultra 5 点、Pro 10 点），不收时长和分辨率',
+      durationSeconds: '时长（秒），3 到 15，不填 5；11 秒起只有 Ultra 账号能用，没有这样的账号时发送前就拒绝',
+      resolution: '分辨率，不填 360p。360p 约 1 点/秒，720p 约 3 点/秒',
+      aspectRatio: '宽:高，默认 16:9；在智能体的默认设置里设好再发，发送后核对它复述的参数',
+      count: '这次生成几段，1 到 4，默认 1；点数按段数乘',
+      maxCredits: '最多花多少点，默认 30。Flow 弹出的确认框里写明要消耗多少点，超过上限就按拒绝，不花点',
+    },
+    examples: { video: { requestId: 'flow-video-001', prompt: '清晨的池塘上漂着一只红色纸船，水声轻柔', durationSeconds: 3, resolution: '360p', maxCredits: 5 } },
+  },
+  'flow.image': {
+    time: '实测约 30 秒到 1 分半（含开网页和下载）。',
+    ids: '图片在 result.artifacts（带宽高和 mediaId）。不花 Flow 点数，走 Flow 单独的每日图片额度；'
+      + 'result.creditsCharged 正常是 0，用来核对确实没扣点。',
+    fields: {
+      prompt: '画面内容，最多 1 万字符',
+      model: '模型，默认 nano-banana-3',
+      aspectRatio: '宽:高，默认 16:9，可选 8:1、4:1、21:9、16:9、3:2、4:3、5:4、1:8、1:4、9:16、2:3、3:4、4:5、1:1',
+      resolution: '分辨率，1K 或 2K，默认 1K',
+      thinking: '思考等级 low/medium/high，不填用页面上的默认档',
+    },
+    examples: { image: { requestId: 'flow-image-001', prompt: '一只在窗台上打盹的橘猫，水彩风', aspectRatio: '16:9', resolution: '1K' } },
   },
   'gemini.chat': {
     time: '10–60 秒。',
@@ -341,7 +373,8 @@ const guides = {
 };
 
 export const toolNames = [echoTool.name, ...definitions.map(item => item.name), ...studioTools.map(tool => tool.name),
-  ...aiModeTools.map(tool => tool.name), ...flowMusicTools.map(tool => tool.name)];
+  ...aiModeTools.map(tool => tool.name), ...flowMusicTools.map(tool => tool.name),
+  ...flowTools.map(tool => tool.name)];
 
 function distance(a, b) {
   let row = Array.from({ length: b.length + 1 }, (_, i) => i);
