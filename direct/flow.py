@@ -503,7 +503,13 @@ def confirm_video(window, request, announce, before):
     pieces = PIECES.search(question)
     count = int(pieces.group(1) or pieces.group(2)) if pieces else None
 
-    missing = [word for word in wants(request) if not says(summary, word)]
+    # The older layout often asks the credit question and nothing else: there is no restatement
+    # of its own to check against, and the request read back is not one. The settings that could
+    # be checked that way are the ones already set in the agent's own panel and read back from
+    # it, and what is left — the length and the resolution — moves the price, which the question
+    # does state and `maxCredits` does cap. So a restatement is checked when there is one, and
+    # its absence is reported rather than filled in with this worker's own words.
+    missing = [word for word in wants(request) if not says(summary, word)] if summary else []
     # Said and wrong is a mismatch; left unsaid matters when more than one piece is being paid
     # for, because then the price moves with it.
     if count != request["count"] and (count is not None or request["count"] > 1):

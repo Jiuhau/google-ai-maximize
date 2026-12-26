@@ -242,9 +242,22 @@ class Confirming(unittest.TestCase):
         self.assertEqual(window.pressed, ["拒绝"])
 
     def test_the_summary_may_not_be_the_request_read_back(self):
-        """With no summary of its own, what the agent understood is not known: approving then
-        means trusting the request to confirm itself."""
+        """The older layout usually asks the credit question and says nothing else. There is
+        then no restatement to check, and the request shown back is not one: the price, the
+        piece count and the settings read back from the agent's own panel are what hold. What
+        must never happen is the request passing its own check."""
         window, _, run = self.confirm(VIDEO, ["要消耗 3 个点数，开始生成这 1 个视频吗？"])
+        credits, summary, _ = run()
+        self.assertEqual(credits, 3)
+        self.assertEqual(summary, "", "没有复述就是没有，不能拿自己发的话顶上")
+        self.assertEqual(window.pressed, ["批准"])
+        # The cap still holds, and so does the piece count the question itself names.
+        window, _, run = self.confirm({**VIDEO, "maxCredits": 2}, ["要消耗 3 个点数，开始生成这 1 个视频吗？"])
+        with self.assertRaises(Failure) as caught:
+            run()
+        self.assertEqual(caught.exception.error["code"], "FLOW_COST_TOO_HIGH")
+        self.assertEqual(window.pressed, ["拒绝"])
+        window, _, run = self.confirm(VIDEO, ["要消耗 12 个点数，开始生成这 4 个视频吗？"])
         with self.assertRaises(Failure) as caught:
             run()
         self.assertEqual(caught.exception.error["code"], "FLOW_PARAMS_MISMATCH")
