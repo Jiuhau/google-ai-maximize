@@ -63,6 +63,39 @@ node src\main.js cleanup --account alpha --from 2026-12-22T21:00 --to 2026-12-22
 - 之后对它的读取或续用（续聊、`research get`、`canvas get` 等）返回 410，说明删除时间。定时任务本身的 `get`、`history` 不受影响。
 - 删除记录在 `gemini.sqlite` 的 `removals` 表。`deletedAt` 为空表示发过删除请求但没确认。
 
+## 自动清理
+
+默认关。关着时服务的行为和以前完全一样：不排队、不删除、不多发任何请求，`cleanup` 的输出除了多两行开关状态也和以前一样。打开以后，由服务在后台把自己建的对话删掉，判断和手动删除用的是同一套规则。
+
+命令（服务开着也能用，改完下一轮就生效，不用重启）：
+
+```powershell
+node src\accounts-cli.js autoclean-status       # 现在是开还是关，延时多久
+node src\accounts-cli.js autoclean-on           # 打开
+node src\accounts-cli.js autoclean-off          # 关回去（默认）
+node src\accounts-cli.js autoclean-after 1440   # 完成后多久删，单位分钟
+```
+
+延时从**对话最后一次活动**算起，默认 1440 分钟（24 小时），可设 0 到 10080 分钟（7 天）。留这段时间是为了让调用方还能在一天内续聊或追问；每次续聊、回读都会把时间往后推。开关和延时各管各的，关掉不会丢掉改过的延时。
+
+### 什么会自动删
+
+同时满足这几条才删：
+
+- 手动清理认为可以删（`deletable`）。上面「[什么能删](#什么能删)」列的跳过条件一条不少地照用：还有任务在跑、有未决请求、定时任务没删、成品没取回本机、长任务没有最终结果、网页上接着聊过、读不到，都不删。
+- 这个对话上没有结果不明（`remoteState: unknown`）的请求。不知道 Google 收没收到，就不动它。
+- 不是 `gemini.schedule`、`gemini.agent` 建的对话。提醒和 Agent 可能还在起作用，或已经对外做过动作，删了影响的不只是一条历史。
+- 从最后一次活动起过了延时。
+
+**明确失败、又没有任何成品的请求，它的对话会删。** Google 的原话、错误码和任务记录都留在本机，`get <任务号>` 照样看得到，网页上那条只是一句没下文的提问。要留着自己看的，先关掉自动清理。
+
+### 排队、重试和记录
+
+- `node src\main.js cleanup` 的预览里，开着时每条多一个 `auto`：`due` 这一轮就删、`queued` 在等（`dueAt` 是几点删）、`waiting` 手动规则现在不让删（`reason` 写明原因）、`never` 永远不自动删、`gaveUp` 试了几次都没成不再试。最上面还有总数和最近一轮的结果。
+- 每轮最多删 10 个，和手动删除同一个上限，而且和生成任务排同一个账号队列，不会插队抢会话。
+- 删除失败的留到后面再试，间隔 10 分钟、30 分钟、2 小时、6 小时，四次都没成就不再自动试，预览里写成 `gaveUp`，要删只能手动删或在网页上删。
+- 已删的记在 `gemini.sqlite` 的 `removals` 表（和手动删除同一张表），用过该对话的任务记一个 `conversationDeleted`。跳过和失败的原因、试了几次记在数据目录的 `gemini-auto-cleanup-state.json`，删掉以后这条记录也跟着清掉。
+
 ## 实现
 
-`src/gemini/cleanup.js` 负责盘点和判定，预览和执行用同一份。`--apply` 走服务的 `POST /conversations/delete`（回环地址加本次令牌，不在 `/mcp` 里），网关按账号排进和生成任务同一个队列，拿到队列后重新核一遍记录，每批最多 10 个。worker `direct/cleanup.py` 删除前后各读对话（读到空要连续两次才算数），删除用网页客户端的 `GzXR5e`，不发任何消息。
+`src/gemini/cleanup.js` 负责盘点和判定，预览和执行用同一份。自动清理在 `src/gemini/auto-cleanup.js`：设置存 `gemini-auto-cleanup.json`（默认关时没有这个文件），服务每分钟扫一轮，到期的走和手动 `--apply` 完全相同的那条路。`--apply` 走服务的 `POST /conversations/delete`（回环地址加本次令牌，不在 `/mcp` 里），网关按账号排进和生成任务同一个队列，拿到队列后重新核一遍记录，每批最多 10 个。worker `direct/cleanup.py` 删除前后各读对话（读到空要连续两次才算数），删除用网页客户端的 `GzXR5e`，不发任何消息。
