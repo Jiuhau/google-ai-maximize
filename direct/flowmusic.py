@@ -6,6 +6,10 @@ stdin  one JSON line:
    "format": "wav", "stagingDir": "...", "waitSeconds": 420}
   {"accountId": "...", "action": "get", "clipId"|"conversationId": "...",
    "format": "wav", "stagingDir": "..."}
+  {"accountId": "...", "action": "stems", "clipId": "...", "model": "Lyria 4",
+   "tracks": ["vocals", ...], "stagingDir": "...", "waitSeconds": 420}
+  {"accountId": "...", "action": "stems", "conversationId": "...", "tracks": [...],
+   "stagingDir": "..."}
 stdout at most one `{"event":"submitted", ...}` line, then one reply line:
   {"ok": true, "result": {...}} | {"ok": false, "error": {code, message, remoteState, retryable}}
 
@@ -223,6 +227,108 @@ def create(access, request, announce):
     return connected(access, finish, state="unknown")
 
 
+def gather_stems(client, conversation, found, wanted, stage, before):
+    """Download the tracks that were asked for and describe them. Nothing here spends."""
+    # Asked-for tracks come back in the order they were asked for; otherwise in the site's.
+    made = {stem["stemType"]: stem for stem in found}
+    picked = [made[kind] for kind in wanted if kind in made] if wanted else list(found)
+    if not picked:
+        raise Failure("NO_STEMS",
+                      f"这次拆出来的是 {'、'.join(stem['stemType'] for stem in found)}，"
+                      f"没有要的 {'、'.join(wanted)}。", "completed")
+    detail = {clip["clipId"]: clip for clip in api.clips(client, [stem["clipId"] for stem in picked])}
+    out, source = [], None
+    for stem in picked:
+        clip = detail.get(stem["clipId"])
+        if not clip:
+            raise Failure("CLIP_NOT_FOUND",
+                          f"拆出来的音轨 {stem['clipId']} 取不回来。", "completed")
+        if not clip["ready"]:
+            raise Failure("NOT_READY",
+                          f"音轨 {stem['clipId']} 还在生成，用 operation=stems 加 "
+                          f"conversationId {conversation}（和同一个 accountId）再取一次。",
+                          "completed")
+        source = source or clip.get("sourceClipId")
+        # A stem only exists as M4A; the clip record's `.wav` answers 404 (measured 2026-12-26).
+        data = client.download(api.media_url(clip, api.STEM_FORMAT))
+        if not data:
+            raise Failure("DOWNLOAD_FAILED",
+                          f"音轨 {stem['clipId']} 没有下载下来，用 operation=stems 加 "
+                          f"conversationId {conversation}（和同一个 accountId）再取一次。",
+                          "completed")
+        out.append({"stemType": stem["stemType"], "clipId": clip["clipId"], "title": clip.get("title"),
+                    "durationSeconds": clip.get("durationSeconds"), "format": api.STEM_FORMAT,
+                    "file": staged(stage, f"stem-{stem['stemType']}.{api.STEM_FORMAT}", data)})
+    after = balance(client)
+    return {"conversationId": conversation, "sourceClipId": source, "stems": out,
+            **({"creditsBefore": before["credits"], "creditsAfter": after["credits"],
+                "creditsSpent": round(before["credits"] - after["credits"], 2)} if before else {}),
+            "creditsLeft": after["credits"], "lastRefills": after["lastRefills"]}
+
+
+def split(access, request, announce):
+    """Split one song into vocals, drums, bass and other. Sent once, never twice."""
+    stage = Path(request["stagingDir"])
+    wanted = [one for one in (request.get("tracks") or []) if one in api.STEM_TYPES]
+    asked = request.get("waitSeconds")
+    deadline = time.monotonic() + (WAIT_SECONDS if asked is None else max(0, min(int(asked), 900)))
+
+    def start(client):
+        before = balance(client)
+        # A song this account cannot see is simply never answered: the split is accepted and then
+        # nothing comes back, so the caller would wait out the whole limit for nothing. One free
+        # read settles it first, and the answer also carries the song's own name and length.
+        source = api.clips(client, [request["clipId"]])
+        if not source:
+            raise Failure("CLIP_NOT_FOUND",
+                          "没有找到这首歌（编号不对，或这个账号看不到它），没有发送。")
+        conversation = api.new_conversation(client)
+        # Everything above can be run again safely: Flow Music has taken nothing yet. The line
+        # below may leave this machine, so the conversation is announced first and every way the
+        # call can end badly reports `unknown`.
+        announce(conversation)
+        api.split_stems(client, conversation, request["clipId"], request["model"])
+        return before, source[0], conversation
+
+    before, source, conversation = connected(access, start)
+
+    def finish(client):
+        client.state = "unknown"
+        state = api.wait_for_stems(client, conversation, deadline)
+        if state["failure"]:
+            raise Failure("SPLIT_FAILED", f"Flow Music 没有拆开这首歌：{state['failure']}。", "completed")
+        if not state["stems"]:
+            # The song was there when this started, so silence means it is not done rather than
+            # that it will never be. Anything after the send is `unknown`: read it back, never
+            # send it again.
+            raise Failure("SPLIT_TIMEOUT",
+                          f"已经发出，到时限还没有拆完{'：' + state['said'] if state['said'] else ''}。"
+                          f"对话编号 {conversation}，用 operation=stems 加 conversationId 和同一个 "
+                          f"accountId 再取一次，不要重发。", "unknown")
+        return {**gather_stems(client, conversation, state["stems"], wanted, stage, before),
+                "sourceTitle": source.get("title"),
+                "sourceDurationSeconds": source.get("durationSeconds")}
+
+    return connected(access, finish, state="unknown")
+
+
+def fetch_stems(access, request):
+    """Read back a split that already ran. Nothing is sent and nothing is charged."""
+    stage = Path(request["stagingDir"])
+    wanted = [one for one in (request.get("tracks") or []) if one in api.STEM_TYPES]
+
+    def work(client):
+        state = api.read_split(client, request["conversationId"])
+        if state["failure"]:
+            raise Failure("SPLIT_FAILED", f"这条对话里的拆分失败了：{state['failure']}。", "completed")
+        if not state["stems"]:
+            raise Failure("NOT_READY" if state["running"] else "NO_STEMS",
+                          "这条对话里还没有拆出音轨。", "completed")
+        return gather_stems(client, request["conversationId"], state["stems"], wanted, stage, None)
+
+    return connected(access, work)
+
+
 def fetch(access, request):
     """Read back a song that already exists. Nothing is sent and nothing is charged."""
     stage = Path(request["stagingDir"])
@@ -263,8 +369,16 @@ def handle(request, announce):
     access = Access(Vault(request["accountId"]))
     if action == "quota":
         return quota(access)
-    if not (valid(request.get("stagingDir")) and Path(request["stagingDir"]).is_dir()
-            and request.get("format") in api.FORMATS):
+    if not (valid(request.get("stagingDir")) and Path(request["stagingDir"]).is_dir()):
+        raise Failure("INVALID_REQUEST", "Invalid Flow Music request.")
+    if action == "stems":
+        # A stem has only one format, so this action carries none.
+        if valid(request.get("conversationId")):
+            return fetch_stems(access, request)
+        if not (valid(request.get("clipId")) and request.get("model") in api.MODELS.values()):
+            raise Failure("INVALID_REQUEST", "Invalid Flow Music request.")
+        return split(access, request, announce)
+    if request.get("format") not in api.FORMATS:
         raise Failure("INVALID_REQUEST", "Invalid Flow Music request.")
     if action == "create":
         if not (valid(request.get("prompt")) and request.get("model") in api.MODELS.values()):

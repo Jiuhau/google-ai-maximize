@@ -205,18 +205,22 @@ const guides = {
       get: { requestId: 'aimode-003', operation: 'get', conversationId: '<result.conversationId>', accountId: '<result.accountId>' } },
   },
   'flowmusic.song': {
-    time: '实测一首 20 秒左右的纯音乐约 30–60 秒，最多等 7 分钟；get 几秒。',
+    time: '实测一首 20 秒左右的纯音乐约 30–60 秒，最多等 7 分钟；get 几秒；stems 实测约 20 秒，按编号取回约 3 秒。',
     ids: '音频在 result.artifacts，时长在 result.durationSeconds，扣了多少积分在 result.creditsSpent、还剩多少在 result.creditsLeft。'
       + '返回的 id 是任务号，result.clipId 是 Flow Music 那边这首歌的编号，result.conversationId 是那条对话的编号；'
-      + 'get 用它们任一取回，只读、不扣积分。',
+      + 'get 用它们任一取回，只读、不扣积分。'
+      + 'stems 的四条音轨在 result.stems 和 result.artifacts（都是 M4A），拆分本身不扣积分；'
+      + '结果不明时用 result.conversationId 配 operation=stems 取回，不要重发。',
     fields: { prompt: '要什么样的音乐：风格、乐器、情绪、速度、语言。Flow Music 没有时长、曲风的表单，全写在这里，写了不保证',
       lyrics: '歌词，随提示词交给 Flow Music 的制作人，通常照用但不保证逐字；和 instrumental 不能同时填',
       instrumental: '纯音乐，不要人声', title: '想要的歌名，不保证照用',
       model: '模型，默认 lyria-4，另一个是 lyria-3.5', format: '存成 wav（默认，Flow Music 的无损原件）或 m4a',
       waitSeconds: '最多等多久，60 到 900 秒，默认 420',
+      tracks: '只要其中几条音轨：vocals、drums、bass、other；不填四条都取',
       clipId: 'result.clipId', conversationId: 'result.conversationId（结果不明时错误信息里也有）' },
     examples: { create: { requestId: 'flowmusic-001', prompt: '安静的独奏钢琴小品，大约 20 秒', instrumental: true },
-      get: { requestId: 'flowmusic-002', operation: 'get', clipId: '<result.clipId>' } },
+      get: { requestId: 'flowmusic-002', operation: 'get', clipId: '<result.clipId>' },
+      stems: { requestId: 'flowmusic-003', operation: 'stems', clipId: '<result.clipId>', tracks: ['vocals', 'other'] } },
   },
   'flow.video': {
     time: '实测 3 秒 360p 从提交到成片约 1–2 分钟（含开网页、等智能体回话和下载），最多等 15 分钟。',

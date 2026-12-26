@@ -6,10 +6,11 @@
 
 | 工具 | 做什么 |
 | --- | --- |
-| `flowmusic.song` | 生成一首歌或纯音乐，存成无损 WAV（也可要 M4A）；`operation: get` 按编号只读取回已经生成好的 |
+| `flowmusic.song` | 生成一首歌或纯音乐，存成无损 WAV（也可要 M4A）；`operation: get` 按编号只读取回已经生成好的；[`operation: stems`](#拆音轨stems) 把一首已有的歌拆成四条音轨 |
 
 - 积分**是实数**：发送前后各读一次，结果里写清扣了多少、还剩多少，`quota.status` 也给真实数字。
 - 一首 **5 个积分**（personal、ultra 两个号实测一致）。积分不够时在发送前拒绝，不发请求。
+- **拆音轨不要钱**：实测拆一次余额和用量流水都不动，所以积分不够也照样能拆。
 - 两地都**买不了** Flow Music 的积分包（接口返回 `is_top_up_available_in_region: false`），服务也不买、不升级，没有花钱的路径。
 - 和 `gemini.music`、`aistudio.music` 是三份互不相干的额度。
 - 池默认关。
@@ -31,15 +32,16 @@ node src/accounts-cli.js flowmusic-off                           # 清空清单�
 
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
-| `operation` | 否 | `create`（默认）生成一首；`get` [按编号取回](#取回已经生成好的get)，不发送、不扣积分 |
+| `operation` | 否 | `create`（默认）生成一首；`get` [按编号取回](#取回已经生成好的get)，不发送、不扣积分；`stems` [拆音轨](#拆音轨stems)，不扣积分 |
 | `prompt` | `create` 必填 | 要什么样的音乐：风格、乐器、情绪、速度、语言，最多 5000 字符 |
 | `lyrics` | 否 | 歌词，最多 5000 字符。和 `instrumental` 不能同时填 |
 | `instrumental` | 否 | 纯音乐，不要人声 |
 | `title` | 否 | 想要的歌名 |
 | `model` | 否 | `lyria-4`（默认）或 `lyria-3.5`，对应网页上的 Lyria 4 / Lyria 3.5 |
-| `format` | 否 | `wav`（默认，Flow Music 保存的无损原件）或 `m4a` |
+| `format` | 否 | `wav`（默认，Flow Music 保存的无损原件）或 `m4a`。`stems` 不收这个字段，音轨只有 M4A |
 | `waitSeconds` | 否 | 最多等多久，60–900 秒，默认 420 |
-| `clipId` / `conversationId` | `get` 必填其一 | 上次结果里的编号 |
+| `clipId` / `conversationId` | `get`、`stems` 必填其一 | 上次结果里的编号 |
+| `tracks` | 否 | 只在 `stems` 用：只要哪几条音轨 |
 | `accountId` | 否 | 指定账号。指定了就只用它 |
 | `requestId` | 是 | 每个新请求换一个；只有重试同一请求时沿用 |
 
@@ -70,6 +72,37 @@ node src/accounts-cli.js flowmusic-off                           # 清空清单�
 
 只收 `operation`、`clipId` 或 `conversationId`、`format`、`accountId`、`requestId`。**只读：** 不发提示词、不扣积分，也不排队。结果不明（`remoteState: unknown`）时用它按错误信息里的编号取回，不要换 `requestId` 重发。
 
+## 拆音轨（stems）
+
+把一首已经做好的歌拆成**人声（vocals）、鼓（drums）、贝斯（bass）、其余乐器（other）**四条音轨。
+
+```powershell
+'{"requestId":"flowmusic-003","operation":"stems","clipId":"<result.clipId>"}' | node src/main.js run flowmusic.song - --wait
+'{"requestId":"flowmusic-004","operation":"stems","clipId":"<result.clipId>","tracks":["vocals","other"]}' | node src/main.js run flowmusic.song - --wait
+'{"requestId":"flowmusic-005","operation":"stems","conversationId":"<result.conversationId>"}' | node src/main.js run flowmusic.song - --wait
+```
+
+- **不扣积分。** 2026-12-26 在两个号上实测：拆一次前后余额分毫不差，账号自己的用量流水也没有多出一行。所以积分见底时照样能拆，服务也不会为它在发送前拒绝。
+- **拆法没得选。** 网页上只有一个「Split stems」，一按就是这四条，没有「只拆人声」这种选项。`tracks` 是**拆完之后只取哪几条**，省下的是下载，不是拆分；填了就按填的顺序回。
+- **只有 M4A。** Flow Music 给音轨留的 `.wav` 地址是死链（实测 404），所以音轨一律存成 M4A（48 kHz、AAC），`stems` 干脆不收 `format` 这个字段。实测四条音轨的时长和原曲一模一样。
+- **先查歌再拆。** 服务发送前先只读查一次这首歌；查不到就报 `CLIP_NOT_FOUND` 并且**不发送**。查得到就行，不限于这个账号自己做的歌（别人公开或未列出的也能拆），但账号得看得见它——所以用哪个号生成的就带哪个 `accountId`。
+- 拆出来的每条音轨在 Flow Music 那边也是一个作品（`clipId`），会进这个账号的音乐库。
+- 结果不明（`remoteState: unknown`）时，用错误里的 `conversationId` 配 `operation=stems` 取回，**不要重发**。按 `conversationId` 取是只读的，不会再拆一次。开了两个号的时候，取回要带上**当初拆分用的那个 `accountId`**（结果和错误里都有），否则服务按余额挑号，可能挑到看不见这条对话的那个。
+- 同一条对话里要是拆过两次（服务自己每次新开一条，网页上则可以接着拆），取回只给**最后那次**的四条音轨。
+
+结果：
+
+| 字段 | 说明 |
+| --- | --- |
+| `stems` | 每条音轨：`stemType`、`clipId`、`title`、`durationSeconds` |
+| `sourceClipId`、`sourceTitle`、`sourceDurationSeconds` | 拆的是哪首歌（按 `conversationId` 取回时只有 `sourceClipId`） |
+| `conversationId` | 这次拆分用的对话编号，取回用它 |
+| `format` | 一律 `m4a` |
+| `artifacts` | 四个（或 `tracks` 指定的几个）文件，名字是 `stem-<音轨>.m4a` |
+| `creditsBefore`、`creditsLeft`、`creditsSpent` | 发送前后各读一次得到的实数，`creditsSpent` 实测是 0 |
+
+**别用 `GET /__api/stems/clip/<编号>`。** 网页「下载 → As stems」走的是这个接口，它把四条音轨打成 base64 一次回来，但**每调一次扣 10 个 token（约 0.83 积分）**，哪怕这首歌已经拆过（2026-12-26 实测三次，次次都扣）。服务走的是网页菜单「Split stems」那条路（工具调用 + 取件 + 从媒体站下载），全程不花钱。
+
 ## 多个账号
 
 按**最后一次读到的剩余积分**挑号，多的先用；从没读过的号排在前面，好让它被读一次。每次生成和每次 `quota.status` 都会把读到的数字记进数据目录的 `flowmusic-notes.json`。
@@ -99,8 +132,11 @@ Flow Music 不是 Google 的 Boq 应用，它有自己的账号：本人用 Goog
 | `NO_SONG` | Flow Music 回了话却没有生成（例如反问风格）。错误里带它说的原话 |
 | `GENERATION_FAILED` | Flow Music 明确说这次没做出来，带它给的原因 |
 | `REPLY_TIMEOUT` | 已发出，到时限还没生成完。错误里带歌曲编号，用 `get` 取回 |
-| `NOT_READY` | `get`：这首歌还在生成，稍后再取 |
-| `CLIP_NOT_FOUND` | `get`：编号不对，或这首歌不属于这个账号 |
+| `SPLIT_FAILED` | `stems`：Flow Music 说这首歌没拆开，带它给的原因 |
+| `SPLIT_TIMEOUT` | `stems`：已发出，到时限还没拆完。错误里带对话编号，用 `operation=stems` 加它取回 |
+| `NO_STEMS` | `stems`：拆出来的音轨里没有 `tracks` 要的那几条，或这条对话里还没有音轨 |
+| `NOT_READY` | `get`：这首歌还在生成，稍后再取；`stems`：音轨还在生成 |
+| `CLIP_NOT_FOUND` | `get`、`stems`：编号不对，或这个账号看不到它（`stems` 是在发送前查出来的，没有发送） |
 | `DOWNLOAD_FAILED` | 歌已经生成，音频没有下载下来。带编号，用 `get` 再取一次 |
 | `RATE_LIMITED` | Flow Music 暂时限流（HTTP 429） |
 | `READ_FAILED` | 网络错误、超时或 Flow Music 返回 5xx，可以再试 |
@@ -115,7 +151,8 @@ Flow Music 不是 Google 的 Boq 应用，它有自己的账号：本人用 Goog
 - `src/flowmusic.js` 是工具：参数、选号、按积分拒绝、产物。`src/flowmusic-accounts.js` 存账号清单和读到的积分。
 - 每个请求起一个 `direct/flowmusic.py` 进程，一行 JSON 进；出来可选的一行 `{"event":"submitted","conversationId":…}` 和一行回复。`direct/flowmusic_api.py` 是接口，`direct/flowmusic_session.py` 是登录。
 - 生成的流程：读余额 → `POST /__api/conversation/create` 新开一条对话 → `POST /__api/mono/conversation` 把提示词交给制作人 → 每 3 秒读一次 `GET /__api/mono/conversations/<编号>?limit=80`，从工具回执里拿歌曲编号 → `POST /__api/clips` 看它做完没有 → 从 `media.flowmusic.app` 下载 → 再读一次余额。
-- **发送和等待分成两段**：发送那段遇到令牌被拒可以整段重来（Flow Music 没收下，等于没发）；一旦 `POST /__api/mono/conversation` 返回，后面任何意外都只会是 `completed` 或 `unknown`，绝不会说成「没发送」。
+- 拆音轨的流程：读余额 → `POST /clips` 确认这首歌看得到 → `POST /conversation/create` → `POST /__api/mono/tool-call`（`part` 是一个 `audio__split_stems` 的工具调用，`args` 只有 `clip_id`）→ 每 3 秒读一次对话，从 `tool-return` 的 `stems` 里拿到四条音轨的编号和类型 → `POST /clips` 取件 → 从 `media.flowmusic.app` 下载 M4A → 再读一次余额。
+- **发送和等待分成两段**：发送那段遇到令牌被拒可以整段重来（Flow Music 没收下，等于没发）；一旦 `POST /__api/mono/conversation` 或 `POST /__api/mono/tool-call` 返回，后面任何意外都只会是 `completed` 或 `unknown`，绝不会说成「没发送」。
 - 每首歌都新开一条对话，互不干扰；服务不删 Flow Music 上的对话和作品。
 - 接口格式是 2026-12-26 从站点自己的页面上抓下来的（抓的时候把生成请求拦下来失败掉，所以没花积分）。公开项目 [deluxebear/flowmusic-cli](https://github.com/deluxebear/flowmusic-cli)（MIT）描述过同一套接口不带 `mono` 的旧形式，只用来对照思路，没有抄代码。
 
@@ -156,4 +193,23 @@ Flow Music 不是 Google 的 Boq 应用，它有自己的账号：本人用 Goog
 - 四种参数不合法（互斥、枚举、二选一、账号不在清单）在发送前就被拒，没有发出请求。
 - 积分不够：把两个号的记账临时改成 2 分再提交，同一秒内报 `CREDITS_EXHAUSTED` 且没有发请求，`get` 仍然可用（改完已还原）。
 
-Flow Music 那边没有删除作品的入口：网页三点菜单里没有删除项，`DELETE /clips/<编号>` 返回 405，`PATCH` 也不收删除字段。测试生成的歌只能留在账号的音乐库里。对话可以删（`DELETE /__api/conversations/<编号>`，body 是 `{}`），但每个账号那条 `kind: main` 的主对话删不掉。
+### 拆音轨（开发工作树，2026-12-26）
+
+| # | 账号档 | 做什么 | 结果 | 耗时 | 积分前后 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Plus | 直连按网页的格式拆一首 16.56 秒的歌 | 成功，四条音轨 vocals / drums / bass / other，全是 M4A（`.wav` 地址 404） | 约 20 秒 | 不变（0） |
+| 2 | Member | 用 `flowmusic.song` `operation=stems` 拆一首 19.28 秒的歌 | 成功，四个产物；四条都解得开：MP4/AAC、48 kHz、19.280 秒，和原曲一致 | 19.4 秒 | 30,510 → 30,510（0） |
+| 3 | Member | 对上一条用 `conversationId` 取回，`tracks` 只要 vocals、drums | 成功，只下载这两条，不再拆 | 2.7 秒 | 不变（0） |
+| 4 | Member | 拆一首另一个账号做的歌（未列出，看得到） | 成功——能看到就能拆，不限于自己的歌 | 19.4 秒 | 不变（0） |
+
+不花积分验过的：编号不存在时 1 秒内报 `CLIP_NOT_FOUND` 且没有发送（发送前那次只读查歌起的作用）；
+`tracks` 重复、不认识的音轨名、`clipId` 和 `conversationId` 同时填或都不填，都在发送前被拒。
+
+**扣不扣积分，是按两套账对出来的**：`GET /billing/credits` 的 `credits_remaining` 是 `tokens_remaining / 12` 向下取整，所以小额变动要看 token。
+拆了四次，ultra 的 token 一次没动，`GET /billing/summary` 也没多出一行。personal 那边少掉的 30 个 token，全部来自三次 `GET /__api/stems/clip/<编号>`（每次 10 个 token，连已经拆过的歌也照扣），不是拆分本身。
+
+### 删作品和对话
+
+- **作品可以删**：`POST /__api/clips/delete`，body 是 `{"clip_ids": [...]}`，回 `{"deleted_count", "deleted_ids"}`。2026-12-26 用它把测试拆出来的 16 条音轨删干净了。（`DELETE /clips/<编号>` 返回 405，网页三点菜单上也没有删除项——之前据此以为删不掉，是看漏了这个批量接口。）
+- 对话可以删（`DELETE /__api/conversations/<编号>`，body 是 `{}`），但每个账号那条 `kind: main` 的主对话删不掉。
+- 服务自己**不删** Flow Music 上的对话和作品。

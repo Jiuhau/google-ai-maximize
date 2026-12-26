@@ -27,6 +27,15 @@ SONG_CREDITS = 5
 # The two models the site offers, by the name its own requests carry.
 MODELS = {"lyria-4": "Lyria 4", "lyria-3.5": "Lyria 3.5"}
 FORMATS = {"wav": "audio/wav", "m4a": "audio/mp4"}
+# Splitting a song always gives these four tracks; the site offers no choice of which to make.
+STEM_TYPES = ("vocals", "drums", "bass", "other")
+# A stem only ever exists as M4A: the `.wav` the clip record points at answers 404 (measured
+# 2026-12-26 on both stems of a split). So stems are saved as M4A whatever the caller asked for.
+STEM_FORMAT = "m4a"
+# What a split costs, measured on 2026-12-26: nothing. The balance did not move across a split,
+# and the account's own billing summary gained no row for it. The balance is still read before
+# and after, so the result carries real numbers rather than this assumption.
+STEM_CREDITS = 0
 MAX_AUDIO_BYTES = 200 * 1024 * 1024
 
 
@@ -160,25 +169,31 @@ def new_conversation(client):
     return found
 
 
+def client_context(model):
+    """What the site's own pages send beside every request: which model is picked and what this
+    client can display. Byte for byte the same for a song and for a split."""
+    return {
+        "current_song_id": None,
+        "song_queue": [],
+        "selected_model": model,
+        "lyrics_id_map": {},
+        "ghostwriter_version": "standard",
+        "onboarding_variant": None,
+        "client_platform": "web",
+        "supports_ab_comparison": False,
+        "clarifying_questions": {"supports_question_options": True,
+                                 "supports_multi_question_options": True},
+        "is_mono_app": True,
+    }
+
+
 def ask(client, conversation_id, text, model):
     """Send the prompt. From here on the request has left this machine."""
     body = {
         "parts": [{"content": text, "part_kind": "user-prompt"}],
         "reply_to": None,
         "onboarding_pick_version": None,
-        "client_context": {
-            "current_song_id": None,
-            "song_queue": [],
-            "selected_model": model,
-            "lyrics_id_map": {},
-            "ghostwriter_version": "standard",
-            "onboarding_variant": None,
-            "client_platform": "web",
-            "supports_ab_comparison": False,
-            "clarifying_questions": {"supports_question_options": True,
-                                     "supports_multi_question_options": True},
-            "is_mono_app": True,
-        },
+        "client_context": client_context(model),
         "model_name": "producer:standard",
         "mode": "standard",
         "client_send_id": str(uuid.uuid4()),
@@ -257,6 +272,83 @@ def read_conversation(client, conversation_id):
             "failure": failure, "title": body.get("title")}
 
 
+# ---- splitting a song into its four tracks -------------------------------------------------
+
+SPLIT_TOOL = "audio__split_stems"
+
+
+def split_stems(client, conversation_id, clip_id, model):
+    """Ask for the four stems of one song. From here on the request has left this machine.
+
+    This is the same call the site's own menu makes: a tool call, not a message to the producer,
+    so nothing is said in words and nothing has to be read back out of a reply.
+    """
+    body = {
+        "conversation_id": conversation_id,
+        "part": {"tool_name": SPLIT_TOOL, "args": {"clip_id": clip_id},
+                 "part_kind": "tool-call", "tool_call_id": str(uuid.uuid4())},
+        "client_context": client_context(model),
+    }
+    # As with `ask`: once this has been handed to the network, a timeout, a reset, a 429 or a 500
+    # says nothing about whether Flow Music took it. All of them come back as `unknown`.
+    answer = client.asking("/mono/tool-call", body, "拆音轨")
+    job = answer.get("job_id") if isinstance(answer, dict) else None
+    if not isinstance(job, str) or not job:
+        raise failed("API_CHANGED", "Flow Music 没有给出任务编号。", "unknown")
+    return job
+
+
+def read_split(client, conversation_id):
+    """What the split has produced so far, from the tool call's own answer in the conversation."""
+    body = client.get(f"/mono/conversations/{conversation_id}?limit=80", "读对话")
+    if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
+        raise failed("API_CHANGED", "Flow Music 的对话回复和预期不一样。", client.state)
+    stems, running, failure, said = [], False, None, ""
+    for message in body["messages"]:
+        for part in (message.get("parts") or []):
+            if not isinstance(part, dict):
+                continue
+            kind = part.get("part_kind")
+            if kind == "text" and isinstance(part.get("content"), str):
+                said = part["content"]
+            elif kind == "tool-call" and part.get("tool_name") == SPLIT_TOOL:
+                running = True
+            elif kind == "tool-return":
+                content = part.get("content")
+                if not isinstance(content, dict):
+                    continue
+                found = content.get("stems")
+                if isinstance(found, list):
+                    for one in found:
+                        if isinstance(one, dict) and isinstance(one.get("clip_id"), str) and one["clip_id"]:
+                            stems.append({"clipId": one["clip_id"],
+                                          "stemType": one.get("stem_type") or "other"})
+                status = content.get("status") or content.get("outcome")
+                if status in ("failed", "error"):
+                    failure = str(content.get("message") or status)[:300]
+    # A conversation can hold more than one split (the site lets a person split again in the same
+    # one). Only the newest answer for each kind is kept, so two splits never give two files of
+    # the same name.
+    seen, newest = set(), {}
+    for stem in stems:
+        if stem["clipId"] not in seen:
+            seen.add(stem["clipId"])
+            newest[stem["stemType"]] = stem
+    kept_stems = [stem for stem in stems if newest.get(stem["stemType"]) is stem]
+    return {"stems": kept_stems, "running": running, "failure": failure, "said": said[:600]}
+
+
+def wait_for_stems(client, conversation_id, deadline, every=3.0):
+    """Read the conversation until the split has answered or the time is up."""
+    while True:
+        state = read_split(client, conversation_id)
+        if state["failure"] or state["stems"]:
+            return state
+        if time.monotonic() >= deadline:
+            return state
+        time.sleep(min(every, max(0.5, deadline - time.monotonic())))
+
+
 def clips(client, clip_ids):
     """The finished songs: title, length, lyrics and where the audio is."""
     body = client.post("/clips", {"clip_ids": list(clip_ids)}, "取件")
@@ -283,6 +375,8 @@ def clips(client, clip_ids):
             "ready": bool(clip.get("wav_url") or clip.get("audio_url")) and seconds is not None,
             "lyrics": lyrics.get("text") if isinstance(lyrics, dict) else None,
             "soundPrompt": (clip.get("operation") or {}).get("sound_prompt"),
+            # Only a stem has one: the song it was split out of.
+            "sourceClipId": (clip.get("operation") or {}).get("source_clip_id"),
             "description": clip.get("short_description"),
             "createdAt": clip.get("created_at"),
             "wavUrl": clip.get("wav_url"),

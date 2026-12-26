@@ -115,7 +115,7 @@ args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
 
 第三个池是 Google 搜索的 AI Mode（`aimode.search`）：提问并返回回答和来源链接，可选模型，也能按对话标识只读取回已有对话。提问靠程序操作网页，查不到剩余次数，默认不开。[说明和开通](docs/aimode.md)
 
-第四个池是 Flow Music（`flowmusic.song`）：用订阅送的音乐积分生成歌曲或纯音乐，存成无损 WAV，也能按编号只读取回已经生成好的。不开网页，走普通接口；剩余积分能读到实数，一首 5 个积分，不够时发送前拒绝。本人要先在专用浏览器里用 Google 登录一次 Flow Music，默认不开。[说明和开通](docs/flowmusic.md)
+第四个池是 Flow Music（`flowmusic.song`）：用订阅送的音乐积分生成歌曲或纯音乐，存成无损 WAV，也能按编号只读取回已经生成好的，还能把一首已有的歌拆成人声、鼓、贝斯和其余乐器四条音轨（M4A，不扣积分）。不开网页，走普通接口；剩余积分能读到实数，一首 5 个积分，不够时发送前拒绝。本人要先在专用浏览器里用 Google 登录一次 Flow Music，默认不开。[说明和开通](docs/flowmusic.md)
 
 第五个池是 Google Flow：
 

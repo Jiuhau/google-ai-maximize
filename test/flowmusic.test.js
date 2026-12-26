@@ -31,12 +31,29 @@ const script = `
       return end({ ok: true, result: { credits, tokens: credits * 12, tier: 'plus',
         lastRefills: { 'daily-free': { at: '2026-12-26T04:19:19Z', credits: 30 } } } });
     }
-    const how = request.action === 'get' ? (request.clipId ?? request.conversationId).split('-')[1]
-      : new RegExp('\\\\b' + request.accountId + '=(\\\\w+)').exec(request.prompt)?.[1];
+    const how = request.action === 'create'
+      ? new RegExp('\\\\b' + request.accountId + '=(\\\\w+)').exec(request.prompt)?.[1]
+      : (request.clipId ?? request.conversationId).split('-')[1];
     const save = (name, body) => {
       fs.writeFileSync(path.join(request.stagingDir, name), body);
       return { name, sizeBytes: Buffer.byteLength(body), sha256: crypto.createHash('sha256').update(body).digest('hex') };
     };
+    if (request.action === 'stems') {
+      if (how === 'MISSING') return error('CLIP_NOT_FOUND', 'notStarted', '没有找到这首歌');
+      // Only the splitting form sends; reading one back by conversation never does.
+      if (request.clipId) process.stdout.write('{"event": "submitted", "conversationId": "conv-2"}' + '\\n');
+      if (how === 'SLOW') return error('SPLIT_TIMEOUT', 'unknown', '对话编号 conv-2');
+      if (how === 'LOST') process.exit(1);
+      if (how === 'NONE') return error('NO_STEMS', 'completed', '这次拆出来的是 vocals');
+      const kinds = request.tracks ?? ['vocals', 'drums', 'bass', 'other'];
+      return end({ ok: true, result: { conversationId: 'conv-2', sourceClipId: 'clip-src',
+        ...(request.clipId && { sourceTitle: '小曲', sourceDurationSeconds: 19.28 }),
+        stems: kinds.map(kind => ({ stemType: kind, clipId: 'stem-' + kind, title: '小曲 - ' + kind,
+          durationSeconds: 19.28, file: save('stem-' + kind + '.m4a', 'ftypM4A ' + 'x'.repeat(40)) })),
+        ...(request.clipId && { creditsBefore: 100, creditsAfter: 100, creditsSpent: 0 }),
+        creditsLeft: 100, lastRefills: { 'daily-free': { at: '2026-12-26T04:19:19Z', credits: 30 } },
+        extra: 1 } });
+    }
     if (how === 'BROKE') return error('CREDITS_EXHAUSTED', 'notStarted', '只剩 1 个积分');
     if (how === 'EARLY') return error('LOGIN_REQUIRED', 'notStarted', 'x');
     if (how === 'CRASH') process.exit(1);
@@ -107,6 +124,7 @@ function fixture(t, ids = ['a'], { spawnProcess } = {}) {
     credits: (id, value) => writeFileSync(join(home, 'credits-' + id), String(value)),
     go: id => writeFileSync(join(home, 'go-' + id), ''),
     sing: (prompt, fields = {}) => tasks.submit('flowmusic.song', { prompt, requestId: 'r' + ++count, ...fields }),
+    split: (fields = {}) => tasks.submit('flowmusic.song', { operation: 'stems', requestId: 'r' + ++count, ...fields }),
     done: ({ id }) => until(() => !['queued', 'running'].includes(tasks.getTask(id).status) && tasks.getTask(id)),
     row: async () => (await tasks.describe()).tools.find(tool => tool.id === 'flowmusic.song'),
     listed: async () => (await tasks.listTools()).map(tool => tool.name),
@@ -159,6 +177,14 @@ test('what the caller may ask for is checked before anything is sent', async t =
     [{ operation: 'get', requestId: 'x' }, /必须且只能填一个/],
     [{ operation: 'get', requestId: 'x', clipId: 'c', conversationId: 'v' }, /必须且只能填一个/],
     [{ operation: 'get', requestId: 'x', clipId: 'c', prompt: '歌' }, /prompt/],
+    [{ operation: 'get', requestId: 'x', clipId: 'c', tracks: ['vocals'] }, /tracks/],
+    [{ operation: 'stems', requestId: 'x' }, /必须且只能填一个/],
+    [{ operation: 'stems', requestId: 'x', clipId: 'c', conversationId: 'v' }, /必须且只能填一个/],
+    [{ operation: 'stems', requestId: 'x', clipId: 'c', tracks: [] }, /tracks/],
+    [{ operation: 'stems', requestId: 'x', clipId: 'c', tracks: ['guitar'] }, /tracks/],
+    [{ operation: 'stems', requestId: 'x', clipId: 'c', tracks: ['bass', 'bass'] }, /不能重复/],
+    [{ operation: 'stems', requestId: 'x', clipId: 'c', prompt: '歌' }, /prompt/],
+    [{ operation: 'stems', requestId: 'x', clipId: 'c', format: 'wav' }, /format/],
     [{ prompt: '歌', requestId: 'x', accountId: 'nope' }, /只开通了账号 a/],
   ];
   for (const [input, message] of bad) {
@@ -209,6 +235,87 @@ test('the other model and format reach the worker as the site names them', async
   const [sent] = f.requests();
   assert.equal(sent.model, 'Lyria 3.5');
   assert.equal(sent.format, 'm4a');
+});
+
+test('leaving the format out is the same request as writing the one it defaults to', async t => {
+  const f = fixture(t);
+  const first = await f.tasks.submit('flowmusic.song', { prompt: 'a=OK 钢琴', requestId: 'same' });
+  const again = await f.tasks.submit('flowmusic.song', { prompt: 'a=OK 钢琴', requestId: 'same', format: 'wav' });
+  assert.equal(again.id, first.id, '同一个 requestId 不该因为补写默认值就算另一个请求');
+  await f.done(first);
+  assert.equal(f.requests().length, 1);
+});
+
+test('a split gives four tracks, costs nothing, and keeps the song it came from', async t => {
+  const f = fixture(t);
+  const task = await f.done(await f.split({ clipId: 'clip-OK' }));
+  assert.equal(task.status, 'succeeded');
+  const { result } = task;
+  assert.equal(result.conversationId, 'conv-2');
+  assert.equal(result.sourceClipId, 'clip-src');
+  assert.equal(result.sourceTitle, '小曲');
+  assert.equal(result.sourceDurationSeconds, 19.28);
+  assert.equal(result.format, 'm4a');
+  assert.equal(result.creditsSpent, 0);
+  assert.equal(result.creditsLeft, 100);
+  assert.equal(result.extra, undefined, '只回已公布的字段');
+  assert.deepEqual(result.stems.map(stem => stem.stemType), ['vocals', 'drums', 'bass', 'other']);
+  assert.ok(result.stems.every(stem => stem.durationSeconds === 19.28));
+  assert.deepEqual(result.artifacts.map(item => item.filename),
+    ['stem-vocals.m4a', 'stem-drums.m4a', 'stem-bass.m4a', 'stem-other.m4a']);
+  assert.ok(result.artifacts.every(item => item.mimeType === 'audio/mp4' && existsSync(item.path)));
+  const [sent] = f.requests();
+  assert.equal(sent.action, 'stems');
+  assert.equal(sent.clipId, 'clip-OK');
+  assert.equal(sent.tracks, undefined, '不挑就不往下传');
+  assert.equal(sent.format, undefined, '音轨只有一种格式，不带 format');
+  assert.equal(f.requests().length, 1);
+});
+
+test('only the asked-for tracks come back, and reading one back sends nothing', async t => {
+  const f = fixture(t);
+  const picked = await f.done(await f.split({ clipId: 'clip-OK', tracks: ['bass', 'vocals'] }));
+  assert.deepEqual(picked.result.stems.map(stem => stem.stemType), ['bass', 'vocals']);
+  assert.deepEqual(picked.result.artifacts.map(item => item.filename), ['stem-bass.m4a', 'stem-vocals.m4a']);
+
+  const back = await f.done(await f.split({ conversationId: 'conv-OK' }));
+  assert.equal(back.status, 'succeeded');
+  assert.equal(back.result.creditsSpent, undefined, '只读，没有发送前后两次读数');
+  assert.equal(back.result.creditsLeft, 100);
+  const [, read] = f.requests();
+  assert.equal(read.conversationId, 'conv-OK');
+  assert.equal(read.clipId, undefined);
+  assert.equal(read.model, undefined, '只读的那一路不带模型');
+  assert.equal(read.waitSeconds, undefined);
+});
+
+test('a split that is left unknown says how to read it back, and never goes out twice', async t => {
+  const f = fixture(t);
+  const endings = [
+    ['clip-MISSING', 'CLIP_NOT_FOUND', 'notStarted'],
+    ['clip-NONE', 'NO_STEMS', 'completed'],
+    ['clip-SLOW', 'SPLIT_TIMEOUT', 'unknown'],
+    ['clip-LOST', 'WORKER_ERROR', 'unknown'],
+  ];
+  for (const [clipId, code, remoteState] of endings) {
+    const task = await f.done(await f.split({ clipId }));
+    assert.equal(task.status, 'failed', clipId);
+    assert.match(task.error, new RegExp('^' + code), clipId);
+    assert.equal(task.remoteState, remoteState, clipId);
+  }
+  assert.equal(f.requests().length, endings.length, '每条只发一次');
+  const timedOut = f.store.list().find(one => one.remoteState === 'unknown' && /SPLIT_TIMEOUT/.test(one.error));
+  assert.match(timedOut.error, /对话编号 conv-2/);
+  assert.match(timedOut.error, /operation=stems/);
+  assert.match(timedOut.error, /不会自动重发/);
+});
+
+test('an empty account can still split, because splitting costs nothing', async t => {
+  const f = fixture(t, ['a']);
+  noteBalance(f.home, 'a', { credits: 1 });
+  await assert.rejects(f.sing('a=OK 歌'), /CREDITS_EXHAUSTED/);
+  const task = await f.done(await f.split({ clipId: 'clip-OK' }));
+  assert.equal(task.status, 'succeeded');
 });
 
 test('each ending is reported for what it is, and nothing is ever sent twice', async t => {
