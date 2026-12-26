@@ -52,6 +52,25 @@ const script = `
         files: [{ name, sizeBytes: data.length, sha256: crypto.createHash('sha256').update(data).digest('hex') }],
         pieces: [{ mediaId: request.mediaId, resolutionShown: '360P', durationShown: '00:00:03' }] } });
     }
+    if (request.action === 'edit' || request.action === 'extend') {
+      const seconds = request.durationSeconds ?? 3;
+      const price = 3 * Math.min(seconds, 10) * (seconds > 10 ? 2 : 1);
+      if (request.mediaId === 'd0000000-0000-4000-8000-000000000000') {
+        return error('FLOW_PARAMS_MISMATCH', 'notStarted', '它说 10 秒');
+      }
+      if (price > request.maxCredits) return error('FLOW_COST_TOO_HIGH', 'notStarted', '它说要 ' + price + ' 点');
+      process.stdout.write('{"event":"submitted"}\\n');
+      fs.appendFileSync(spentFile, JSON.stringify({ id: request.accountId, credits: price }) + '\\n');
+      const name = 'flow-' + request.action + '-1.mp4';
+      const data = Buffer.from('fake changed video');
+      fs.writeFileSync(path.join(request.stagingDir, name), data);
+      return end({ ok: true, result: { projectId: request.projectId, count: 1, creditsQuoted: price,
+        creditsReceipt: price, agentSummary: '我将改这段视频…', generationSeconds: 30.5,
+        confirmText: '要消耗 ' + price + ' 个点数，开始生成这 1 个视频吗？',
+        sourceMediaId: request.mediaId, versions: 2, sourceDurationShown: '00:00:03',
+        files: [{ name, sizeBytes: data.length, sha256: crypto.createHash('sha256').update(data).digest('hex') }],
+        pieces: [{ mediaId: request.mediaId, durationShown: '00:00:06' }] } });
+    }
     if (request.referenceFiles) {
       fs.appendFileSync(path.join(home, 'staged.jsonl'), JSON.stringify(request.referenceFiles
         .map(file => [file, fs.readFileSync(path.join(request.stagingDir, file)).length])) + '\\n');
@@ -505,4 +524,128 @@ test('the enlargement tool opens and closes with the rest of the pool', async t 
   f.tasks.setEnabled('tool', 'flow.upscale', false);
   assert.ok(!(await f.listed()).includes('flow.upscale'));
   assert.ok((await f.listed()).includes('flow.video'));
+});
+
+test('changing a piece is checked before anything is queued', async t => {
+  const f = fixture(t);
+  const piece = { projectId: '00000000-0000-4000-8000-000000000001', mediaId: '00000000-0000-4000-8000-000000000002' };
+  const bad = [
+    [{ projectId: 'nope' }, /projectId/],
+    [{ mediaId: '' }, /mediaId/],
+    [{ prompt: '  ' }, /prompt/],
+    // The picture size is Flow's to pick when a piece is changed, so neither is accepted.
+    [{ resolution: '360p' }, /resolution/],
+    [{ aspectRatio: '16:9' }, /aspectRatio/],
+    [{ count: 2 }, /count/],
+    [{ maxCredits: 0 }, /maxCredits/],
+    [{ model: 'veo-3' }, /model/],
+    [{ nonsense: 1 }, /nonsense/],
+  ];
+  for (const name of ['flow.edit', 'flow.extend']) {
+    for (const [fields, words] of bad) {
+      await assert.rejects(f.tasks.submit(name, { requestId: 'c-' + Math.random(), ...piece,
+        accountId: 'a', prompt: '把杯子改成蓝色', durationSeconds: 3, ...fields }),
+      error => words.test(error.message), name + ' ' + JSON.stringify(fields));
+    }
+    await assert.rejects(f.tasks.submit(name, { requestId: 'c-noaccount-' + name, ...piece, prompt: '猫' }), /accountId/);
+  }
+  // Only Flow's own lengths: an edit may run to the length of a video, an extension to what the
+  // page's own 「延续镜头」 offers.
+  for (const [seconds, words] of [[2, /durationSeconds/], [16, /durationSeconds/], [3.5, /durationSeconds/]]) {
+    await assert.rejects(f.tasks.submit('flow.edit', { requestId: 'c-edit-' + seconds, ...piece,
+      accountId: 'a', prompt: '猫', durationSeconds: seconds }), error => words.test(error.message));
+  }
+  for (const seconds of [2, 11, 3.5]) {
+    await assert.rejects(f.tasks.submit('flow.extend', { requestId: 'c-ext-' + seconds, ...piece,
+      accountId: 'a', prompt: '猫', durationSeconds: seconds }), /durationSeconds/);
+  }
+  assert.deepEqual(f.sent(), []);
+});
+
+test('a piece changed or carried on keeps its own number, and the result says what it cost', async t => {
+  const f = fixture(t, ['a', 'b'], { a: { credits: 900, tier: 'pro' }, b: { credits: 9000, tier: 'ultra' } });
+  const piece = { projectId: '00000000-0000-4000-8000-000000000001', mediaId: '00000000-0000-4000-8000-000000000002' };
+  const longer = await f.done(await f.tasks.submit('flow.extend', { requestId: 'ext-1', ...piece,
+    accountId: 'a', prompt: '纸船继续向右漂走', durationSeconds: 3 }));
+  assert.equal(longer.status, 'succeeded');
+  assert.equal(longer.accountId, 'a');
+  assert.equal(longer.result.creditsQuoted, 9);
+  assert.equal(longer.result.creditsCharged, 9);
+  assert.equal(longer.result.creditsBefore - longer.result.creditsAfter, 9);
+  // Flow gives the piece another version rather than a second piece, so the number is the same.
+  assert.equal(longer.result.artifacts[0].mediaId, piece.mediaId);
+  assert.equal(longer.result.sourceMediaId, piece.mediaId);
+  assert.equal(longer.result.versions, 2);
+  assert.equal(f.sent().at(-1).action, 'extend');
+  assert.equal(f.sent().at(-1).count, 1);
+  assert.equal(f.sent().at(-1).durationSeconds, 3);
+  // An extension's length has a default of its own; an edit's is left to the piece.
+  const dflt = await f.done(await f.tasks.submit('flow.extend', { requestId: 'ext-2', ...piece,
+    accountId: 'b', prompt: '继续' }));
+  assert.equal(dflt.status, 'succeeded');
+  assert.equal(f.sent().at(-1).durationSeconds, 4);
+  const edited = await f.done(await f.tasks.submit('flow.edit', { requestId: 'edit-1', ...piece,
+    accountId: 'b', prompt: '把杯子换成深蓝色的' }));
+  assert.equal(edited.status, 'succeeded');
+  assert.equal(edited.result.artifacts[0].mediaId, piece.mediaId);
+  assert.equal(f.sent().at(-1).durationSeconds, undefined);
+  assert.equal(f.sent().at(-1).action, 'edit');
+});
+
+test('a change that costs too much, needs a tier the account has not got, or outruns the balance, spends nothing', async t => {
+  const f = fixture(t, ['a', 'b'], { a: { credits: 900, tier: 'pro' }, b: { credits: 9000, tier: 'ultra' } });
+  const piece = { projectId: '00000000-0000-4000-8000-000000000001', mediaId: '00000000-0000-4000-8000-000000000002' };
+  // Three seconds of a changed piece are reckoned at 9 credits, so a lower cap never sends.
+  const dear = await f.done(await f.tasks.submit('flow.extend', { requestId: 'ext-cap', ...piece,
+    accountId: 'a', prompt: '继续', durationSeconds: 3, maxCredits: 5 }));
+  assert.equal(dear.status, 'failed');
+  assert.match(dear.error, /FLOW_COST_TOO_HIGH/);
+  assert.equal(dear.remoteState, 'notStarted');
+  assert.deepEqual(f.sent(), []);
+  // A new piece over ten seconds is an Ultra setting, whoever holds the one it came from. The
+  // reading above has already said which plan this account is on, so it never even queues.
+  await assert.rejects(f.tasks.submit('flow.edit', { requestId: 'edit-tier', ...piece,
+    accountId: 'a', prompt: '改长一点', durationSeconds: 12, maxCredits: 100 }), /FLOW_TIER_REQUIRED/);
+  assert.deepEqual(f.sent(), []);
+  // Not enough left for even the shortest change.
+  writeFileSync(join(f.home, 'balance-b.json'), JSON.stringify({ credits: 4, tier: 'ultra' }));
+  f.balance('b', { credits: 4, tier: 'ultra' });
+  const broke = await f.done(await f.tasks.submit('flow.extend', { requestId: 'ext-poor', ...piece,
+    accountId: 'b', prompt: '继续', durationSeconds: 3 }));
+  assert.equal(broke.status, 'failed');
+  assert.match(broke.error, /FLOW_CREDITS_EXHAUSTED/);
+  assert.deepEqual(f.sent(), []);
+});
+
+test('a change the agent read back wrong fails once and is never sent again', async t => {
+  const f = fixture(t, ['b'], { b: { credits: 9000, tier: 'ultra' } });
+  const piece = { projectId: '00000000-0000-4000-8000-000000000001',
+    mediaId: 'd0000000-0000-4000-8000-000000000000' };
+  const wrong = await f.done(await f.tasks.submit('flow.edit', { requestId: 'edit-mismatch', ...piece,
+    accountId: 'b', prompt: '把杯子换成深蓝色的' }));
+  assert.equal(wrong.status, 'failed');
+  assert.match(wrong.error, /FLOW_PARAMS_MISMATCH/);
+  assert.equal(wrong.remoteState, 'notStarted');
+  assert.equal(wrong.result, undefined);
+  assert.equal(f.sent().length, 1);
+  // Same request number again: the task is the one already there, and nothing is sent twice.
+  const again = await f.tasks.submit('flow.edit', { requestId: 'edit-mismatch', ...piece,
+    accountId: 'b', prompt: '把杯子换成深蓝色的' });
+  assert.equal(again.id, wrong.id);
+  assert.equal(f.sent().length, 1);
+});
+
+test('the two change tools open and close with the rest of the pool', async t => {
+  const f = fixture(t, []);
+  for (const name of ['flow.edit', 'flow.extend']) {
+    const closed = await f.row(name);
+    assert.equal(closed.effective, false);
+    assert.match(closed.reason, /未开通.*flow-on/);
+  }
+  assert.deepEqual(await f.cli('flow-on', 'a'), { flow: 'a' });
+  assert.ok((await f.listed()).includes('flow.edit'));
+  assert.ok((await f.listed()).includes('flow.extend'));
+  f.tasks.setEnabled('tool', 'flow.extend', false);
+  assert.ok(!(await f.listed()).includes('flow.extend'));
+  assert.ok((await f.listed()).includes('flow.edit'));
 });

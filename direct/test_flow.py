@@ -61,6 +61,12 @@ def editor(url=EDITOR):
 UPSCALE = dict(accountId="a", action="upscale", projectId="00000000-0000-4000-8000-000000000001",
                mediaId="00000000-0000-4000-8000-000000000002", resolution="1080p", maxCredits=60)
 
+CHANGE = dict(accountId="a", projectId="00000000-0000-4000-8000-000000000001",
+              mediaId="00000000-0000-4000-8000-000000000002", model="omni-1.2-flash",
+              count=1, prompt="把杯子换成深蓝色的", maxCredits=30)
+CHANGE_EDIT = dict(CHANGE, action="edit")
+CHANGE_EXTEND = dict(CHANGE, action="extend", durationSeconds=4)
+
 
 def item(name):
     return Node(flow.MENU_ITEM, name, cls="mat-mdc-menu-item flow-internal-menu-item")
@@ -180,6 +186,35 @@ class Requests(unittest.TestCase):
                 with self.assertRaises(Failure):
                     flow.check({**UPSCALE, "stagingDir": folder, **change})
 
+    def test_changing_a_piece_names_one_piece_and_a_length_flow_offers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            flow.check({**CHANGE_EDIT, "stagingDir": folder})
+            flow.check({**CHANGE_EDIT, "stagingDir": folder, "durationSeconds": 15})
+            flow.check({**CHANGE_EXTEND, "stagingDir": folder})
+            for change in (dict(projectId="not-a-uuid"), dict(mediaId=""), dict(prompt="  "),
+                           dict(model="veo-9"), dict(count=2), dict(maxCredits=0),
+                           # Neither of these reaches the page when a piece is changed.
+                           dict(resolution="360p"), dict(aspectRatio="16:9"),
+                           dict(durationSeconds=2), dict(durationSeconds=16), dict(durationSeconds=3.5)):
+                with self.assertRaises(Failure):
+                    flow.check({**CHANGE_EDIT, "stagingDir": folder, **change})
+            # An edit may leave the length to the piece; an extension never may, and only the
+            # lengths Flow's own 「延续镜头」 offers are accepted.
+            flow.check({**CHANGE_EDIT, "stagingDir": folder, "durationSeconds": None})
+            for seconds in (None, 2, 11, 3.5, "4"):
+                with self.assertRaises(Failure):
+                    flow.check({**CHANGE_EXTEND, "stagingDir": folder, "durationSeconds": seconds})
+
+    def test_changing_a_piece_is_told_in_one_sentence(self):
+        said = flow.sentence(CHANGE_EXTEND)
+        for word in ("Omni 1.2 Flash", "提示框里附带的那段视频", "在结尾延长 4 秒", "把杯子换成深蓝色的"):
+            self.assertIn(word, said)
+        # The picture size is Flow's own to pick here, so it is neither asked for nor checked.
+        self.assertNotIn("分辨率", said)
+        self.assertEqual(flow.wants(CHANGE_EXTEND), ["Omni 1.2 Flash", "4 秒"])
+        self.assertEqual(flow.wants({**CHANGE_EDIT, "durationSeconds": None}), ["Omni 1.2 Flash"])
+        self.assertIn("改出来的新片 6 秒", flow.sentence({**CHANGE_EDIT, "durationSeconds": 6}))
+
     def test_reference_pictures_are_staged_names_and_nothing_else(self):
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "ref-1.png").write_bytes(b"x")
@@ -242,6 +277,21 @@ class Pages(unittest.TestCase):
         # Unasked: one whose price cannot be read is never chosen on its own.
         self.assertEqual(flow.pick_upscale([("1080p", None, "a"), ("4K", 50, "b")], None)[0], "4K")
         self.assertIsNone(flow.pick_upscale([("1080p", None, "a")], None))
+
+    def test_the_way_to_the_agent_is_the_editors_own_chip(self):
+        """Not the editor's prompt box, and not 「延续镜头」: both of those spend without asking."""
+        page = editor() + [Node(BUTTON, "Edit in chat", cls="edit-in-chat-chip"),
+                           Node(EDIT, "Make a direct edit with Omni 1.2 Flash (up to 15s)", cls="ProseMirror")]
+        self.assertIsNotNone(flow.edit_in_chat_button(page))
+        self.assertIsNone(flow.edit_in_chat_button(editor()))
+
+    def test_a_changed_piece_is_known_by_its_history_having_grown(self):
+        """Flow keeps the piece and adds a version, so this is how the change is found again."""
+        before = editor() + [Node(flow.GROUP, "", cls="history-step")]
+        after = before + [Node(flow.GROUP, "", cls="history-step")]
+        self.assertEqual(flow.history_steps(before), 1)
+        self.assertEqual(flow.history_steps(after), 2)
+        self.assertEqual(flow.history_steps(editor()), 0)
 
     def test_the_page_says_while_it_is_enlarging(self):
         said = "正在对视频进行高清重塑。这可能需要几分钟。为获得最佳效果，不要同时启动多个高清重塑作业。"
