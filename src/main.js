@@ -39,6 +39,7 @@ async function serve() {
     { createProvider },
     { createStudioTools },
     { createAiModeTools },
+    { createFlowMusicTools },
     { createQueries },
     { watchAutoCleanup },
   ] = await Promise.all([
@@ -52,6 +53,7 @@ async function serve() {
     import('./gemini/provider.js'),
     import('./aistudio.js'),
     import('./aimode.js'),
+    import('./flowmusic.js'),
     import('./queries.js'),
     import('./gemini/auto-cleanup.js'),
   ]);
@@ -77,7 +79,7 @@ async function serve() {
     }
     gemini = createGemini(home, createProvider(home));
     store = createStore(path.join(home, 'tasks.sqlite'), [echoTool, ...gemini.tools, ...createStudioTools(home, gemini),
-      ...createAiModeTools(home, gemini)]);
+      ...createAiModeTools(home, gemini), ...createFlowMusicTools(home, gemini)]);
     store.interrupt();
     tasks = createTasks(store, home, gemini);
     tasks.watchPending();

@@ -154,9 +154,12 @@ async def endpoint(profile):
 
 
 class CDP:
+    EVENT_LIMIT = 2000  # a reader that never drains must not grow without end
+
     def __init__(self, ws):
         self.ws = ws
         self.sequence = 0
+        self.events = []
 
     async def call(self, method, params=None, session=None):
         self.sequence += 1
@@ -172,6 +175,16 @@ class CDP:
                     if "error" in message:
                         raise Failure("BROWSER_UNAVAILABLE", "专用浏览器只读检查失败。")
                     return message["result"]
+                # Kept for a reader that asked for a domain's events; see `drain`.
+                if "id" not in message and len(self.events) < self.EVENT_LIMIT:
+                    self.events.append(message)
+
+    def drain(self, method):
+        """The events of one kind seen so far, taken out of the list."""
+        kept = [event for event in self.events if event.get("method") == method]
+        if kept:
+            self.events = [event for event in self.events if event.get("method") != method]
+        return kept
 
 
 def session_cookies(cookies):
@@ -208,10 +221,11 @@ def session_cookies(cookies):
     return values["__Secure-1PSID"], values.get("__Secure-1PSIDTS", ""), expires, values
 
 
-async def collect(vault, url=None, read=None):
+async def collect(vault, url=None, read=None, extra=()):
     """Visit `url` headlessly in the account's own profile.
 
-    Returns the session cookies, or what `read(cdp, session)` makes of the page.
+    Returns the session cookies, or what `read(cdp, session)` makes of the page. `extra` adds
+    switches to the browser, such as --mute-audio for a page that plays what it makes.
     """
     from curl_cffi.requests import AsyncSession
 
@@ -224,7 +238,8 @@ async def collect(vault, url=None, read=None):
     process = None
     try:
         process = launch(exe, profile, "--headless", "--remote-debugging-address=127.0.0.1",
-                         "--remote-debugging-port=0", "--disable-background-networking", "about:blank")
+                         "--remote-debugging-port=0", "--disable-background-networking", *extra,
+                         "about:blank")
         async with asyncio.timeout(32 if read is None else 60):
             address = await endpoint(profile)
             owned = owned_processes(exe, profile)

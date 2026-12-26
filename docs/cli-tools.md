@@ -644,3 +644,33 @@ scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结
 '{"operation":"search","requestId":"aimode-001","query":"光合作用的主要产物是什么"}' | node src/main.js run aimode.search - --wait
 '{"operation":"get","requestId":"aimode-003","conversationId":"<result.conversationId>","accountId":"<result.accountId>"}' | node src/main.js run aimode.search - --wait
 ```
+
+## flowmusic.song
+
+用订阅在 Flow Music（flowmusic.app）的音乐积分生成一首歌或纯音乐，存成无损 WAV（也可要 M4A）；和 gemini.music、aistudio.music 的额度分开算，一首 5 个积分。operation 不填就是生成；get 按歌曲编号只读取回已经生成好的，不发送、不扣积分。耗时：实测一首 20 秒左右的纯音乐约 30–60 秒，最多等 7 分钟；get 几秒。
+
+音频在 result.artifacts，时长在 result.durationSeconds，扣了多少积分在 result.creditsSpent、还剩多少在 result.creditsLeft。返回的 id 是任务号，result.clipId 是 Flow Music 那边这首歌的编号，result.conversationId 是那条对话的编号；get 用它们任一取回，只读、不扣积分。
+
+| 操作 | 必填 | 可选 |
+| --- | --- | --- |
+| `create` | `prompt`、`requestId` | `lyrics`、`instrumental`、`title`、`model`、`waitSeconds`、`accountId`、`format` |
+| `get` | `requestId` | `clipId`、`conversationId`、`accountId`、`format` |
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `prompt` | 文本 | 要什么样的音乐：风格、乐器、情绪、速度、语言。Flow Music 没有时长、曲风的表单，全写在这里，写了不保证 |
+| `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `lyrics` | 文本 | 歌词，随提示词交给 Flow Music 的制作人，通常照用但不保证逐字；和 instrumental 不能同时填 |
+| `instrumental` | true / false | 纯音乐，不要人声 |
+| `title` | 文本 | 想要的歌名，不保证照用 |
+| `model` | 只能是 lyria-4 / lyria-3.5 | 模型，默认 lyria-4，另一个是 lyria-3.5 |
+| `waitSeconds` | 整数，60–900 | 最多等多久，60 到 900 秒，默认 420 |
+| `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
+| `format` | 只能是 wav / m4a | 存成 wav（默认，Flow Music 的无损原件）或 m4a |
+| `clipId` | 文本 | result.clipId |
+| `conversationId` | 文本 | result.conversationId（结果不明时错误信息里也有） |
+
+```powershell
+'{"operation":"create","requestId":"flowmusic-001","prompt":"安静的独奏钢琴小品，大约 20 秒","instrumental":true}' | node src/main.js run flowmusic.song - --wait
+'{"operation":"get","requestId":"flowmusic-002","clipId":"<result.clipId>"}' | node src/main.js run flowmusic.song - --wait
+```

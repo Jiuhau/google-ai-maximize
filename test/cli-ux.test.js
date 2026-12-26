@@ -14,6 +14,7 @@ import { createTasks } from '../src/tasks.js';
 import { echoTool } from '../src/tools/echo.js';
 import { createStudioTools } from '../src/aistudio.js';
 import { createAiModeTools } from '../src/aimode.js';
+import { createFlowMusicTools } from '../src/flowmusic.js';
 
 const main = fileURLToPath(new URL('../src/main.js', import.meta.url));
 const token = 'test-secret-credential';
@@ -199,7 +200,7 @@ test('every example fits its contract, and the field page is current', async () 
       const input = exampleInput(name, item.name);
       assert.equal(Boolean(input), item.supported, name + ' ' + item.name);
       if (!input) continue;
-      const local = [echoTool, ...createStudioTools(), ...createAiModeTools()].find(tool => tool.name === name);
+      const local = [echoTool, ...createStudioTools(), ...createAiModeTools(), ...createFlowMusicTools()].find(tool => tool.name === name);
       const schema = local ? local.inputSchema
         : definitions.find(def => def.name === name).schemaFor([item.name], { direct: [item.name] });
       const parsed = schema.safeParse(input);
