@@ -6,8 +6,10 @@ import struct
 import sys
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 from curl_cffi.requests import AsyncSession
 from gemini_webapi.constants import Endpoint, GRPC
@@ -16,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import media
 import test_worker
 import worker
-from longrun import agent, podcast
+from longrun import agent, podcast, schedule
 from test_media import Reply
 from test_worker import Response, Wire
 from vault import Vault, digest
@@ -361,6 +363,125 @@ class ScheduleTests(Base):
         self.assertEqual(self.ok("schedule", "read", externalId="t-1")["taskState"], "deleted")
         self.assertEqual(self.wire.generate, [])
         self.assertIsNone(self.saved()["pending"])
+
+    def test_a_one_off_request_is_byte_for_byte_what_it_always_was(self):
+        """Nothing a caller without a repeat rule sends may move."""
+        self.assertEqual(schedule.creation_prompt(dict(prompt="提醒我喝水", when=WHEN)),
+                         "请创建一个计划任务，只执行一次，直接创建，不要追问。\n"
+                         "执行时间：2026 年 12 月 23 日 09:00（24 小时制，时区 Asia/Shanghai）。\n"
+                         "到时要做的事：提醒我喝水")
+        self.assertEqual(schedule.edit_payload("t-1", "提醒我喝水", "喝水提醒", WHEN),
+                         ["t-1", [["提醒我喝水", None, "喝水提醒"], None,
+                                  [[[[9]], None, None, 1, None, [2026, 12, 23], None, ["Asia/Shanghai"]]],
+                                  None, None, [1]],
+                          [["schedules", "notification_options"]]])
+        self.wire.tasks = [self.wire.task("t-1")]
+        first, = self.view()
+        self.assertNotIn("repeat", first)
+        self.assertEqual(first["versionId"], digest("\0".join(
+            ("t-1", "喝水提醒", "提醒我喝水", "Asia/Shanghai", str(WHEN["epoch"]), "active")))[:32])
+        self.create()
+        self.assertEqual([name for name, _ in self.wire.writes], [])
+        self.assertEqual(self.saved()["scheduleCreate"]["when"], WHEN)
+        self.assertNotIn("repeat", self.saved()["scheduleCreate"])
+
+    def test_every_repeat_rule_lands_in_its_own_native_slot(self):
+        for rule, slot, value in (
+            (dict(mode="hourly", minute=30), 17, [30]),
+            (dict(mode="hourly", minute=0), 17, []),
+            (dict(mode="daily", hour=10), 3, [[10]]),
+            (dict(mode="daily", hour=0), 3, [[]]),
+            (dict(mode="weekly", hour=9, weekdays=[1, 3, 5]), 4, [[1, 3, 5], [9]]),
+            (dict(mode="monthly", hour=10, dayOfMonth=15), 18, [[15], [10]]),
+            (dict(mode="yearly", hour=9, month=5, dayOfMonth=26), 19, [[None, 5, 26], [9]]),
+        ):
+            repeat = dict(rule, timeZone="Asia/Shanghai", endEpoch=None)
+            self.assertTrue(schedule.valid_repeat(repeat), repeat)
+            sent, = schedule.repeat_payload(self.wire.task("t-1"), "提醒我喝水", "喝水提醒", repeat)
+            self.assertEqual(sent[slot], value)
+            self.assertEqual([sent[2], sent[13], sent[14], sent[20]], [None] * 4)
+            self.assertEqual((sent[1], sent[6], sent[7]), ("喝水提醒", "Asia/Shanghai", "提醒我喝水"))
+            self.assertEqual([index for index in schedule.RECUR.values() if sent[index] is not None], [slot])
+            # What Google returns in the list is read back as the same rule.
+            self.assertEqual(schedule.read_repeat(sent), repeat)
+
+    def test_creating_a_repeating_task_asks_for_it_and_then_enforces_it(self):
+        repeat = dict(mode="weekly", timeZone="Asia/Shanghai", hour=9, weekdays=[1, 3], endEpoch=None)
+        reply = self.call("schedule", "create", requestId="one", prompt="提醒我喝水", repeat=repeat)
+        self.assertTrue(reply["ok"], reply)
+        self.assertIn("每周的 周一、周三 09:00 执行", self.wire.generate[0][0][0])
+        self.assertEqual(self.saved()["scheduleCreate"]["repeat"], repeat)
+        done = self.finish()
+        self.assertEqual((done["state"], done["taskState"], done["repeat"]), ("done", "active", repeat))
+        self.assertEqual([name for name, _ in self.wire.writes], ["xrJXie"])
+        self.assertIsNone(self.saved()["pending"])
+        # The version now moves with the rule, which a one-off task's never does.
+        first, = self.view()
+        self.assertEqual(first["repeat"], repeat)
+        self.assertNotEqual(first["versionId"], digest("\0".join(
+            ("t-1", "喝水提醒", "提醒我喝水", "Asia/Shanghai", "None", "active")))[:32])
+
+    def test_update_moves_between_a_rule_and_a_single_time(self):
+        self.wire.tasks = [self.wire.task("t-1")]
+        first, = self.view()
+        repeat = dict(mode="monthly", timeZone="Asia/Tokyo", hour=10, dayOfMonth=15, endEpoch=None)
+        moved = self.change("update", first["versionId"], "u", repeat=repeat)["result"]
+        self.assertEqual((moved["repeat"], moved["timeZone"], moved["epoch"]), (repeat, "Asia/Tokyo", None))
+        self.assertEqual([name for name, _ in self.wire.writes], ["xrJXie"])
+        # Dropping a rule cannot go through the time-only edit: it would leave the rule behind.
+        back = self.change("update", moved["versionId"], "b", when=WHEN)["result"]
+        self.assertNotIn("repeat", back)
+        self.assertEqual((back["epoch"], back["timeZone"]), (WHEN["epoch"], "Asia/Shanghai"))
+        self.assertEqual([name for name, _ in self.wire.writes], ["xrJXie", "xrJXie"])
+        self.assertEqual(self.wire.writes[1][1][0][20], [[WHEN["epoch"]]])
+        # A task that never repeated still takes the time-only edit, unchanged.
+        later = dict(WHEN, time=[10, 0], epoch=WHEN["epoch"] + 3600)
+        self.change("update", back["versionId"], "c", when=later)
+        self.assertEqual([name for name, _ in self.wire.writes], ["xrJXie", "xrJXie", "HRoTod"])
+
+    def test_a_rule_google_did_not_keep_is_reported_not_claimed(self):
+        self.wire.tasks = [self.wire.task("t-1")]
+        first, = self.view()
+        self.wire.accept_writes = False
+        error = self.change("update", first["versionId"], "u",
+                            repeat=dict(mode="daily", timeZone="Asia/Shanghai", hour=9,
+                                        endEpoch=None))["error"]
+        self.assertEqual((error["code"], error["remoteState"]), ("WRITE_REJECTED", "completed"))
+
+    def test_an_end_date_travels_as_an_instant_and_its_wording_does_not(self):
+        wanted = dict(mode="daily", timeZone="Asia/Shanghai", hour=9,
+                      endEpoch=1800921600, endDate="2027-01-26")
+        self.assertTrue(schedule.valid_repeat(wanted))
+        sent, = schedule.repeat_payload(self.wire.task("t-1"), "提醒我喝水", "喝水提醒", wanted)
+        self.assertEqual(sent[14], [1800921600])
+        # The wording never reaches Google, so a read-back rule that lacks it still matches.
+        self.assertEqual(schedule.read_repeat(sent), {k: v for k, v in wanted.items() if k != "endDate"})
+        self.assertTrue(schedule.same_repeat(schedule.read_repeat(sent), wanted))
+        self.assertFalse(schedule.same_repeat(dict(wanted, endEpoch=1800921601), wanted))
+        self.assertFalse(schedule.same_repeat(dict(wanted, endEpoch=None, endDate=None), wanted))
+
+    def test_requests_that_are_not_the_web_client_s_own_are_refused(self):
+        for repeat in (
+            dict(mode="minutely", timeZone="Asia/Shanghai", minute=5),
+            dict(mode="hourly", timeZone="Asia/Shanghai", minute=7),
+            dict(mode="daily", timeZone="Asia/Shanghai", hour=24),
+            dict(mode="weekly", timeZone="Asia/Shanghai", hour=9, weekdays=[3, 1]),
+            dict(mode="weekly", timeZone="Asia/Shanghai", hour=9, weekdays=[]),
+            dict(mode="weekly", timeZone="Asia/Shanghai", hour=9, weekdays=[8]),
+            dict(mode="monthly", timeZone="Asia/Shanghai", hour=9, dayOfMonth=32),
+            dict(mode="yearly", timeZone="Asia/Shanghai", hour=9, dayOfMonth=1, month=13),
+            dict(mode="daily", timeZone="Asia/Shanghai", hour=9, weekdays=[1]),
+            dict(mode="daily", timeZone="Asia/Shanghai", hour=9, nonsense=1),
+        ):
+            self.assertFalse(schedule.valid_repeat(repeat), repeat)
+            self.assertEqual(self.call("schedule", "create", requestId="one", prompt="x",
+                                       repeat=repeat)["error"]["code"], "INVALID_REQUEST")
+        # A request may name one timing, never two and never none.
+        self.assertEqual(self.call("schedule", "create", requestId="one", prompt="x", when=WHEN,
+                                   repeat=dict(mode="daily", timeZone="Asia/Shanghai", hour=9))["error"]["code"],
+                         "INVALID_REQUEST")
+        self.assertEqual(self.call("schedule", "create", requestId="one", prompt="x")["error"]["code"],
+                         "INVALID_REQUEST")
 
     def test_a_write_google_ignored_is_reported(self):
         self.wire.tasks = [self.wire.task("t-1")]

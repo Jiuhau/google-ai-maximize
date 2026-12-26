@@ -448,7 +448,7 @@ scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结
 | `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
 | `kind` | 只能是 chat；只能是 chat / tasks | 直连账号只支持 chat（提醒） |
 | `prompt` | 文本 | 要 Gemini 做什么 |
-| `timing` | 对象 | 执行时间，如 {"mode":"once","runAt":"2027-01-05T09:00:00+08:00"}；runAt 须晚于现在且秒为 00，时区默认 Asia/Shanghai |
+| `timing` | 对象 | 执行时间。只跑一次：{"mode":"once","runAt":"2027-01-05T09:00:00+08:00"}，runAt 须晚于现在且秒为 00。按周期重复：{"mode":"weekly","localTime":"09:00","weekdays":[1,3,5]}，localTime 只能整点，weekdays 1 是周一；daily 只要 localTime，monthly 加 dayOfMonth，yearly 加 month 和 dayOfMonth，hourly 用 minute（0/15/30/45）代替 localTime；周期可加 endDate（如 "2027-06-30"）表示那天之后不再跑。时区默认 Asia/Shanghai |
 | `title` | 文本 | 标题 |
 | `state` | 只能是 active / paused / deleted | 按状态筛选 |
 | `limit` | 整数，≥1 | 每页条数 |
@@ -456,15 +456,15 @@ scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结
 | `expectedVersionId` | 文本 | 最近一次结果的 versionId |
 | `changes` | 对象 | 要改的内容，title、prompt、timing 至少一项 |
 
-- `create`：只支持 kind=chat；只支持单次计划：timing.mode=once，runAt 须晚于现在 1 分钟以上且秒为 00
+- `create`：只支持 kind=chat；timing.mode 可选 once（runAt 须晚于现在 1 分钟以上且秒为 00）、hourly（minute 只能 0/15/30/45）、daily、weekly（weekdays 1–7，1 是周一）、monthly（dayOfMonth）、yearly（month+dayOfMonth）；周期计划的 localTime 只能整点，可选 endDate，不收 startDate
 - `list`：结果不分页
-- `update`：changes 只收 title/prompt/timing，至少一项；只支持单次计划：timing.mode=once，runAt 须晚于现在 1 分钟以上且秒为 00
+- `update`：changes 只收 title/prompt/timing，至少一项；timing.mode 可选 once（runAt 须晚于现在 1 分钟以上且秒为 00）、hourly（minute 只能 0/15/30/45）、daily、weekly（weekdays 1–7，1 是周一）、monthly（dayOfMonth）、yearly（month+dayOfMonth）；周期计划的 localTime 只能整点，可选 endDate，不收 startDate
 
 ```powershell
 '{"operation":"create","requestId":"schedule-001","accountId":"<账号别名>","kind":"chat","prompt":"提醒我交周报","timing":{"mode":"once","runAt":"2027-01-05T09:00:00+08:00"}}' | node src/main.js run gemini.schedule - --wait
 '{"operation":"list","accountId":"<账号别名>"}' | node src/main.js run gemini.schedule - --wait
 '{"operation":"get","scheduleId":"<scheduleId>"}' | node src/main.js run gemini.schedule - --wait
-'{"operation":"update","requestId":"schedule-002","scheduleId":"<scheduleId>","expectedVersionId":"<versionId>","changes":{"title":"交周报"}}' | node src/main.js run gemini.schedule - --wait
+'{"operation":"update","requestId":"schedule-002","scheduleId":"<scheduleId>","expectedVersionId":"<versionId>","changes":{"title":"交周报","timing":{"mode":"weekly","localTime":"09:00","weekdays":[5]}}}' | node src/main.js run gemini.schedule - --wait
 '{"operation":"pause","requestId":"schedule-003","scheduleId":"<scheduleId>","expectedVersionId":"<versionId>"}' | node src/main.js run gemini.schedule - --wait
 '{"operation":"resume","requestId":"schedule-004","scheduleId":"<scheduleId>","expectedVersionId":"<versionId>"}' | node src/main.js run gemini.schedule - --wait
 '{"operation":"delete","requestId":"schedule-005","scheduleId":"<scheduleId>","expectedVersionId":"<versionId>"}' | node src/main.js run gemini.schedule - --wait

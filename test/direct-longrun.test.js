@@ -16,7 +16,7 @@ import { outputs } from '../src/gemini/access/materials.js';
 import { definitions } from '../src/gemini/contracts.js';
 import { createDirectProvider } from '../src/gemini/direct.js';
 import { longrunFollows, longrunOperations } from '../src/gemini/longrun/registry.js';
-import { scheduleRequest, zoned } from '../src/gemini/longrun/schedule.js';
+import { scheduleRequest, scheduleResult, scheduleView, zoned } from '../src/gemini/longrun/schedule.js';
 import { tasksNotConnected } from '../src/gemini/longrun/tasks-link.js';
 import { createStore } from '../src/store.js';
 import { createTasks } from '../src/tasks.js';
@@ -79,17 +79,23 @@ const script = `
       if (world.agent === 'confirm') return emit({ ...base, state: 'needsConfirmation', cancelled: true, notice: '要发邮件', steps });
       return emit({ ...base, state: 'completed', summary: '今天晴。', steps });
     }
+    // Google keeps a repeat rule but no next run, and the wording of an end date never reaches it.
+    const timed = input => input.repeat
+      ? { timeZone: input.repeat.timeZone, epoch: null,
+          repeat: Object.fromEntries(Object.entries(input.repeat).filter(([key]) => key !== 'endDate')) }
+      : { timeZone: input.when.timeZone, epoch: input.when.epoch, repeat: null };
     const view = task => {
       const versionId = crypto.createHash('sha256').update(JSON.stringify(task)).digest('hex').slice(0, 32);
-      return { externalId: 't-1', externalConversationId: 'c_task', title: '喝水提醒', prompt: task.prompt,
-        timeZone: task.timeZone, epoch: task.epoch, state: task.state, versionId };
+      return { externalId: 't-1', externalConversationId: 'c_task', title: task.title || '喝水提醒', prompt: task.prompt,
+        timeZone: task.timeZone, epoch: task.epoch, state: task.state, versionId,
+        ...(task.repeat && { repeat: task.repeat }) };
     };
     const done = task => emit(task ? { ...view(task), state: 'done', taskState: task.state }
       : { externalId: 't-1', state: 'done', taskState: 'deleted', versionId: 'd'.repeat(32) });
     if (op === 'read') return input.externalId ? done(world.task)
       : emit({ state: 'done', schedules: world.task ? [view(world.task)] : [] });
     if (op === 'create') {
-      world.pendingTask = { prompt: input.prompt, timeZone: input.when.timeZone, epoch: input.when.epoch, state: 'active' };
+      world.pendingTask = { prompt: input.prompt, ...timed(input), state: 'active' };
       save();
       return emit({ state: 'pending', externalConversationId: 'c_task', ...(world.notice && { notice: world.notice }) });
     }
@@ -105,7 +111,7 @@ const script = `
     if (op === 'delete') delete world.task;
     if (op === 'pause') world.task.state = 'paused';
     if (op === 'resume') world.task.state = 'active';
-    if (op === 'update') Object.assign(world.task, { epoch: input.when.epoch, timeZone: input.when.timeZone });
+    if (op === 'update') Object.assign(world.task, timed(input), input.title ? { title: input.title } : {});
     save();
     done(world.task);
   });
@@ -236,12 +242,40 @@ test('schedule requests keep the wall clock of an explicit zone and refuse what 
     epoch: Date.parse('2099-12-23T01:30:00Z') / 1000 });
   assert.equal(zoned(made.when.epoch, 'Asia/Tokyo'), '2099-12-23T10:30:00+09:00');
   for (const refused of [
-    create({ timeZone: 'Asia/Shanghai', mode: 'daily', localTime: '09:00', startDate: '2099-12-23' }),
     create({ timeZone: 'Asia/Shanghai', mode: 'once', runAt: '2000-01-01T09:00:00+08:00' }),
     create({ timeZone: 'Asia/Shanghai', mode: 'once', runAt: '2099-12-23T09:00:30+08:00' }),
     create({ timeZone: 'Asia/Shanghai', mode: 'once', runAt: '2099-12-23T09:00:00+08:00' }, { kind: 'tasks' }),
     create({ timeZone: 'Asia/Shanghai', mode: 'once', runAt: '2099-12-23T09:00:00+08:00' }, { constraints: 'x' }),
   ]) assert.equal(refused, undefined);
+});
+
+test('a repeat rule travels in the web client s own vocabulary, and a one-off request is untouched', () => {
+  const create = timing => scheduleRequest({ operation: 'create', requestId: 'r', kind: 'chat', prompt: 'p', timing });
+  const rule = timing => create({ timeZone: 'Asia/Shanghai', ...timing }).repeat;
+  assert.deepEqual(rule({ mode: 'hourly', minute: 30 }),
+    { mode: 'hourly', timeZone: 'Asia/Shanghai', minute: 30 });
+  assert.deepEqual(rule({ mode: 'daily', localTime: '09:00' }),
+    { mode: 'daily', timeZone: 'Asia/Shanghai', hour: 9 });
+  // Days are sorted so the same week always produces the same request.
+  assert.deepEqual(rule({ mode: 'weekly', localTime: '00:00', weekdays: [5, 1, 3] }),
+    { mode: 'weekly', timeZone: 'Asia/Shanghai', hour: 0, weekdays: [1, 3, 5] });
+  assert.deepEqual(rule({ mode: 'monthly', localTime: '10:00', dayOfMonth: 15 }),
+    { mode: 'monthly', timeZone: 'Asia/Shanghai', hour: 10, dayOfMonth: 15 });
+  assert.deepEqual(rule({ mode: 'yearly', localTime: '09:00', month: 5, dayOfMonth: 26 }),
+    { mode: 'yearly', timeZone: 'Asia/Shanghai', hour: 9, month: 5, dayOfMonth: 26 });
+  // An end date is the last run's own clock time on that day, as the web client writes it.
+  assert.deepEqual(rule({ mode: 'daily', localTime: '09:00', endDate: '2027-01-26' }),
+    { mode: 'daily', timeZone: 'Asia/Shanghai', hour: 9,
+      endEpoch: Date.parse('2027-01-26T09:00:00+08:00') / 1000, endDate: '2027-01-26' });
+  assert.deepEqual(rule({ mode: 'hourly', minute: 15, endDate: '2027-01-26' }),
+    { mode: 'hourly', timeZone: 'Asia/Shanghai', minute: 15,
+      endEpoch: Date.parse('2027-01-26T23:15:00+08:00') / 1000, endDate: '2027-01-26' });
+  // A zone whose offset changes during the year still gets the clock time it asked for.
+  assert.deepEqual(rule({ mode: 'daily', localTime: '09:00', timeZone: 'Europe/Berlin', endDate: '2027-07-01' }).endEpoch,
+    Date.parse('2027-07-01T09:00:00+02:00') / 1000);
+  // Nothing about a one-off request changes: still a when, and no repeat.
+  const once = create({ timeZone: 'Asia/Shanghai', mode: 'once', runAt: '2099-12-23T09:30:00+08:00' });
+  assert.deepEqual(Object.keys(once).sort(), ['operation', 'prompt', 'requestId', 'when']);
 });
 
 test('podcast from a research report waits and delivers the audio file', async t => {
@@ -350,6 +384,38 @@ test('scheduled task: create reconciled from the list, then every change', async
   assert.deepEqual(empty.result.schedules, []);
 });
 
+test('a repeating reminder is created, listed, retimed, paused and deleted', async t => {
+  const f = fixture(t);
+  const timing = { timeZone: 'Asia/Shanghai', mode: 'daily', localTime: '09:00' };
+  const created = await f.approve('gemini.schedule', { operation: 'create', accountId: 'alpha', requestId: 'c',
+    kind: 'chat', prompt: '提醒我喝水', timing });
+  assert.equal(created.status, 'succeeded', created.error);
+  assert.deepEqual(created.result.timing, timing);
+  // A repeat rule has no stored next run, and the worker is told the rule, never an instant.
+  assert.equal(created.result.nextRunAt, null);
+  const [sent] = f.log().filter(row => row.input.operation === 'create');
+  assert.deepEqual(sent.input.repeat, { mode: 'daily', timeZone: 'Asia/Shanghai', hour: 9 });
+  assert.equal(sent.input.when, undefined);
+
+  const { scheduleId } = created.result;
+  const listed = await f.run('gemini.schedule', { operation: 'list', accountId: 'alpha' });
+  assert.deepEqual(listed.result.schedules[0].timing, timing);
+  let versionId = listed.result.schedules[0].versionId;
+  const change = async (operation, requestId, extra = {}) => {
+    const task = await f.approve('gemini.schedule', { operation, requestId, scheduleId, expectedVersionId: versionId, ...extra });
+    assert.equal(task.status, 'succeeded', task.error);
+    versionId = task.result.versionId;
+    return task.result;
+  };
+  const weekly = { timeZone: 'Asia/Shanghai', mode: 'weekly', localTime: '21:00', weekdays: [2, 4], endDate: '2027-01-26' };
+  assert.deepEqual((await change('update', 'u', { changes: { timing: weekly } })).timing, weekly);
+  assert.equal((await change('pause', 'p')).state, 'paused');
+  assert.deepEqual((await change('resume', 'r')).timing, weekly);
+  // A title-only change keeps the rule the task already has.
+  assert.deepEqual((await change('t', 'x', { operation: 'update', changes: { title: '新标题' } })).timing, weekly);
+  assert.equal((await change('delete', 'd')).state, 'deleted');
+});
+
 test('schedule writes need local consent, and an ignored write is not reported as done', async t => {
   const f = fixture(t, { ignore: true,
     task: { prompt: 'p', timeZone: 'Asia/Shanghai', epoch: 4_000_000_000, state: 'active' } });
@@ -369,6 +435,33 @@ test('a time that has gone by can still be recognised, but not requested', () =>
     changes: { timing: { timeZone: 'Asia/Shanghai', mode: 'once', runAt: '2020-01-01T09:00:00+08:00' } } };
   assert.equal(scheduleRequest(past), undefined);
   assert.deepEqual(scheduleRequest(past, undefined, { past: true }).when.date, [2020, 1, 1]);
+});
+
+test('a repeating task reports its rule and admits it has no stored next run', () => {
+  class error extends Error {
+    constructor(code, state) {
+      super(code);
+      Object.assign(this, { code, remoteState: state });
+    }
+  }
+  const row = (repeat, extra = {}) => ({ externalId: 't-1', versionId: 'a'.repeat(32), state: 'active',
+    title: 'x', prompt: 'p', timeZone: 'Asia/Shanghai', epoch: null, repeat, ...extra });
+  const weekly = { mode: 'weekly', timeZone: 'Asia/Shanghai', hour: 9, weekdays: [1, 3, 5], endEpoch: null };
+  const view = scheduleView(row(weekly), error, 'notStarted');
+  assert.deepEqual(view.timing, { timeZone: 'Asia/Shanghai', mode: 'weekly', localTime: '09:00', weekdays: [1, 3, 5] });
+  assert.equal(view.nextRunAt, null);
+  assert.equal(view.scheduledAt, undefined);
+  // The end instant is reported as the day it falls on in the task's own zone.
+  const ending = scheduleView(row({ ...weekly, endEpoch: Date.parse('2027-01-26T09:00:00+08:00') / 1000 }), error, 'notStarted');
+  assert.equal(ending.timing.endDate, '2027-01-26');
+  // A listing never hides a rule, while a one-off task's listing is unchanged: no timing.
+  assert.deepEqual(scheduleResult({ ...row(weekly), state: 'done', taskState: 'active' }, error, 'x').timing, view.timing);
+  const single = { ...row(null), epoch: Date.parse('2099-12-23T09:00:00+08:00') / 1000, state: 'done', taskState: 'active' };
+  assert.equal(scheduleResult(single, error, 'x').timing, undefined);
+  assert.equal(scheduleResult(single, error, 'x').nextRunAt, '2099-12-23T09:00:00+08:00');
+  // A zone Google did not keep, or an unreadable rule, is never passed off as the answer.
+  assert.throws(() => scheduleView(row({ ...weekly, timeZone: 'Asia/Tokyo' }), error, 'x'), { code: 'INVALID_RESPONSE' });
+  assert.throws(() => scheduleView(row(null), error, 'x'), { code: 'INVALID_RESPONSE' });
 });
 
 test('a creation that never shows up stays unresolved and is not resent', async t => {

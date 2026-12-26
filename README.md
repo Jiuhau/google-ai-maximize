@@ -98,7 +98,7 @@ args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
 | 学习 `learning` | `storybook`、`quiz`、`flashcards`、`get` | 故事页、题目、卡片。[说明](docs/direct-learning.md) |
 | 播客 `podcast` | `generate`、`get` | **暂时关闭**（Google 端持续失败），[原因和重开命令](docs/direct-tasks.md#播客) |
 | 多步任务 `agent` | `start`、`status`、`get` | 只查询和整理信息；`start` 需[本地授权](docs/consent.md)。[说明](docs/direct-tasks.md) |
-| 云端计划 `schedule` | `create`、`list`、`get`、`update`、`pause`、`resume`、`delete` | 只做一次性提醒；写操作需[本地授权](docs/consent.md)。[说明](docs/direct-tasks.md) |
+| 云端计划 `schedule` | `create`、`list`、`get`、`update`、`pause`、`resume`、`delete` | 只做提醒，单次或按小时/天/周/月/年重复；写操作需[本地授权](docs/consent.md)。[说明](docs/direct-tasks.md) |
 
 另有一个独立额度池：
 
