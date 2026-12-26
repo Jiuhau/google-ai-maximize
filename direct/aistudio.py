@@ -537,6 +537,15 @@ class Window:
                 return True
         return False
 
+    def chosen(self, choose):
+        """Whether a radio button or list item is the selected one. None when it says nothing."""
+        element = self.element(choose)
+        pattern = element and self._pattern(element, 10010, "IUIAutomationSelectionItemPattern")
+        try:
+            return bool(pattern.CurrentIsSelected) if pattern else None
+        except Exception:
+            return None
+
     def ticked(self, choose):
         """Whether a check box is ticked."""
         element = self.element(choose)
