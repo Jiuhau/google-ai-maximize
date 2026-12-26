@@ -120,7 +120,7 @@ Node 侧 `result({input, reply, files, write, invalid})`：`files` 是已核对�
 2026-12-26 在一个 Pro 账号上真跑了一次 `edit` 和一次 `blend`，素材上传一并走通（见[功能覆盖表](coverage.md)）：`edit` 32 秒，背景按要求改色；`blend` 44 秒，两张素材都用上了。两条要点：
 
 - 改本服务自己生成过的图必须带 `expectedVersionId`（取上一次结果里那个 `artifacts[].versionId`），不带会被判成版本冲突，发送前就拒绝。
-- 成品落在数据目录的 `artifacts` 下，而素材导入不读数据目录里的文件，所以要拿上一次的成品接着改，先把文件复制到数据目录外面再导入。
+- 成品落在数据目录的 `artifacts` 下，素材导入不读数据目录里的文件。要拿上一次的成品接着改，用 `node src\assets-cli.js import-task <账号> <任务号> <文件名>` 直接导入，不用先复制出去（2026-12-26 在正式服务上验过）。
 
 ## 限制
 

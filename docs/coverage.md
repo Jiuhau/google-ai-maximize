@@ -16,15 +16,15 @@
 | `chat` | `continue` | 有 | 2026-12-25 | Ultra | 通过 | |
 | `search` | `search` | 有 | 2026-12-25 | Ultra | 通过 | `domains`、日期范围、`maxSources` 只写进提示词，不保证；没来源报 `SEARCH_UNANSWERED`；`sourceRefs` 不支持 |
 | `analyze` | `analyze` | 有 | 2026-12-25 | Ultra | 通过 | 最多 10 个文件、合计 40 MiB；表格（XLSX、CSV、TSV）不收 |
-| `analyze` | `followUp` | 有 | 2026-12-26 | Pro | 通过（首次真跑，9 秒，引用能对回原文） | 要带 `conversationId` 和上一轮的 `expectedTurnId`，并再次给出同一组 `inputRefs`。**正式服务账号还没登记这个操作**，本次用临时实例验证 |
+| `analyze` | `followUp` | 有 | 2026-12-26 | Pro | 通过（首次真跑，9 秒，引用能对回原文） | 要带 `conversationId` 和上一轮的 `expectedTurnId`，并再次给出同一组 `inputRefs`。正式服务上 12-26 再跑一次，9 秒，答案和引用都对 |
 | `research` | `run` | 有 | 2026-12-26 | Pro | 通过（22 分钟） | 正常 2–9 分钟，出现过 31–40 分钟；最多等 60 分钟 |
 | `research` | `followUp` | 有 | 2026-12-26 | Pro | 通过（首次真跑，5 秒） | 要带 `researchId` 和上一轮的 `expectedTurnId` |
 | `research` | `status` | 有 | 2026-12-22 | Ultra | 通过 | |
 | `research` | `get` | 有 | 2026-12-22 | Ultra | 通过 | |
 | `research` | `plan`、`revisePlan`、`confirmPlan`、`cancel`、`export` | 直连无 | — | — | — | 只有网页账号那条路有；直连一次 `run` 内部自动确认计划 |
 | `image` | `generate` | 有 | 2026-12-26 | Pro | 通过（23 秒，1024×1024） | 每次 1 张；`maskRef`、`count>1`、表外比例和尺寸不支持；选 `1K` 时下载接口会把图放大一倍 |
-| `image` | `edit` | 有 | 2026-12-26 | Pro | 通过（首次真跑，32 秒，改色正确） | 素材要先 `assets-cli.js import`；改本服务生成过的图必须带 `expectedVersionId`，否则 409；成品落在数据目录里，不能直接再导入，要先复制到数据目录外。**正式服务账号还没登记这个操作**，本次用临时实例验证 |
-| `image` | `blend` | 有 | 2026-12-26 | Pro | 通过（首次真跑，44 秒，两张图都用上了） | `imageRefs` 2–4 张，同上两条。**正式服务账号还没登记这个操作**，本次用临时实例验证 |
+| `image` | `edit` | 有 | 2026-12-26 | Pro | 通过（正式服务 12-26 再跑一次，32 秒，背景按要求改色） | 素材要先导入：上一次的成品用 `assets-cli.js import-task <账号> <任务号> <文件名>`，不用先复制出数据目录；改本服务生成过的图必须带 `expectedVersionId`，否则 409 |
+| `image` | `blend` | 有 | 2026-12-26 | Pro | 通过（正式服务 12-26 再跑一次，63 秒，两张图都用上了） | `imageRefs` 2–4 张，同上两条 |
 | `image` | `get` | 有 | 2026-12-22 | Pro | 通过 | 按 `result.imageId` 重下，不重新生成 |
 | `video` | `generate` | 有 | 2026-12-25 | Ultra | 通过 | 10 或 15 秒，**15 秒只有 Ultra 能做**，Pro 带时长码会被忽略、照出 10 秒还扣额度；`resolution`、`withAudio` 不支持 |
 | `video` | `get` | 有 | 2026-12-25 | Ultra | 通过 | |
@@ -48,12 +48,12 @@
 | `agent` | `status` | 有 | 2026-12-22 | Ultra | 通过 | |
 | `agent` | `get` | 有 | 2026-12-22 | Ultra | 通过 | |
 | `agent` | `confirmAction`、`provideInput`、`cancel` | 直连无 | — | — | — | |
-| `schedule` | `create` | 有 | 2026-12-26 | Pro | 通过（70 秒） | 只支持 `kind=chat`；单次和周期（每小时 / 每天 / 每周 / 每月 / 每年）都行，见[重复规则](direct-tasks.md#重复规则)；要账号先连 Google Tasks，否则 `TASKS_NOT_CONNECTED`；要[本地授权](consent.md) |
-| `schedule` | `list` | 有 | 2026-12-26 | Pro | 通过 | 不分页 |
+| `schedule` | `create` | 有 | 2026-12-26 | Pro | 通过（单次 70 秒、每天一次 15 秒；同日另有一次 `WORKER_TIMEOUT`，消息发出去了但 Gemini 没建出任务） | 只支持 `kind=chat`；单次和周期（每小时 / 每天 / 每周 / 每月 / 每年）都行，见[重复规则](direct-tasks.md#重复规则)；要账号先连 Google Tasks，否则 `TASKS_NOT_CONNECTED`；要[本地授权](consent.md) |
+| `schedule` | `list` | 有 | 2026-12-26 | Pro | 通过（含周期任务） | 不分页 |
 | `schedule` | `get` | 有 | 2026-12-26 | Pro | 通过 | |
-| `schedule` | `update` | 有 | 2026-12-26 | Pro | 通过（首次真跑，3 秒，时间改掉并回读确认） | 只收 `title`、`prompt`、`timing`；要 `expectedVersionId`；要本地授权 |
-| `schedule` | `pause` | 有 | 2026-12-26 | Pro | 通过（首次真跑，`nextRunAt` 变空） | 只能暂停 `active` 的；要本地授权 |
-| `schedule` | `resume` | 有 | 2026-12-26 | Pro | 通过（首次真跑，`nextRunAt` 恢复） | 只能恢复 `paused` 的；恢复后 `versionId` 回到暂停前那个值（版本号是内容摘要），要本地授权 |
+| `schedule` | `update` | 有 | 2026-12-26 | Pro | 通过（4 秒。每天 03:00 改成每周五 21:00；另跑一次只改标题，周期规律原样保留） | 只收 `title`、`prompt`、`timing`；要 `expectedVersionId`；要本地授权 |
+| `schedule` | `pause` | 有 | 2026-12-26 | Pro | 通过（周期任务上再跑一次） | 只能暂停 `active` 的；要本地授权 |
+| `schedule` | `resume` | 有 | 2026-12-26 | Pro | 通过（周期任务上再跑一次） | 只能恢复 `paused` 的；恢复后 `versionId` 回到暂停前那个值（版本号是内容摘要），要本地授权 |
 | `schedule` | `delete` | 有 | 2026-12-26 | Pro | 通过 | 要 `expectedVersionId` 和本地授权 |
 | `schedule` | `history` | 直连无 | — | — | — | |
 
@@ -90,5 +90,5 @@
 - `podcast.generate`：Google 端问题，本机已关闭，没有过成功。
 - `aistudio.video` 带参考图、`aistudio.image` 多图融合、`aistudio.generate` 的联网搜索和 JSON schema：都已实现，没有真实成功记录。
 - `aimode.search` 在 Pro 账号上没跑过。
-- `image.edit`、`image.blend`、`analyze.followUp` 三个操作代码已验证可用，但两个账号都还没登记开通，正式服务里调不到。要开通，本人核对后执行
+- `image.edit`、`image.blend`、`analyze.followUp` 这三个操作 2026-12-26 已在 `personal` 上登记开通，并在正式服务上各跑通一次。另一个账号还没登记，要开通执行
   `node src/accounts-cli.js accept <账号> gemini.image edit --record <验收记录号>`（`blend`、`gemini.analyze followUp` 同理）。
