@@ -80,7 +80,11 @@ async function cleanup(args) {
     result = redact(await request(connection, 'POST', '/conversations/delete', selector), connection.token);
   } else {
     // A dry run only reads the service's local records, whether or not it is running.
-    result = cleanupReport(planCleanup(dataHome(), selector), { dryRun: true });
+    const { annotateAuto, autoCleanupSummary } = await import('./gemini/auto-cleanup.js');
+    const home = dataHome();
+    // With the automatic sweep on, each line also says whether it is queued and when it is due.
+    const plan = annotateAuto(home, planCleanup(home, selector));
+    result = cleanupReport(plan, { dryRun: true, ...autoCleanupSummary(home, plan) });
   }
   console.log(JSON.stringify(result, null, 2));
   if (result.summary?.failed) process.exitCode = 1;

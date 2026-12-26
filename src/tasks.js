@@ -713,9 +713,9 @@ export function createTasks(store, home, gemini) {
 
   // Deletes recorded Gemini conversations and notes it on the tasks that used them.
   // Served over HTTP for the local CLI only.
-  async function removeConversations(selector) {
+  async function removeConversations(selector, options) {
     if (closed) throw requestError('Task scheduler is closed', 503);
-    const plan = await gemini.removeConversations(selector);
+    const plan = await gemini.removeConversations(selector, options);
     const at = new Date().toISOString();
     for (const item of plan.conversations) {
       if (item.status !== 'deleted') continue;

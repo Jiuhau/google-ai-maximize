@@ -40,6 +40,7 @@ async function serve() {
     { createStudioTools },
     { createAiModeTools },
     { createQueries },
+    { watchAutoCleanup },
   ] = await Promise.all([
     import('node:sqlite'),
     import('./store.js'),
@@ -52,6 +53,7 @@ async function serve() {
     import('./aistudio.js'),
     import('./aimode.js'),
     import('./queries.js'),
+    import('./gemini/auto-cleanup.js'),
   ]);
   const home = dataHome();
   mkdirSync(home, { recursive: true });
@@ -61,6 +63,7 @@ async function serve() {
   let tasks;
   let gemini;
   let queries;
+  let autoCleanup;
   let server;
   try {
     // SQLite releases this transaction even when the process terminates unexpectedly.
@@ -78,6 +81,8 @@ async function serve() {
     store.interrupt();
     tasks = createTasks(store, home, gemini);
     tasks.watchPending();
+    // Deletes the conversations this service opened once they are done with, if that is turned on.
+    autoCleanup = watchAutoCleanup(home, tasks.removeConversations);
     queries = createQueries({ getTask: tasks.getTask, store, gemini });
     const mcp = createMcpHandler({
       listTools: tasks.listTools,
@@ -116,6 +121,7 @@ async function serve() {
     // Stop accepting requests, settle the tasks, then close persistence and release the lock.
     try {
       // A call that is only waiting must not hold up the shutdown.
+      autoCleanup?.close();
       queries?.close();
       const closed = server?.listening ? new Promise((resolve) => server.close(resolve)) : undefined;
       try {

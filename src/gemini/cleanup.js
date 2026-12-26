@@ -134,8 +134,8 @@ function inventory(home) {
   const entry = (accountId, externalId) => {
     const key = JSON.stringify([accountId, externalId]);
     if (!entries.has(key)) {
-      entries.set(key, { id: externalId, accountId, createdAt: undefined, tools: new Set(),
-        prompt: undefined, turnIds: new Set(), taskIds: new Set() });
+      entries.set(key, { id: externalId, accountId, createdAt: undefined, lastActivityAt: undefined,
+        tools: new Set(), prompt: undefined, turnIds: new Set(), taskIds: new Set() });
     }
     return entries.get(key);
   };
@@ -191,6 +191,9 @@ export function planCleanup(home, selector = {}, options) {
   const busy = new Set();
   const unresolved = new Set();
   const openSchedules = new Set();
+  // Reported, not acted on: a request whose outcome was never settled. Deleting by hand stays
+  // allowed, the automatic sweep leaves these alone. See auto-cleanup.js.
+  const uncertain = new Set();
   // Long-running results by conversation: open once seen unfinished, closed once seen ended.
   const open = new Map();
   const closed = new Set();
@@ -209,10 +212,15 @@ export function planCleanup(home, selector = {}, options) {
     for (const cid of cids) {
       if (['queued', 'running'].includes(task.status)) busy.add(cid);
       if (pending.has(task.id)) unresolved.add(cid);
+      if (task.remoteState === 'unknown') uncertain.add(cid);
     }
     for (const found of entries) {
       if (!cids.has(found.id) || found.accountId !== task.accountId) continue;
       found.taskIds.add(task.id);
+      // When this conversation was last worked on, which is what the delay before an automatic
+      // deletion counts from.
+      const at = task.updatedAt ?? task.createdAt;
+      if (typeof at === 'string' && !(found.lastActivityAt >= at)) found.lastActivityAt = at;
       if (longRunning[task.tool]) {
         const [id, field] = longRunning[task.tool];
         note(found.id, task.tool, task.result?.[id] ?? task.progress?.[id] ?? task.input?.[id],
@@ -268,6 +276,7 @@ export function planCleanup(home, selector = {}, options) {
     conversations: selected
       .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)) || a.id.localeCompare(b.id))
       .map(found => ({ id: found.id, accountId: found.accountId, createdAt: found.createdAt,
+        lastActivityAt: found.lastActivityAt ?? found.createdAt, uncertain: uncertain.has(found.id),
         tools: [...found.tools].sort(), prompt: found.prompt, turnIds: [...found.turnIds],
         taskIds: [...found.taskIds], ...judge(found) })),
     notRecorded: ids ? [...ids].filter(id => !selected.some(found => found.id === id)) : [],
@@ -276,8 +285,12 @@ export function planCleanup(home, selector = {}, options) {
 
 // What a person reads: no local turn or task identifiers.
 export function cleanupReport(plan, extra) {
-  const conversations = plan.conversations.map(({ id, accountId, createdAt, tools, prompt, status, reason }) =>
-    ({ id, account: accountId, createdAt: createdAt && localTime(createdAt), tools, prompt, status, reason }));
+  // `auto` is there only once the automatic sweep is on; see auto-cleanup.js.
+  // `notSent` marks a deletion that never reached Google; `auto` is there only once the
+  // automatic sweep is on. See auto-cleanup.js.
+  const conversations = plan.conversations.map(({ id, accountId, createdAt, tools, prompt, status, reason, auto, notSent }) =>
+    ({ id, account: accountId, createdAt: createdAt && localTime(createdAt), tools, prompt, status, reason,
+      ...(notSent && { notSent: true }), ...(auto && { auto }) }));
   const summary = {};
   for (const { status } of conversations) summary[status] = (summary[status] ?? 0) + 1;
   return { ...extra, conversations, notRecorded: plan.notRecorded, summary };

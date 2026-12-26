@@ -5,6 +5,7 @@ import { accountReader, activatesSchedule, assess, routes, unavailable, directPr
 import { conversations, failure } from './conversations.js';
 import { createReceipt } from '../browser/receipt.js';
 import { planCleanup, recordRemoval } from '../cleanup.js';
+import { annotateAuto } from '../auto-cleanup.js';
 import { permissionDiagnostic } from '../browser/session.js';
 import { requiresConsent, consumeConsent } from '../consent.js';
 import { materials, outputs, references } from './materials.js';
@@ -1387,7 +1388,9 @@ export function createAccess(home, provider, definitions, {
 
   // Local maintenance, reached only through the service's own HTTP route: no tool or MCP call
   // leads here. Each batch waits its turn in the account queue, so it never competes for a session.
-  async function removeConversations(selector) {
+  // `auto` marks the automatic sweep's own batch; `now` is the instant it judged by, which is
+  // what the judgement behind the queue uses too, so a long wait can only make it stricter.
+  async function removeConversations(selector, { auto = false, now } = {}) {
     checkOpen();
     const plan = planCleanup(home, selector, { apply: true });
     const batches = [];
@@ -1408,6 +1411,18 @@ export function createAccess(home, provider, definitions, {
           const fresh = planCleanup(home, { ids, accountId }, { apply: true }).conversations;
           for (const item of fresh) if (item.status !== 'deletable') outcomes.set(key(item.id), item);
           sent = fresh.filter(item => item.status === 'deletable');
+          // The automatic sweep judges its own rules again here, behind the queue: the setting
+          // may have been turned off, or the conversation carried on with, while this batch waited.
+          if (auto) {
+            const judged = annotateAuto(home, { conversations: sent }, { now }).conversations;
+            sent = judged.filter(item => item.auto?.state === 'due');
+            for (const item of judged) {
+              if (item.auto?.state === 'due') continue;
+              outcomes.set(key(item.id), { status: 'skipped', reason: item.auto
+                ? '排队期间它又有了新内容或还没到自动删除的时间，没有删'
+                : '排队期间自动清理被关掉了，没有删' });
+            }
+          }
           if (!sent.length) return;
           const replies = await (await adapter(account)).removeConversations(structuredClone(account),
             sent.map(({ id, turnIds, attempted }) => ({ id, turnIds, attempted })), { signal: shutdown.signal });
@@ -1424,7 +1439,8 @@ export function createAccess(home, provider, definitions, {
         for (const id of ids) {
           if (outcomes.has(key(id))) continue;
           if (lost && sent.some(item => item.id === id)) recordRemoval(home, accountId, id);
-          outcomes.set(key(id), { status: 'failed', reason });
+          // Nothing demonstrably reached Google, so nothing was learnt about this conversation.
+          outcomes.set(key(id), { status: 'failed', reason, ...(lost ? {} : { notSent: true }) });
         }
       }
     }
@@ -1432,7 +1448,8 @@ export function createAccess(home, provider, definitions, {
       ...plan,
       conversations: plan.conversations.map(item => {
         const outcome = outcomes.get(JSON.stringify([item.accountId, item.id]));
-        return outcome ? { ...item, status: outcome.status, reason: outcome.reason } : item;
+        return outcome ? { ...item, status: outcome.status, reason: outcome.reason,
+          ...(outcome.notSent && { notSent: true }) } : item;
       }),
     };
   }
