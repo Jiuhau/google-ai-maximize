@@ -3,16 +3,20 @@
 // account's dedicated browser (direct/flow.py), because Flow wants a token its own script
 // computes. See docs/flow.md.
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { existsSync, statSync, writeFileSync } from 'node:fs';
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { localTime } from './aistudio-accounts.js';
 import { inspectImage } from './aistudio-image.js';
 import { flowAccounts, flowStatus, freshMs, noteBalance, notePictures, picturesUntil, savedBalance, tierOf } from './flow-accounts.js';
+import { readNamedFile } from './gemini/assets.js';
+import { material } from './gemini/attachments.js';
 import { environmentKeys, recordTiming } from './gemini/direct.js';
 import { inspectMedia } from './gemini/features/media-bytes.js';
 import { stagedBytes, withStage } from './gemini/direct/media.js';
+import { sensitiveFile, sensitivePath } from './gemini/sensitive.js';
 import { refusal } from './refusals.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -27,6 +31,12 @@ const fileLimit = 1024 ** 3;
 
 export const videoModels = ['omni-1.2-flash', 'veo-3.1-lite'];
 export const imageModels = ['nano-banana-3', 'nano-banana-2.1', 'nano-banana-2-lite'];
+// What a finished video may be enlarged to. Which of them a piece is offered depends on the size
+// it was made at and on the plan; the page's own download menu has the last word.
+export const upscales = ['720p', '1080p', '2K', '4K'];
+const referenceTypes = ['.png', '.jpg', '.jpeg', '.webp'];
+const maxReferences = 3;
+const referenceBytes = 20 * 1024 * 1024;
 const ratios = ['16:9', '9:16'];
 const imageRatios = ['8:1', '4:1', '21:9', '16:9', '3:2', '4:3', '5:4', '1:8', '1:4', '9:16', '2:3', '3:4', '4:5', '1:1'];
 const resolutions = ['360p', '720p'];
@@ -36,6 +46,8 @@ export const ultraSeconds = 11;
 const maxSeconds = 15;
 const defaultSeconds = 5;
 const defaultCap = 30;
+// Enough for one 4K enlargement, which is the only one that costs anything.
+const defaultUpscaleCap = 60;
 
 // The length and resolution as they will be asked for. Veo Lite has neither: its page decides,
 // and a setting that cannot take effect is not accepted.
@@ -56,6 +68,11 @@ export function priceOf(input, tier) {
   return one * count;
 }
 
+// Flow's price table for an enlargement (read 2026-12-26): up to 1080p is free for a video of ten
+// seconds or less, 4K is 50 credits and Ultra only. Used to turn a request down before it is sent;
+// the figure in the page's own menu entry is what the worker goes by.
+export const upscalePrice = size => (size === '4K' ? 50 : 0);
+
 const filled = value => value.trim().length > 0;
 const requestId = z.string().min(1).max(128).refine(filled, '不能为空白')
   .describe('全局唯一，只有重试同一请求时沿用');
@@ -69,6 +86,8 @@ const videoSchema = z.strictObject({
   resolution: z.enum(resolutions).optional().describe('分辨率，不填 360p。veo-3.1-lite 不收这一项'),
   aspectRatio: z.enum(ratios).default('16:9').describe('宽:高'),
   count: z.number().int().min(1).max(4).default(1).describe('这次生成几段，1 到 4'),
+  referenceImages: z.array(z.string().max(250).regex(/^[A-Za-z]:[\\/][^"\r\n]+$/)).min(1).max(maxReferences).optional()
+    .describe(`参考图，本机 PNG、JPEG 或 WebP 图片的绝对路径，最多 ${maxReferences} 张；会上传到这个账号的 Flow 素材库`),
   maxCredits: z.number().int().min(1).max(2000).default(defaultCap)
     .describe(`最多花多少点。Flow 自己算出的点数超过它就不批准，不花点；不填是 ${defaultCap}`),
   accountId,
@@ -92,6 +111,18 @@ const imageSchema = z.strictObject({
   requestId,
 });
 
+const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+const upscaleSchema = z.strictObject({
+  projectId: uuid.describe('作品所在的 Flow 项目编号，取自生成结果的 projectId'),
+  mediaId: uuid.describe('作品编号，取自生成结果 artifacts 里的 mediaId'),
+  accountId: z.string().min(1).describe('做出这件作品的账号。放大只能在同一个账号里做，所以必填'),
+  resolution: z.enum(upscales).optional()
+    .describe('放大到哪一档，不填用这件作品能用的最便宜、最小的那一档。Flow 按原片大小和账号档位决定给哪几档；4K 只有 Ultra 有'),
+  maxCredits: z.number().int().min(0).max(2000).default(defaultUpscaleCap)
+    .describe(`最多花多少点。Flow 在菜单里写明的点数超过它就不按，不花点；不填是 ${defaultUpscaleCap}。到 1080p 的放大通常是 0 点`),
+  requestId,
+});
+
 const reasons = {
   LOGIN_REQUIRED: '专用浏览器里的登录已失效，请运行 direct-check.cmd --login 重新登录。',
   ACCOUNT_BUSY: '该账号的专用浏览器或会话正在被别的程序使用，稍后再试。',
@@ -107,12 +138,13 @@ const reasons = {
   FLOW_TIER_REQUIRED: '这个参数只有 Ultra 账号能用。',
   FLOW_CREDITS_EXHAUSTED: 'Flow 点数不够。',
   FLOW_COST_TOO_HIGH: '这次要花的点数超过了 maxCredits。',
-  FLOW_COST_UNCLEAR: 'Flow 这一轮说了不止一个点数，分不清要花多少，没有批准。',
+  FLOW_COST_UNCLEAR: 'Flow 没把这次要花多少点说清楚（说了不止一个，或者数字读不出来），没有批准。',
   FLOW_UNEXPECTED_COST: '作图不该花点，Flow 却问起了点数，已按拒绝。',
   FLOW_PARAMS_MISMATCH: 'Flow 复述的参数和请求对不上，没有批准。',
   FLOW_NO_CONFIRMATION: 'Flow 没有弹出花点确认框。',
   FLOW_CONFIRM_OFF: 'Flow 这个项目的“生成前先确认”被关掉了。',
   FLOW_IMAGE_QUOTA_EXHAUSTED: 'Flow 今天的图片额度用完了。',
+  FLOW_UPLOAD_FAILED: '参考图没能传进 Flow。',
   FLOW_REFUSED: 'Flow 不肯生成这个内容。',
   FLOW_ERROR: 'Flow 报错，没有给出成品。',
   FLOW_TIMEOUT: '已批准，到时限还没有生成完。',
@@ -150,6 +182,43 @@ function nextPacificDay(now = Date.now()) {
 }
 
 const longVideo = input => (settings(input).durationSeconds ?? 0) >= ultraSeconds;
+
+// A caller's own pictures, judged before anything is queued: the same local-file rule as every
+// other read, so this service's own data directory, a parent-directory step and anything that
+// looks like a key, a cookie or a browser profile are all out.
+export function checkReferences(home, files = []) {
+  for (const file of files) {
+    const source = resolve(file);
+    const step = relative(resolve(home), source);
+    // As in assets.js: a step that stays inside this service's own data directory is not a step out.
+    const outside = Boolean(step) && (step.startsWith('..' + sep) || step === '..' || isAbsolute(step));
+    if (sensitivePath(source)) throw refusal(400, `referenceImages：${file} ${sensitiveFile().message}`);
+    const stat = statSync(source, { throwIfNoEntry: false });
+    const problem = file.split(/[\\/]/).includes('..') ? '路径里不能有 ..'
+      : !outside ? '在本服务的数据目录里，不读'
+        : !referenceTypes.includes(extname(source).toLowerCase()) ? '不是 PNG、JPEG 或 WebP 图片'
+          : !stat ? '找不到' : !stat.isFile() ? '不是文件' : !stat.size ? '是空文件'
+            : stat.size > referenceBytes ? `超过 ${referenceBytes / 1024 / 1024} MB 上限` : undefined;
+    if (problem) throw refusal(400, `referenceImages：${file} ${problem}`);
+  }
+}
+
+// The same pictures again, read through and written into the staging directory the worker uploads
+// from. Only the names cross over, so no path a caller gave reaches the browser. The names carry
+// a fresh random word every time: Flow keeps uploads in a list of its own, and the worker finds
+// this call's picture there by name, so a name used before would match the older one.
+async function stageReferences(home, stage, files = []) {
+  const names = [];
+  const once = randomBytes(5).toString('hex');
+  for (const [index, file] of files.entries()) {
+    const asset = await readNamedFile(home, file, name => (referenceTypes.includes(extname(name).toLowerCase()) ? referenceBytes : 0));
+    const { kind } = material(asset);
+    if (kind !== 'image') throw refusal(400, `referenceImages：${file} 不是图片`);
+    names.push(`ref-${once}-${index + 1}${extname(asset.filename).toLowerCase()}`);
+    writeFileSync(join(stage, names.at(-1)), asset.bytes, { flag: 'wx', mode: 0o600 });
+  }
+  return names;
+}
 
 const isBalance = result => typeof result?.credits === 'number' && typeof result.tier === 'string';
 const isWork = result => Array.isArray(result?.files) && result.files.length > 0 && Array.isArray(result.pieces);
@@ -361,12 +430,18 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
       + '和 Gemini 网页版、AI Studio 的额度分开算，点数能查到实数。',
     inputSchema: videoSchema,
     accounts: input => accounts(input, false),
-    bind: input => bind(input, false),
+    bind(input) {
+      const id = bind(input, false);
+      checkReferences(home, input.referenceImages);
+      return id;
+    },
     execute(input, context) {
-      const { prompt, aspectRatio, maxCredits } = input;
+      const { prompt, aspectRatio, maxCredits, referenceImages } = input;
       return withStage(home, async stage => {
+        const referenceFiles = await stageReferences(home, stage, referenceImages);
         const result = await send({ action: 'video', prompt, aspectRatio, maxCredits,
-          ...settings(input), stagingDir: stage }, context, context.accountId, 'flow-video',
+          ...settings(input), ...(referenceFiles.length && { referenceFiles }), stagingDir: stage },
+        context, context.accountId, 'flow-video',
         async () => (await guard(input, context.accountId, context.signal)).balance);
         const artifacts = result.files.map((file, index) => {
           const bytes = stagedBytes(stage, file, fileLimit);
@@ -419,7 +494,79 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
     },
   };
 
-  return [video, image];
+  // 4K is an Ultra setting. A plan that has not been read yet is tried all the same; the page,
+  // and the figure it writes into its own menu, have the last word.
+  const enlarges = (id, size) => size !== '4K'
+    || (savedBalance(home, id)?.models?.upsample4k ?? tierOf(home, id) !== 'pro');
+
+  function bindUpscale(input) {
+    const reason = unavailable();
+    if (reason) throw refusal(404, reason);
+    const ids = flowAccounts(home);
+    if (!ids.includes(input.accountId)) throw refusal(404, `Flow 只开通了账号 ${ids.join('、')}`);
+    if (!gemini.dedicated(input.accountId)) {
+      throw refusal(404, `Flow 指定的账号 ${input.accountId} 不存在、已停用或不是直连账号`);
+    }
+    if (!enlarges(input.accountId, input.resolution)) {
+      throw new FlowError('FLOW_TIER_REQUIRED', 'notStarted', undefined,
+        `放大到 ${input.resolution} 只有 Ultra 账号能做，${input.accountId} 不是。`);
+    }
+    return input.accountId;
+  }
+
+  async function guardUpscale(input, accountId, signal) {
+    let balance;
+    try {
+      balance = await readBalance(accountId, { signal, force: true });
+    } catch (error) {
+      throw error instanceof FlowError ? error : new FlowError('READ_FAILED', 'notStarted');
+    }
+    if (input.resolution === '4K' && (balance.models?.upsample4k ?? balance.tier === 'ultra') !== true) {
+      throw new FlowError('FLOW_TIER_REQUIRED', 'notStarted', undefined,
+        `${accountId} 是 ${balance.tier} 档，做不了 4K 高清重塑，未发送。`);
+    }
+    const wanted = upscalePrice(input.resolution);
+    if (wanted > input.maxCredits) {
+      throw new FlowError('FLOW_COST_TOO_HIGH', 'notStarted', undefined,
+        `按 Flow 的价目表放大到 ${input.resolution} 约 ${wanted} 点，超过 maxCredits ${input.maxCredits}，未发送。`);
+    }
+    if (balance.credits < wanted) {
+      throw new FlowError('FLOW_CREDITS_EXHAUSTED', 'notStarted', undefined,
+        `${accountId} 还剩 ${balance.credits} 点，这次约要 ${wanted} 点`
+        + `${balance.refreshAt ? `，${localTime(balance.refreshAt * 1000)} 恢复` : ''}，未发送。`);
+    }
+    return balance;
+  }
+
+  const upscale = {
+    ...common,
+    name: 'flow.upscale',
+    group: '创作',
+    description: '把 Flow 里已经做好的视频高清重塑到更大的分辨率（1080p、4K 等，看原片大小和账号档位），'
+      + '点数由 Flow 自己在菜单里写明，超过上限就不按；成品另存一份，不改原作品。',
+    inputSchema: upscaleSchema,
+    accounts: input => [input.accountId],
+    bind: bindUpscale,
+    execute(input, context) {
+      const { projectId, mediaId, resolution, maxCredits } = input;
+      return withStage(home, async stage => {
+        const result = await send({ action: 'upscale', projectId, mediaId, maxCredits,
+          ...(resolution && { resolution }), stagingDir: stage }, context, context.accountId, 'flow-upscale',
+        () => guardUpscale(input, context.accountId, context.signal));
+        const artifacts = result.files.map((file, index) => {
+          const bytes = stagedBytes(stage, file, fileLimit);
+          if (!bytes) throw new FlowError('DOWNLOAD_FAILED', 'completed');
+          let path;
+          try { path = context.writeArtifact(file.name, bytes); } catch { throw new FlowError('DOWNLOAD_FAILED', 'completed'); }
+          return { path, filename: file.name, mimeType: 'video/mp4', sizeBytes: bytes.length,
+            ...result.pieces[index], ...measure(bytes) };
+        });
+        return { ...describe(result), accountId: context.accountId, artifacts, ...spending(result) };
+      });
+    },
+  };
+
+  return [video, image, upscale];
 }
 
 // What the account held before and after, as read inside its own turn.
@@ -429,8 +576,8 @@ function spending({ creditsBefore, creditsAfter, creditsCharged, creditsRefreshA
 }
 
 // What the worker saw, without the file bookkeeping.
-function describe({ projectId, count, generationSeconds, creditsQuoted, creditsReceipt, agentSummary, confirmText }) {
-  return { projectId, count, generationSeconds,
+function describe({ projectId, count, generationSeconds, creditsQuoted, creditsReceipt, agentSummary, confirmText, resolution }) {
+  return { projectId, count, generationSeconds, ...(resolution !== undefined && { resolution }),
     ...(creditsQuoted !== undefined && { creditsQuoted }),
     ...(creditsReceipt !== undefined && { creditsReceipt }),
     ...(agentSummary && { agentSummary }), ...(confirmText && { confirmText }) };

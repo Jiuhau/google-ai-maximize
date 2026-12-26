@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { crc32, deflateSync } from 'node:zlib';
 import { runAccountsCli } from '../src/accounts-cli.js';
 import { flowAccounts, noteBalance, savedBalance, setFlowAccounts } from '../src/flow-accounts.js';
 import { createFlowTools, priceOf, settings, ultraSeconds } from '../src/flow.js';
@@ -33,6 +34,27 @@ const script = `
       const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
       return end({ ok: true, result: { credits: saved.credits - spent(request.accountId), tier: saved.tier,
         refreshAt: 1800090537, models: { omni: true, veoLite: true } } });
+    }
+    if (request.action === 'upscale') {
+      const size = request.resolution ?? '720p';
+      const price = size === '4K' ? 50 : 0;
+      if (price > request.maxCredits) return error('FLOW_COST_TOO_HIGH', 'notStarted', '菜单里写着 ' + price + ' 点');
+      if (request.mediaId === 'd0000000-0000-4000-8000-000000000000') {
+        return error('UNSUPPORTED_SETTING', 'notStarted', 'Flow 给这件作品的高清重塑档位里没有 ' + size);
+      }
+      if (price) process.stdout.write('{"event":"submitted"}\\n');
+      fs.appendFileSync(spentFile, JSON.stringify({ id: request.accountId, credits: price }) + '\\n');
+      const name = 'flow-upscale-' + size.toLowerCase() + '.mp4';
+      const data = Buffer.from('fake upscaled video');
+      fs.writeFileSync(path.join(request.stagingDir, name), data);
+      return end({ ok: true, result: { projectId: request.projectId, count: 1, resolution: size,
+        creditsQuoted: price, confirmText: size + ' 已高清重塑', generationSeconds: 5.5,
+        files: [{ name, sizeBytes: data.length, sha256: crypto.createHash('sha256').update(data).digest('hex') }],
+        pieces: [{ mediaId: request.mediaId, resolutionShown: '360P', durationShown: '00:00:03' }] } });
+    }
+    if (request.referenceFiles) {
+      fs.appendFileSync(path.join(home, 'staged.jsonl'), JSON.stringify(request.referenceFiles
+        .map(file => [file, fs.readFileSync(path.join(request.stagingDir, file)).length])) + '\\n');
     }
     const how = /\\bhow=(\\w+)/.exec(request.prompt)?.[1] ?? 'OK';
     if (how === 'EARLY') return error('FLOW_CONFIRM_OFF', 'notStarted', '关着');
@@ -104,6 +126,8 @@ function fixture(t, ids = ['a'], balances = { a: { credits: 1000, tier: 'pro' } 
   });
   const requests = () => (existsSync(join(home, 'requests.jsonl'))
     ? readFileSync(join(home, 'requests.jsonl'), 'utf8').split('\n').slice(0, -1).map(line => JSON.parse(line)) : []);
+  const staged = () => (existsSync(join(home, 'staged.jsonl'))
+    ? readFileSync(join(home, 'staged.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []);
   async function until(check) {
     for (const deadline = Date.now() + 15_000; Date.now() < deadline; await delay(10)) {
       const value = check();
@@ -113,7 +137,7 @@ function fixture(t, ids = ['a'], balances = { a: { credits: 1000, tier: 'pro' } 
   }
   let count = 0;
   return {
-    home, tasks, store, scripts, requests, until, tools: flow,
+    home, tasks, store, scripts, requests, staged, until, tools: flow,
     balance: (id, value) => noteBalance(home, id, value),
     sent: () => requests().filter(request => request.action !== 'balance'),
     make: (prompt, fields = {}, tool = 'flow.video') => tasks.submit(tool, { prompt, requestId: 'r' + ++count, ...fields }),
@@ -336,4 +360,149 @@ test('without a reading of the balance nothing is sent', async t => {
   assert.equal(task.remoteState, 'notStarted');
   assert.match(task.error, /READ_FAILED/);
   assert.deepEqual(f.sent(), []);
+});
+
+// A real little PNG: the local-file rules read it through, so a stand-in will not do.
+function png(width = 4, height = 4) {
+  const chunk = (tag, data) => {
+    const body = Buffer.concat([Buffer.from(tag, 'latin1'), data]);
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([length, body, crc]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 2, 0, 0, 0], 8);
+  const rows = Buffer.concat(Array.from({ length: height },
+    () => Buffer.concat([Buffer.alloc(1), Buffer.alloc(width * 3, 200)])));
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header),
+    chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+test('reference pictures are read by the local-file rules and staged for the worker', async t => {
+  const f = fixture(t);
+  const folder = mkdtempSync(join(tmpdir(), 'gam-flow-refs-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const picture = join(folder, 'ref.png');
+  writeFileSync(picture, png(8, 6));
+  const task = await f.done(await f.make('一只船', { durationSeconds: 3, maxCredits: 5, referenceImages: [picture] }));
+  assert.equal(task.status, 'succeeded');
+  // Only a name crosses over, never the caller's own path, and the bytes are really there.
+  const [name] = f.sent()[0].referenceFiles;
+  assert.match(name, /^ref-[0-9a-f]{10}-1\.png$/, '名字每次都带一串随机的，免得认成上次传的那张');
+  assert.equal(JSON.stringify(f.sent()[0]).includes(folder.replaceAll('\\', '\\\\')), false);
+  assert.deepEqual(f.staged(), [[[name, png(8, 6).length]]]);
+  // A second call with the same picture gets a name of its own.
+  await f.done(await f.make('一只船', { durationSeconds: 3, maxCredits: 5, referenceImages: [picture] }));
+  assert.notEqual(f.sent()[1].referenceFiles[0], name);
+});
+
+test('a picture this service may not read is refused before anything is queued', async t => {
+  const f = fixture(t);
+  const folder = mkdtempSync(join(tmpdir(), 'gam-flow-refs-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const good = join(folder, 'ref.png');
+  writeFileSync(good, png());
+  writeFileSync(join(folder, 'cookies.png'), png());
+  writeFileSync(join(folder, 'notes.txt'), 'hello');
+  writeFileSync(join(f.home, 'inside.png'), png());
+  const bad = [
+    [join(folder, 'cookies.png'), /敏感/],
+    [join(folder, 'notes.txt'), /PNG/],
+    [join(folder, 'gone.png'), /找不到/],
+    [join(f.home, 'inside.png'), /数据目录/],
+    [`${folder}\\..\\${folder.split('\\').at(-1)}\\ref.png`, /\.\./],
+    ['relative.png', /referenceImages/],
+  ];
+  for (const [file, words] of bad) {
+    await assert.rejects(f.tasks.submit('flow.video', { requestId: 'ref-' + Math.random(), prompt: '一只船',
+      durationSeconds: 3, maxCredits: 5, referenceImages: [file] }), error => words.test(error.message), file);
+  }
+  await assert.rejects(f.tasks.submit('flow.video', { requestId: 'ref-many', prompt: '一只船',
+    referenceImages: [good, good, good, good] }), /referenceImages/);
+  assert.deepEqual(f.sent(), []);
+  // A file that only goes wrong when it is read through fails the task, and still sends nothing.
+  writeFileSync(join(folder, 'fake.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
+  const task = await f.done(await f.make('一只船', { durationSeconds: 3, maxCredits: 5,
+    referenceImages: [join(folder, 'fake.png')] }));
+  assert.equal(task.status, 'failed');
+  assert.deepEqual(f.sent(), []);
+});
+
+test('an enlargement is one account\'s own piece, at a tier that account has', async t => {
+  const f = fixture(t, ['a', 'b'], { a: { credits: 900, tier: 'pro' }, b: { credits: 9000, tier: 'ultra' } });
+  const piece = { projectId: '00000000-0000-4000-8000-000000000001', mediaId: '00000000-0000-4000-8000-000000000002' };
+  const ask = (fields, id = 'up-' + Math.random()) =>
+    f.tasks.submit('flow.upscale', { requestId: id, ...piece, accountId: 'a', ...fields });
+  for (const [fields, words] of [[{ projectId: 'nope' }, /projectId/], [{ mediaId: '' }, /mediaId/],
+    [{ resolution: '8K' }, /resolution/], [{ maxCredits: -1 }, /maxCredits/], [{ prompt: '猫' }, /prompt/]]) {
+    await assert.rejects(ask(fields), error => words.test(error.message), JSON.stringify(fields));
+  }
+  await assert.rejects(f.tasks.submit('flow.upscale', { requestId: 'up-noaccount', ...piece }), /accountId/);
+  // 4K is an Ultra setting. Until a balance has been read the plan is not known, so the request
+  // is let through and the reading before the send turns it down; afterwards it never queues.
+  const unread = await f.done(await ask({ resolution: '4K' }, 'up-4k-unread'));
+  assert.equal(unread.status, 'failed');
+  assert.match(unread.error, /FLOW_TIER_REQUIRED/);
+  assert.deepEqual(f.sent(), []);
+  await assert.rejects(ask({ resolution: '4K' }), /FLOW_TIER_REQUIRED/);
+  assert.deepEqual(f.sent(), []);
+  // The cheapest tier the piece has, taken on the account that made it.
+  const free = await f.done(await ask({}));
+  assert.equal(free.status, 'succeeded');
+  assert.equal(free.accountId, 'a');
+  assert.equal(free.result.resolution, '720p');
+  assert.equal(free.result.creditsCharged, 0);
+  assert.equal(free.result.artifacts[0].mediaId, piece.mediaId);
+  assert.equal(f.sent().at(-1).action, 'upscale');
+  assert.equal(f.sent().at(-1).projectId, piece.projectId);
+  // 4K on the Ultra account: read before and after, and what it really cost is in the result.
+  const paid = await f.done(await f.tasks.submit('flow.upscale', { requestId: 'up-4k', ...piece,
+    accountId: 'b', resolution: '4K' }));
+  assert.equal(paid.status, 'succeeded');
+  assert.equal(paid.result.creditsQuoted, 50);
+  assert.equal(paid.result.creditsCharged, 50);
+  assert.equal(paid.result.creditsBefore - paid.result.creditsAfter, 50);
+});
+
+test('an enlargement that costs too much, or that the piece is not offered, spends nothing', async t => {
+  const f = fixture(t, ['b'], { b: { credits: 9000, tier: 'ultra' } });
+  const piece = { projectId: '00000000-0000-4000-8000-000000000001', mediaId: '00000000-0000-4000-8000-000000000002' };
+  // The price table turns 4K down before the browser is even opened.
+  const dear = await f.done(await f.tasks.submit('flow.upscale', { requestId: 'up-cap', ...piece,
+    accountId: 'b', resolution: '4K', maxCredits: 10 }));
+  assert.equal(dear.status, 'failed');
+  assert.match(dear.error, /FLOW_COST_TOO_HIGH/);
+  assert.equal(dear.remoteState, 'notStarted');
+  assert.deepEqual(f.sent(), []);
+  // What the page offers depends on the piece, and that is only known once it is open.
+  const missing = await f.done(await f.tasks.submit('flow.upscale', { requestId: 'up-none', ...piece,
+    accountId: 'b', mediaId: 'd0000000-0000-4000-8000-000000000000', resolution: '2K' }));
+  assert.equal(missing.status, 'failed');
+  assert.match(missing.error, /UNSUPPORTED_SETTING/);
+  assert.equal(missing.remoteState, 'notStarted');
+  assert.equal(f.sent().length, 1);
+  // Not enough left for a 4K enlargement, and nothing is sent.
+  f.balance('b', { credits: 9, tier: 'ultra' });
+  writeFileSync(join(f.home, 'balance-b.json'), JSON.stringify({ credits: 9, tier: 'ultra' }));
+  const broke = await f.done(await f.tasks.submit('flow.upscale', { requestId: 'up-poor', ...piece,
+    accountId: 'b', resolution: '4K' }));
+  assert.equal(broke.status, 'failed');
+  assert.match(broke.error, /FLOW_CREDITS_EXHAUSTED/);
+  assert.equal(f.sent().length, 1);
+});
+
+test('the enlargement tool opens and closes with the rest of the pool', async t => {
+  const f = fixture(t, []);
+  const closed = await f.row('flow.upscale');
+  assert.equal(closed.effective, false);
+  assert.match(closed.reason, /未开通.*flow-on/);
+  assert.deepEqual(await f.cli('flow-on', 'a'), { flow: 'a' });
+  assert.ok((await f.listed()).includes('flow.upscale'));
+  f.tasks.setEnabled('tool', 'flow.upscale', false);
+  assert.ok(!(await f.listed()).includes('flow.upscale'));
+  assert.ok((await f.listed()).includes('flow.video'));
 });

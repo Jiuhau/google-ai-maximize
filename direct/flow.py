@@ -1,11 +1,18 @@
 """Flow web page worker: one request per process, driven through Windows UI Automation.
 
-A request is a description of a video or of a picture. Flow has no form for the settings any
-more: the agent is told what to make in one sentence, repeats back what it understood, and for a
-video asks "要消耗 N 个点数…" before it spends anything. This worker reads that sentence and that
-number, and only presses 批准 when both match the request and N is within the caller's cap; it
-presses 拒绝 otherwise, which costs nothing. The model, the aspect ratio and the number of outputs
-are also set in the agent's own default settings and read back, so they are not left to the text.
+A request is a description of a video or of a picture, or an enlargement of a video already made.
+Flow has no form for the settings any more: the agent is told what to make in one sentence,
+repeats back what it understood, and for a video asks "要消耗 N 个点数…" before it spends anything.
+This worker reads that sentence and that number, and only presses 批准 when both match the request
+and N is within the caller's cap; it presses 拒绝 otherwise, which costs nothing. The model, the
+aspect ratio and the number of outputs are also set in the agent's own default settings and read
+back, so they are not left to the text.
+
+An enlargement goes a different way: it is not the agent's work but an entry of the finished
+piece's own download menu ("1080p 已高清重塑", "4K 已高清重塑 · 消耗 50 个点数"), and the page
+writes the price into that entry's label rather than asking afterwards. So the label is read
+first, checked against the caller's cap, and the entry is only pressed when it fits; a question
+asked after the press all the same is answered the same way as the agent's.
 
 Every request works in a project of its own, created for it: Flow restores the last conversation
 of a project when it is opened again, and an older turn's pending question must never be answered
@@ -52,6 +59,10 @@ CONFIRM_SECONDS = 240
 GENERATE_SECONDS = 900
 DOWNLOAD_SECONDS = 180
 EDITOR_SECONDS = 45
+# One reference picture, from the file dialog to the page having read it.
+UPLOAD_SECONDS = 180
+# "这可能需要几分钟", says the page while it enlarges.
+UPSCALE_SECONDS = 900
 
 MODELS = {"omni-1.2-flash": "Omni 1.2 Flash", "veo-3.1-lite": "Veo 3.1 - Lite"}
 IMAGE_MODELS = {"nano-banana-3": "🍌 Nano Banana 3", "nano-banana-2.1": "🍌 Nano Banana 2.1",
@@ -61,6 +72,11 @@ IMAGE_RATIOS = ("8:1", "4:1", "21:9", "16:9", "3:2", "4:3", "5:4", "1:8", "1:4",
 RESOLUTIONS = ("360p", "720p")
 IMAGE_RESOLUTIONS = ("1K", "2K")
 THINKING = {"low": "低", "medium": "中", "high": "高"}
+# What a video may be enlarged to, smallest first. Which of them a piece is offered depends on
+# the size it was made at and on the plan, so the page's own menu has the last word.
+UPSCALES = ("720p", "1080p", "2K", "4K")
+REFERENCE_TYPES = (".png", ".jpg", ".jpeg", ".webp")
+MAX_REFERENCES = 3
 
 APPROVE = ("批准", "Approve")
 REJECT = ("拒绝", "Decline", "Reject")
@@ -69,6 +85,7 @@ SKIP = ("跳过", "Skip")
 GOT_IT = ("开始使用", "Get started")
 BACK = ("返回", "Back")
 CLOSE = ("关闭", "Close")
+CANCEL = ("取消", "Cancel")
 CONFIRM_ALWAYS = ("始终", "Always")
 DOWNLOAD = ("下载媒体内容", "Download media")
 OPEN_VIDEO = ("在编辑器中打开视频", "Open video in editor")
@@ -77,6 +94,13 @@ COST = re.compile(r"要消耗\s*(\d+)\s*个点数|(\d+)\s*credits?\b", re.I)
 PIECES = re.compile(r"开始生成这\s*(\d+)\s*个|generate\s+(?:these\s+)?(\d+)\b", re.I)
 RECEIPT = re.compile(r"(\d+)\s*cr\b", re.I)
 DURATION_SHOWN = re.compile(r"\d{2}:\d{2}:\d{2}")
+# "4K 已高清重塑 · 消耗 50 个点数": what it enlarges to, and what the page says that costs.
+UPSCALED = re.compile(r"已高清重塑|高清重塑|upscal|remaster", re.I)
+MENU_COST = re.compile(r"消耗\s*(\d+)\s*个点数|(\d+)\s*credits?\b", re.I)
+# A free step says nothing about cost at all ("1080p 已高清重塑"). A step that talks about cost
+# but whose number cannot be read is never pressed, so a changed wording cannot spend by accident.
+MENU_PRICED = re.compile(r"消耗|点数|credit|point", re.I)
+MENU_SIZE = re.compile(r"^\s*(\d{3,4})[pP]\b|^\s*([248])\s*[kK]\b")
 
 
 # ---- What a page snapshot says. ----
@@ -99,6 +123,51 @@ def thinking(nodes):
 
 def new_project_button(nodes):
     return find(nodes, BUTTON, cls="projects-grid-new-project-button")
+
+
+def add_material_button(nodes):
+    """What opens the panel of material that can be put in the prompt."""
+    return find(nodes, BUTTON, cls="add-menu-trigger")
+
+
+def upload_button(nodes):
+    return find(nodes, BUTTON, cls="sidebar-upload-btn")
+
+
+def asset_items(nodes):
+    """Every piece of material the panel lists, in the order it shows them (newest first)."""
+    return [n for n in nodes if has(n, "asset-item")]
+
+
+def chips(nodes):
+    """The material already standing in the prompt box."""
+    return [n for n in nodes if has(n, "chip-container")]
+
+
+def menu_items(nodes):
+    return [n for n in nodes if n.type in (MENU_ITEM, RADIO) and has(n, "mat-mdc-menu-item")]
+
+
+def upscale_offers(nodes):
+    """(size, credits, label) for every enlargement the download menu offers.
+
+    `credits` is None when the step says it costs something but the number cannot be read.
+    """
+    found = []
+    for node in menu_items(nodes):
+        size = MENU_SIZE.match(node.name)
+        if not UPSCALED.search(node.name) or not size:
+            continue
+        cost = MENU_COST.search(node.name)
+        price = int(cost.group(1) or cost.group(2)) if cost else (None if MENU_PRICED.search(node.name) else 0)
+        found.append((f"{size.group(1)}p" if size.group(1) else f"{size.group(2)}K",
+                      price, clean(node.name)))
+    return found
+
+
+def upscaling(nodes):
+    """The line the page shows while it is enlarging."""
+    return next((n for n in nodes if n.type == TEXT and UPSCALED.search(n.name) and "正在" in n.name), None)
 
 
 def settings_button(nodes):
@@ -402,6 +471,42 @@ def set_image_defaults(window, request):
     leave_settings(window)
 
 
+def attach_references(window, stage, names):
+    """Put the caller's own pictures into the prompt box as material, one after another.
+
+    Flow takes an upload through the ordinary file dialog, the same way AI Studio does, and then
+    lists it under 上传的内容; pressing its row puts a chip in the prompt. Before the first upload
+    of an account Flow asks the account holder to agree to something about the rights to the
+    picture: this worker never answers that, it says no and stops.
+    """
+    for number, name in enumerate(names, 1):
+        before = len(chips(window.nodes()))
+        press(window, add_material_button, "在提示框中添加素材")
+        if not wait_for(lambda: upload_button(window.nodes()), SETTING_SECONDS):
+            raise Failure("PAGE_CHANGED", "Flow 的素材面板里没有“上传媒体”。")
+        if not window.pick_file(upload_button, str(stage / name)):
+            raise Failure("FLOW_UPLOAD_FAILED", f"第 {number} 张参考图没能交给 Flow 的选文件窗口。")
+        stem = name.rsplit(".", 1)[0]
+        row = lambda nodes: next((n for n in asset_items(nodes) if stem in n.name), None)
+        arrived = wait_for(lambda: (n := window.nodes()) and (modal(n) or row(n) or len(chips(n)) > before and n),
+                           UPLOAD_SECONDS)
+        shown = modal(window.nodes())
+        if shown:
+            # Agreeing to anything is the account holder's to do, so this says no and stops.
+            window.press(by_name(BUTTON, CANCEL))
+            raise Failure("CONSENT_REQUIRED",
+                          "Flow 上传参考图前要本人同意一个窗口，服务不代点，已按取消，未上传："
+                          + clean(shown.name))
+        if not arrived:
+            raise Failure("FLOW_UPLOAD_FAILED", f"第 {number} 张参考图传上去后，Flow 没有把它列出来。")
+        if len(chips(window.nodes())) <= before:
+            press(window, row, f"第 {number} 张参考图")
+            if not wait_for(lambda: len(chips(window.nodes())) > before, SETTING_SECONDS):
+                raise Failure("FLOW_UPLOAD_FAILED", f"第 {number} 张参考图没有进到提示框里。")
+    settle(window, lambda n: prompt_box(n) and generate_button(n) and not upload_button(n),
+           SETTING_SECONDS, "提示框（关掉素材面板后）")
+
+
 def sentence(request):
     """What the agent is told. Everything the caller asked for is named, in one plain line."""
     if request["action"] == "image":
@@ -414,6 +519,8 @@ def sentence(request):
             parts.append(f"每段 {request['durationSeconds']} 秒")
         if request.get("resolution"):
             parts.append(f"分辨率 {request['resolution']}")
+        if request.get("referenceFiles"):
+            parts.append(f"以提示框里附带的 {len(request['referenceFiles'])} 张图片为参考")
     return "，".join(parts) + "。内容：" + request["prompt"].strip()
 
 
@@ -706,6 +813,92 @@ def allow_repeat_downloads(profile):
         raise Failure("INVALID_PROFILE", "没能让专用浏览器连续保存成品。") from None
 
 
+# ---- Making a finished piece larger. ----
+
+def pick_upscale(offers, wanted):
+    """The enlargement to take: the one asked for, or the cheapest, smallest one on offer.
+
+    One whose price cannot be read is never chosen on its own.
+    """
+    if wanted is None:
+        priced = [offer for offer in offers if offer[1] is not None]
+        if not priced:
+            return None
+        return min(priced, key=lambda offer: (offer[1], UPSCALES.index(offer[0]) if offer[0] in UPSCALES else 9))
+    return next((offer for offer in offers if offer[0].lower() == wanted.lower()), None)
+
+
+def enlarge(window, request, announce, stage, downloads):
+    """Read what the piece's download menu offers, take the one asked for, save the file."""
+    nodes = settle(window, in_editor, READY_SECONDS, "这件作品的编辑器")
+    clear_overlays(window)
+    nodes = window.nodes()
+    if media_id(nodes) != request["mediaId"] or project_id(nodes) != request["projectId"]:
+        raise Failure("PAGE_CHANGED", "Flow 打开的不是请求里的那件作品，没有继续。")
+    facts = editor_facts(nodes)
+    # A choice already waiting here is not this request's: the question answered after the press
+    # is told apart from the agent's own only by there being nothing pending before it.
+    if awaiting_choice(nodes):
+        raise Failure("PAGE_CHANGED", "这件作品的编辑器里还挂着一个没答的问题，没有按下放大，未花点。")
+    press(window, by_name(BUTTON, DOWNLOAD), "下载媒体内容")
+    if not wait_for(lambda: menu_items(window.nodes()), SETTING_SECONDS):
+        raise Failure("PAGE_CHANGED", "Flow 的下载菜单没有打开。")
+    offers = upscale_offers(window.nodes())
+    wanted = request.get("resolution")
+    if not offers:
+        raise Failure("UNSUPPORTED_SETTING",
+                      "Flow 没有给这件作品任何高清重塑的档位，只给了："
+                      + "、".join(clean(n.name) for n in menu_items(window.nodes())))
+    shown = "、".join(f"{size}（{'点数看不懂' if credits is None else f'{credits} 点'}）"
+                     for size, credits, _ in offers)
+    chosen = pick_upscale(offers, wanted)
+    if not chosen:
+        raise Failure("UNSUPPORTED_SETTING" if wanted else "FLOW_COST_UNCLEAR",
+                      (f"Flow 给这件作品的高清重塑档位里没有 {wanted}，只有：{shown}" if wanted
+                       else f"Flow 给的高清重塑档位都读不出要花多少点，没有按，未花点：{shown}"))
+    size, credits, label = chosen
+    if credits is None:
+        raise Failure("FLOW_COST_UNCLEAR",
+                      f"Flow 说放大到 {size} 要花点数，但读不出是多少，没有按，未花点：{label}")
+    if credits > request["maxCredits"]:
+        raise Failure("FLOW_COST_TOO_HIGH",
+                      f"Flow 说放大到 {size} 要花 {credits} 点，超过本次上限 {request['maxCredits']} 点，没有按，未花点。")
+    if credits:
+        announce()
+    started = time.monotonic()
+    press(window, lambda n: next((x for x in menu_items(n) if clean(x.name) == label), None), f"{size} 高清重塑")
+    # A question asked after the press is answered the same way as the agent's own.
+    if wait_for(lambda: awaiting_choice(window.nodes()), 8):
+        asked = next((line for line in reversed(turn_text(window.nodes())) if COST.search(line)), None)
+        said = cost(asked) if asked else credits
+        if said > request["maxCredits"]:
+            turn_down(window)
+            raise Failure("FLOW_COST_TOO_HIGH",
+                          f"Flow 又说这次要 {said} 点，超过本次上限 {request['maxCredits']} 点，没有批准，未花点。")
+        announce()
+        press(window, by_name(RADIO, APPROVE), "批准")
+        credits = said
+    saved = wait_for(lambda: quietly(lambda: arrived_file(downloads)), UPSCALE_SECONDS, every=1)
+    if not saved:
+        raise Failure("FLOW_TIMEOUT", "Flow 到时限还没有做完高清重塑，点可能已经扣了。", "unknown" if credits else "notStarted")
+    data = saved.read_bytes()
+    name = f"flow-upscale-{size.lower()}{saved.suffix.lower()}"
+    (stage / name).write_bytes(data)
+    with suppress(OSError):
+        saved.unlink()
+    return dict(projectId=request["projectId"], count=1, resolution=size, creditsQuoted=credits,
+                confirmText=label, generationSeconds=round(time.monotonic() - started, 1),
+                files=[dict(name=name, sizeBytes=len(data), sha256=hashlib.sha256(data).hexdigest())],
+                pieces=[dict(mediaId=request["mediaId"], **facts)])
+
+
+def arrived_file(downloads):
+    for file in downloads.iterdir():
+        if file.suffix.lower() == ".mp4" and file.stat().st_size > 0:
+            return file
+    return None
+
+
 # ---- One request. ----
 
 def handle(request, announce):
@@ -714,11 +907,15 @@ def handle(request, announce):
     stage = Path(request["stagingDir"])
     downloads = stage / "downloads"
     downloads.mkdir(exist_ok=True)
+    upscale = request["action"] == "upscale"
+    start = f"{HOME}project/{request['projectId']}/edit/{request['mediaId']}" if upscale else HOME
     with vault.locked():
         exe, profile = browser.browser_profile(vault)
         browser.require_closed(exe, profile)
         allow_repeat_downloads(profile)
-        with opened(exe, profile, HOME, downloads) as window:
+        with opened(exe, profile, start, downloads) as window:
+            if upscale:
+                return enlarge(window, request, announce, stage, downloads)
             return produce(window, request, announce, stage, downloads)
 
 
@@ -726,6 +923,8 @@ def produce(window, request, announce, stage, downloads):
     video = request["action"] == "video"
     project = open_project(window)
     (set_video_defaults if video else set_image_defaults)(window, request)
+    if request.get("referenceFiles"):
+        attach_references(window, stage, request["referenceFiles"])
     said = sentence(request)
     before = NotTheAgent(turn_text(window.nodes()), said, request["prompt"])
     enter_prompt(window, said)
@@ -763,15 +962,36 @@ def collect(window, request, downloads, stage):
     return dict(files=files, pieces=pieces)
 
 
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+
+
 def check(request):
     """Only a request this worker can carry out exactly as it reads."""
     def bad():
         raise Failure("INVALID_REQUEST", "Invalid Flow request.")
-    if not isinstance(request, dict) or request.get("action") not in ("video", "image"):
+    if not isinstance(request, dict) or request.get("action") not in ("video", "image", "upscale"):
         bad()
-    if not valid(request.get("prompt")) or not valid(request.get("stagingDir")) \
-            or not Path(request["stagingDir"]).is_dir():
+    if not valid(request.get("stagingDir")) or not Path(request["stagingDir"]).is_dir():
         bad()
+    if request["action"] == "upscale":
+        for name in ("projectId", "mediaId"):
+            if not valid(request.get(name)) or not UUID.fullmatch(request[name]):
+                bad()
+        if request.get("resolution") not in (None, *UPSCALES):
+            bad()
+        if type(request.get("maxCredits")) is not int or not 0 <= request["maxCredits"] <= 2000:
+            bad()
+        return
+    if not valid(request.get("prompt")):
+        bad()
+    files = request.get("referenceFiles")
+    if files is not None:
+        if request["action"] != "video" or not isinstance(files, list) or not 0 < len(files) <= MAX_REFERENCES:
+            bad()
+        for name in files:
+            if not valid(name) or Path(name).name != name or not name.lower().endswith(REFERENCE_TYPES) \
+                    or not (Path(request["stagingDir"]) / name).is_file():
+                bad()
     if request["action"] == "video":
         if request.get("count") not in (1, 2, 3, 4):
             bad()

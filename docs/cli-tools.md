@@ -686,7 +686,7 @@ scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结
 
 | 操作 | 必填 | 可选 |
 | --- | --- | --- |
-| `run` | `prompt`、`requestId` | `model`、`durationSeconds`、`resolution`、`aspectRatio`、`count`、`maxCredits`、`accountId` |
+| `run` | `prompt`、`requestId` | `model`、`durationSeconds`、`resolution`、`aspectRatio`、`count`、`referenceImages`、`maxCredits`、`accountId` |
 
 | 字段 | 取值 | 说明 |
 | --- | --- | --- |
@@ -697,6 +697,7 @@ scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结
 | `resolution` | 只能是 360p / 720p | 分辨率，不填 360p。360p 约 1 点/秒，720p 约 3 点/秒 |
 | `aspectRatio` | 只能是 16:9 / 9:16 | 宽:高，默认 16:9；在智能体的默认设置里设好再发，发送后核对它复述的参数 |
 | `count` | 整数，1–4 | 这次生成几段，1 到 4，默认 1；点数按段数乘 |
+| `referenceImages` | 数组（每项文本，1–3 项） | 参考图，本机 PNG/JPEG/WebP 的绝对路径，最多 3 张，每张 20 MB 以内；会上传到这个账号的 Flow 素材库。不填就和原来一样，一个字都不变 |
 | `maxCredits` | 整数，1–2000 | 最多花多少点，默认 30。Flow 弹出的确认框里写明要消耗多少点，超过上限就按拒绝，不花点 |
 | `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
 
@@ -726,4 +727,27 @@ Flow 里作图：走 Flow 单独的每日图片额度，不花 Flow 点数，可
 
 ```powershell
 '{"requestId":"flow-image-001","prompt":"一只在窗台上打盹的橘猫，水彩风","aspectRatio":"16:9","resolution":"1K"}' | node src/main.js run flow.image - --wait
+```
+
+## flow.upscale
+
+把 Flow 里已经做好的视频高清重塑到更大的分辨率（1080p、4K 等，看原片大小和账号档位），点数由 Flow 自己在菜单里写明，超过上限就不按；成品另存一份，不改原作品。耗时：实测 3 秒片到 1080p 约 1 分钟（含开网页和下载），最多等 15 分钟。
+
+成片在 result.artifacts（MP4，带从文件本身读出的宽高和时长）。放大不改原作品，是另存一份。result.creditsQuoted 是 Flow 在菜单里写明的点数，result.creditsCharged 是发送前后各读一次余额算出来的。
+
+| 操作 | 必填 | 可选 |
+| --- | --- | --- |
+| `run` | `projectId`、`mediaId`、`accountId`、`requestId` | `resolution`、`maxCredits` |
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `projectId` | 文本 | 作品所在的 Flow 项目编号，取自 flow.video 结果里的 projectId |
+| `mediaId` | 文本 | 作品编号，取自 flow.video 结果 artifacts 里的 mediaId |
+| `accountId` | 文本 | 做出这件作品的账号，必填：放大只能在同一个账号里做 |
+| `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `resolution` | 只能是 720p / 1080p / 2K / 4K | 放大到哪一档（720p/1080p/2K/4K），不填用这件作品能用的最便宜、最小的那一档；4K 只有 Ultra 有 |
+| `maxCredits` | 整数，0–2000 | 最多花多少点，默认 60。到 1080p 通常 0 点，4K 是 50 点；菜单里写明的点数超过上限就不按，不花点 |
+
+```powershell
+'{"requestId":"flow-upscale-001","accountId":"personal","projectId":"00000000-0000-4000-8000-000000000001","mediaId":"00000000-0000-4000-8000-000000000002","resolution":"1080p","maxCredits":0}' | node src/main.js run flow.upscale - --wait
 ```

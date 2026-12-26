@@ -12,7 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import flow
 import flow_read
-from aistudio import BUTTON, EDIT, LINK, TEXT, Node
+from aistudio import BUTTON, EDIT, LINK, OPTION, TEXT, Node
 from vault import Failure
 
 VIDEO = dict(accountId="a", action="video", prompt="一只纸船", model="omni-1.2-flash", aspectRatio="16:9",
@@ -57,6 +57,14 @@ def editor(url=EDITOR):
             Node(BUTTON, "下载媒体内容"), text("总时长："), text("00:00:03")]
 
 
+UPSCALE = dict(accountId="a", action="upscale", projectId="00000000-0000-4000-8000-000000000001",
+               mediaId="00000000-0000-4000-8000-000000000002", resolution="1080p", maxCredits=60)
+
+
+def item(name):
+    return Node(flow.MENU_ITEM, name, cls="mat-mdc-menu-item flow-internal-menu-item")
+
+
 class Requests(unittest.TestCase):
     def test_worker_refuses_a_request_it_cannot_carry_out(self):
         for bad in ('{"action":"dance"}', '{"action":"video"}', "not json"):
@@ -81,6 +89,28 @@ class Requests(unittest.TestCase):
             with self.assertRaises(Failure):
                 flow.check({**VIDEO, "stagingDir": folder + "-gone"})
 
+    def test_an_enlargement_names_one_piece_of_this_account(self):
+        with tempfile.TemporaryDirectory() as folder:
+            flow.check({**UPSCALE, "stagingDir": folder})
+            flow.check({**UPSCALE, "stagingDir": folder, "resolution": None})
+            for change in (dict(projectId="not-a-uuid"), dict(mediaId=""), dict(mediaId=None),
+                           dict(resolution="8K"), dict(resolution="360p"), dict(maxCredits=-1),
+                           dict(maxCredits="60"), dict(projectId="../../etc")):
+                with self.assertRaises(Failure):
+                    flow.check({**UPSCALE, "stagingDir": folder, **change})
+
+    def test_reference_pictures_are_staged_names_and_nothing_else(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "ref-1.png").write_bytes(b"x")
+            flow.check({**VIDEO, "stagingDir": folder, "referenceFiles": ["ref-1.png"]})
+            for files in ([], ["ref-1.png"] * 4, ["gone.png"], ["ref-1.png", "gone.png"],
+                          [r"C:\Users\someone\ref-1.png"], ["../ref-1.png"], ["ref-1.exe"], "ref-1.png"):
+                with self.assertRaises(Failure):
+                    flow.check({**VIDEO, "stagingDir": folder, "referenceFiles": files})
+            # A picture is one thing a video takes; the picture tool does not take them.
+            with self.assertRaises(Failure):
+                flow.check({**PICTURE, "stagingDir": folder, "referenceFiles": ["ref-1.png"]})
+
     def test_the_sentence_names_everything_that_was_asked_for(self):
         said = flow.sentence(VIDEO)
         for word in ("Omni 1.2 Flash", "1 段", "16:9", "每段 3 秒", "360p", "一只纸船"):
@@ -88,6 +118,11 @@ class Requests(unittest.TestCase):
         self.assertIn("1 张 16:9、1K 的图片", flow.sentence(PICTURE))
         # Whatever the agent repeats back has to contain these for the spend to be approved.
         self.assertEqual(flow.wants(VIDEO), ["Omni 1.2 Flash", "16:9", "3 秒", "360p"])
+        # Reference pictures are named so the agent knows to use them, and nothing else changes.
+        self.assertNotIn("参考", said)
+        with_refs = flow.sentence({**VIDEO, "referenceFiles": ["ref-1.png", "ref-2.jpg"]})
+        self.assertIn("以提示框里附带的 2 张图片为参考", with_refs)
+        self.assertEqual(with_refs.replace("，以提示框里附带的 2 张图片为参考", ""), said)
 
 
 class Pages(unittest.TestCase):
@@ -96,6 +131,52 @@ class Pages(unittest.TestCase):
         self.assertEqual(found.group(1), "3")
         self.assertEqual(flow.PIECES.search("要消耗 6 个点数，开始生成这 2 个视频吗？").group(1), "2")
         self.assertEqual(flow.COST.search("This will use 20 credits.").group(2), "20")
+
+    def test_the_download_menu_says_what_each_enlargement_costs(self):
+        # What the page really showed on 2026-12-26: a 720p piece of an Ultra account.
+        menu = editor() + [item("270p GIF 动画"), item("720p 原始尺寸"),
+                           item("1080p 已高清重塑"), item("4K 已高清重塑 · 消耗 50 个点数")]
+        self.assertEqual(flow.upscale_offers(menu), [("1080p", 0, "1080p 已高清重塑"),
+                                                     ("4K", 50, "4K 已高清重塑 · 消耗 50 个点数")])
+        # The piece's own size is not an enlargement, and neither is the animation.
+        self.assertEqual(flow.upscale_offers(editor() + [item("360p 原始尺寸"), item("270p GIF 动画")]), [])
+
+    def test_a_price_that_cannot_be_read_is_not_taken_for_free(self):
+        """A changed wording must never let a step that costs something be pressed."""
+        for label in ("4K 已高清重塑 · 50 个点数", "4K 已高清重塑 · 消耗 1,000 个点数",
+                      "4K 已高清重塑 · costs some credits"):
+            self.assertEqual(flow.upscale_offers(editor() + [item(label)]), [("4K", None, label)], label)
+        # Saying nothing at all about cost is how the free ones really look, and stays free.
+        self.assertEqual(flow.upscale_offers(editor() + [item("1080p 已高清重塑")]),
+                         [("1080p", 0, "1080p 已高清重塑")])
+
+    def test_which_enlargement_is_taken(self):
+        offers = [("1080p", 0, "a"), ("4K", 50, "b"), ("720p", 0, "c")]
+        # Asked for by name; unknown to this piece means nothing is taken.
+        self.assertEqual(flow.pick_upscale(offers, "4K")[1], 50)
+        self.assertIsNone(flow.pick_upscale(offers, "2K"))
+        # Unasked: the cheapest, and the smallest of the ones that cost the same.
+        self.assertEqual(flow.pick_upscale(offers, None)[0], "720p")
+        self.assertEqual(flow.pick_upscale([("4K", 50, "b"), ("1080p", 1, "a")], None)[0], "1080p")
+        # Unasked: one whose price cannot be read is never chosen on its own.
+        self.assertEqual(flow.pick_upscale([("1080p", None, "a"), ("4K", 50, "b")], None)[0], "4K")
+        self.assertIsNone(flow.pick_upscale([("1080p", None, "a")], None))
+
+    def test_the_page_says_while_it_is_enlarging(self):
+        said = "正在对视频进行高清重塑。这可能需要几分钟。为获得最佳效果，不要同时启动多个高清重塑作业。"
+        self.assertIsNotNone(flow.upscaling([text(said)]))
+        self.assertIsNone(flow.upscaling([text("视频生成中，你可以稍后询问我进度。")]))
+
+    def test_the_material_panel_and_its_chips_are_told_apart(self):
+        panel = [root(), Node(BUTTON, "上传媒体", cls="sidebar-upload-btn"),
+                 Node(OPTION, "ref-1.png 图片", cls="asset-item"),
+                 Node(OPTION, "一只纸船 视频", cls="asset-item")]
+        self.assertIsNotNone(flow.upload_button(panel))
+        self.assertEqual(len(flow.asset_items(panel)), 2)
+        self.assertEqual(flow.chips(panel), [])
+        attached = panel + [Node(BUTTON, "素材", cls="chip-container")]
+        self.assertEqual(len(flow.chips(attached)), 1)
+        self.assertIsNotNone(flow.add_material_button([Node(BUTTON, "在提示框中添加素材", cls="add-menu-trigger")]))
 
     def test_a_question_already_answered_is_not_taken_for_this_one(self):
         asking = [Node(flow.RADIO, "批准", cls="option-row"), Node(flow.RADIO, "拒绝", cls="option-row")]
