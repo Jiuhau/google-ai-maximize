@@ -1,0 +1,94 @@
+# 功能覆盖表
+
+每个工具的每个操作：实现了没有、最后一次真实验证是什么时候、哪个档位的账号、结果，以及已知限制。更新到 2026-12-26。
+
+- **依据**只有两条：本机正式服务的任务记录（只读查询），和 2026-12-26 为补齐空白做的实测。没有记录的一律写「没有记录」，不推断。
+- **档位**只写 Pro、Ultra，不写账号别名。
+- **真实验证**指在真实订阅账号上跑通并核对过成品。只跑过离线测试的写「仅离线」。一次样本不代表稳定。
+- 「实现」说的是订阅直连（`transport=gemini-webapi`）这条路。契约里有、直连没写的操作标「直连无」，调用会被拒绝。
+- 实现了不等于能调：每个账号的每个操作还要本人逐条登记验收，没登记的不会出现在 `tools --available` 和 MCP 工具清单里。见 [README 的登录和开通](../README.md#登录和开通)。
+
+## Gemini 网页版池
+
+| 工具 | 操作 | 实现 | 最后一次真实验证 | 档位 | 结果 | 已知限制或缺口 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `chat` | `new` | 有 | 2026-12-25 | Ultra | 通过 | 可[选模型](direct-sdk.md#选模型) |
+| `chat` | `continue` | 有 | 2026-12-25 | Ultra | 通过 | |
+| `search` | `search` | 有 | 2026-12-25 | Ultra | 通过 | `domains`、日期范围、`maxSources` 只写进提示词，不保证；没来源报 `SEARCH_UNANSWERED`；`sourceRefs` 不支持 |
+| `analyze` | `analyze` | 有 | 2026-12-25 | Ultra | 通过 | 最多 10 个文件、合计 40 MiB；表格（XLSX、CSV、TSV）不收 |
+| `analyze` | `followUp` | 有 | 2026-12-26 | Pro | 通过（首次真跑，9 秒，引用能对回原文） | 要带 `conversationId` 和上一轮的 `expectedTurnId`，并再次给出同一组 `inputRefs`。**正式服务账号还没登记这个操作**，本次用临时实例验证 |
+| `research` | `run` | 有 | 2026-12-26 | Pro | 通过（22 分钟） | 正常 2–9 分钟，出现过 31–40 分钟；最多等 60 分钟 |
+| `research` | `followUp` | 有 | 2026-12-26 | Pro | 通过（首次真跑，5 秒） | 要带 `researchId` 和上一轮的 `expectedTurnId` |
+| `research` | `status` | 有 | 2026-12-22 | Ultra | 通过 | |
+| `research` | `get` | 有 | 2026-12-22 | Ultra | 通过 | |
+| `research` | `plan`、`revisePlan`、`confirmPlan`、`cancel`、`export` | 直连无 | — | — | — | 只有网页账号那条路有；直连一次 `run` 内部自动确认计划 |
+| `image` | `generate` | 有 | 2026-12-26 | Pro | 通过（23 秒，1024×1024） | 每次 1 张；`maskRef`、`count>1`、表外比例和尺寸不支持；选 `1K` 时下载接口会把图放大一倍 |
+| `image` | `edit` | 有 | 2026-12-26 | Pro | 通过（首次真跑，32 秒，改色正确） | 素材要先 `assets-cli.js import`；改本服务生成过的图必须带 `expectedVersionId`，否则 409；成品落在数据目录里，不能直接再导入，要先复制到数据目录外。**正式服务账号还没登记这个操作**，本次用临时实例验证 |
+| `image` | `blend` | 有 | 2026-12-26 | Pro | 通过（首次真跑，44 秒，两张图都用上了） | `imageRefs` 2–4 张，同上两条。**正式服务账号还没登记这个操作**，本次用临时实例验证 |
+| `image` | `get` | 有 | 2026-12-22 | Pro | 通过 | 按 `result.imageId` 重下，不重新生成 |
+| `video` | `generate` | 有 | 2026-12-25 | Ultra | 通过 | 10 或 15 秒，**15 秒只有 Ultra 能做**，Pro 带时长码会被忽略、照出 10 秒还扣额度；`resolution`、`withAudio` 不支持 |
+| `video` | `get` | 有 | 2026-12-25 | Ultra | 通过 | |
+| `video` | `edit`、`gif` | 直连无 | — | — | — | 发送前直接拒绝 |
+| `music` | `song` | 有 | 2026-12-22 | Pro | 通过 | 只有短版 / 标准两档（`length`），没有按秒数选；`durationSeconds`、`lyrics` 不支持；曲风和人声只能写进提示词 |
+| `music` | `instrumental` | 有 | 2026-12-25 | Pro | 通过 | |
+| `music` | `get` | 有 | 2026-12-22 | Pro | 通过 | |
+| `canvas` | `create` | 有 | 2026-12-22 | Ultra | 通过 | 不收 `inputRefs`、`sourceRefs`；`language` 只写进消息 |
+| `canvas` | `get` | 有 | 2026-12-22 | Ultra | 通过 | |
+| `canvas` | `update`、`versions` | 直连无 | — | — | — | |
+| `slides` | `create` | 有 | 2026-12-22 | Ultra | 通过（4 次成功，都带成品） | 交付的是画布源码，不是 PPTX 或 PDF |
+| `slides` | `get` | 有 | 2026-12-22 | Ultra | 通过 | |
+| `slides` | `update`、`versions`、`export` | 直连无 | — | — | — | |
+| `learning` | `storybook` | 有 | 2026-12-22 | Pro | 通过 | 不支持 `inputRefs`、`sourceRefs`；结构不符报 `UNUSABLE_REPLY`，额度已扣 |
+| `learning` | `quiz` | 有 | 2026-12-22 | Ultra | 通过 | |
+| `learning` | `flashcards` | 有 | 2026-12-22 | Ultra | 通过 | |
+| `learning` | `get` | 有 | 2026-12-22 | Ultra | 通过 | |
+| `podcast` | `generate` | 有 | 没有成功记录 | — | 2026-12-22 唯一一次失败 | **本机已关闭**：Google 端当天 7 次都在约 30 分钟时失败，网页自己发起也一样。[原因和重开命令](direct-tasks.md#播客) |
+| `podcast` | `get` | 有 | 没有记录 | — | — | 下载和解析仅离线 |
+| `agent` | `start` | 有 | 2026-12-22 | Ultra | 通过 | 目标后固定附加「不下单、不支付、不发消息、不改设置、不登录第三方」；要[本地授权](consent.md)；停在确认步骤时服务取消任务，这条路径仅离线，实跑没遇到过 |
+| `agent` | `status` | 有 | 2026-12-22 | Ultra | 通过 | |
+| `agent` | `get` | 有 | 2026-12-22 | Ultra | 通过 | |
+| `agent` | `confirmAction`、`provideInput`、`cancel` | 直连无 | — | — | — | |
+| `schedule` | `create` | 有 | 2026-12-26 | Pro | 通过（70 秒） | 只支持 `kind=chat` 的一次性提醒；要账号先连 Google Tasks，否则 `TASKS_NOT_CONNECTED`；要[本地授权](consent.md) |
+| `schedule` | `list` | 有 | 2026-12-26 | Pro | 通过 | 不分页 |
+| `schedule` | `get` | 有 | 2026-12-26 | Pro | 通过 | |
+| `schedule` | `update` | 有 | 2026-12-26 | Pro | 通过（首次真跑，3 秒，时间改掉并回读确认） | 只收 `title`、`prompt`、`timing`；要 `expectedVersionId`；要本地授权 |
+| `schedule` | `pause` | 有 | 2026-12-26 | Pro | 通过（首次真跑，`nextRunAt` 变空） | 只能暂停 `active` 的；要本地授权 |
+| `schedule` | `resume` | 有 | 2026-12-26 | Pro | 通过（首次真跑，`nextRunAt` 恢复） | 只能恢复 `paused` 的；恢复后 `versionId` 回到暂停前那个值（版本号是内容摘要），要本地授权 |
+| `schedule` | `delete` | 有 | 2026-12-26 | Pro | 通过 | 要 `expectedVersionId` 和本地授权 |
+| `schedule` | `history` | 直连无 | — | — | — | |
+
+### 这个池公用的几条
+
+- 写操作（`agent.start`，`schedule` 的 `create`、`update`、`pause`、`resume`、`delete`）每次都要本人在交互式终端输入一次性确认短语，管道喂不进去，批准 5 分钟内有效。见[一次性授权](consent.md)。
+- 同一个账号的发送要排队。一条任务刚结束就发下一条，常见 `ACCOUNT_BUSY`，等 30–60 秒再试。深度调研整段跑完之前，这个账号别的操作都发不出去。
+- 本机文件上传有一道敏感路径拦截：路径里带 `.ssh`、`user data`、`google ai maximize` 等目录名，或文件名像密钥、cookie、凭据的，一律不发送。**误拦的处理办法是把文件复制到别的目录**，不要改拦截规则。
+
+## AI Studio 网页额度池
+
+每个工具只有一个操作，用法差别靠字段。这个池靠程序操作网页，查不到剩余次数，默认不开。
+
+| 工具 | 实现 | 最后一次真实验证 | 档位 | 结果 | 已知限制或缺口 |
+| --- | --- | --- | --- | --- | --- |
+| `aistudio.generate` | 有 | 2026-12-23 | Pro、Ultra | 通过 19 次 / 共 38 次 | 验过的模型：Hydrogen（14 次 Pro）、3-flash-preview、3.8-flash（各 1 次 Pro）、Carbon（1 次 Ultra，Carbon 要 Ultra）；带本机文件验过 2 次（Pro）。联网搜索和 JSON schema 这两档没有单独的成功记录 |
+| `aistudio.video` | 有 | 2026-12-23 | Ultra | 通过 2 次 / 共 3 次 | 只验过纯文字生成；**带参考图没有成功记录**。本人要先开「保存到 Google Drive」。固定 10 秒 |
+| `aistudio.speech` | 有 | 2026-12-23 | Pro | 通过 6 次 / 共 8 次 | 单人 4 次、两人对话 2 次；一次最多约 11 分钟 |
+| `aistudio.music` | 有 | 2026-12-23 | Pro | 通过 5 次 / 共 31 次 | 失败率高（26/31）；时长和歌词写在描述里 |
+| `aistudio.transcribe` | 有 | 2026-12-23 | Pro | 通过 2 次 / 共 2 次 | 只验过区分说话人这一档；一次最长 8 小时，区分说话人 15 分钟 |
+| `aistudio.image` | 有 | 2026-12-23 | Pro | 通过 2 次 / 共 13 次 | 文生图 1 次、带 1 张本机图改图 1 次；**多图融合没有成功记录**。失败率高（11/13） |
+
+12-23 那个 Pro 账号间歇报 service is unavailable 或 permission denied，几分钟后恢复，同一时刻 Ultra 正常，上面几项的失败多半出在这里；没证实。
+
+## AI Mode 池
+
+| 工具 | 操作 | 实现 | 最后一次真实验证 | 档位 | 结果 | 已知限制或缺口 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `aimode.search` | `search` | 有 | 2026-12-23 | Ultra | 通过 3 次（其中 1 次指定 Carbon 模型） | 靠程序操作网页，查不到剩余次数，默认不开；**Pro 账号没有记录** |
+| `aimode.search` | `get` | 有 | 2026-12-23 | Ultra | 通过 2 次 | 只读回已有对话，不发问，不扣次数 |
+
+## 还没补上的空白
+
+- `podcast.generate`：Google 端问题，本机已关闭，没有过成功。
+- `aistudio.video` 带参考图、`aistudio.image` 多图融合、`aistudio.generate` 的联网搜索和 JSON schema：都已实现，没有真实成功记录。
+- `aimode.search` 在 Pro 账号上没跑过。
+- `image.edit`、`image.blend`、`analyze.followUp` 三个操作代码已验证可用，但两个账号都还没登记开通，正式服务里调不到。要开通，本人核对后执行
+  `node src/accounts-cli.js accept <账号> gemini.image edit --record <验收记录号>`（`blend`、`gemini.analyze followUp` 同理）。
