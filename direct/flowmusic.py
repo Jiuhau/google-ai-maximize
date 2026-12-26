@@ -4,6 +4,8 @@ stdin  one JSON line:
   {"accountId": "...", "action": "quota"}
   {"accountId": "...", "action": "create", "prompt": "...", "model": "Lyria 4",
    "format": "wav", "stagingDir": "...", "waitSeconds": 420}
+  {"accountId": "...", "action": "remix", "clipId": "...", "prompt": "...", "model": "Lyria 4",
+   "format": "wav", "stagingDir": "...", "waitSeconds": 420}
   {"accountId": "...", "action": "get", "clipId"|"conversationId": "...",
    "format": "wav", "stagingDir": "..."}
   {"accountId": "...", "action": "stems", "clipId": "...", "model": "Lyria 4",
@@ -138,6 +140,38 @@ def settled_balance(client, before, tries=None, pause=None):
     return after, after["credits"] < before
 
 
+# What one song costs in the tokens the usage ledger is kept in: 5 credits, 12 tokens each.
+SONG_TOKENS = api.SONG_CREDITS * 12
+
+
+def settled_remix(client, conversation, before):
+    """Wait for this conversation's own usage, and for the balance to have moved with it.
+
+    The bill is read off the conversation rather than off the balance, because other songs of the
+    same account may be running and theirs move the balance too. A row for this conversation can
+    also be posted in parts: a first small one, the song's own 60 tokens later. Anything under one
+    song's worth is therefore a ledger still being written, not the bill, and is waited out.
+
+    Reading any of this can fail — a timeout, a 429, a 500, a shape that changed. By then the song
+    is made and the credits are gone, and losing the song over the bookkeeping would be the worse
+    outcome of the two. So a failed reading only ends that round: the newest balance that was read
+    is kept, the bill is left unsaid, and the caller is handed the song marked `creditsSettled`
+    false. A refused token is not caught here — that is renewed a level up.
+    """
+    after = before
+    for attempt in range(SETTLE_TRIES + 1):
+        if attempt:
+            time.sleep(SETTLE_PAUSE)
+        try:
+            charged = api.remix_charge(client, conversation)
+            after = balance(client)
+        except Failure:
+            continue
+        if charged >= SONG_TOKENS and before["tokens"] - after["tokens"] >= charged:
+            return after, charged
+    return after, None
+
+
 def quota(access):
     def work(client):
         out = balance(client)
@@ -175,9 +209,12 @@ def create(access, request, announce):
     asked = request.get("waitSeconds")
     deadline = time.monotonic() + (WAIT_SECONDS if asked is None else max(0, min(int(asked), 900)))
 
+    remix = request.get("action") == "remix"
+
     def start(client):
+        source = api.remix_source(client, request["clipId"]) if remix else None
         before = balance(client)
-        if before["credits"] < api.SONG_CREDITS:
+        if before["credits"] < api.SONG_CREDITS or (remix and before["tokens"] < api.SONG_CREDITS * 12):
             raise Failure("CREDITS_EXHAUSTED",
                           f"Flow Music 这个账号只剩 {before['credits']:.0f} 个积分，一首要 "
                           f"{api.SONG_CREDITS} 个，没有发送。")
@@ -188,7 +225,7 @@ def create(access, request, announce):
         # a prompt that did reach Flow Music must never be reported as never sent, or the caller
         # sends it again and pays twice.
         announce(conversation)
-        api.ask(client, conversation, request["prompt"], request["model"])
+        api.ask(client, conversation, request["prompt"], request["model"], source=source)
         return before, conversation
 
     before, conversation = connected(access, start)
@@ -197,28 +234,52 @@ def create(access, request, announce):
         client.state = "unknown"
         state, ready = api.wait_for(client, conversation, deadline)
         # Only a song is waited out: with no song there is nothing to be taken off.
-        after, settled = settled_balance(client, before["credits"]) if ready else (balance(client), True)
+        charged = None
+        if remix and ready:
+            after, charged = settled_remix(client, conversation, before)
+            settled = charged is not None
+        else:
+            after, settled = settled_balance(client, before["credits"]) if ready else (balance(client), True)
         spent = round(before["credits"] - after["credits"], 2)
         common = {"conversationId": conversation, "model": request["model"],
                   "creditsBefore": before["credits"], "creditsAfter": after["credits"],
                   "creditsSpent": spent, "creditsLeft": after["credits"],
                   "lastRefills": after["lastRefills"], **({} if settled else {"creditsSettled": False})}
+        if remix:
+            common.update(sourceClipId=request["clipId"], tokensBefore=before["tokens"],
+                          tokensLeft=after["tokens"])
+            if ready and settled:
+                spent = round(charged / 12, 2)
+                common.update(tokensSpent=charged, creditsSpent=spent)
+            else:
+                common.pop("creditsSpent")
+        # Every way out from here names the conversation, and the song where there is one: those
+        # two numbers are what the caller reads the work back by, and the advice to do so is
+        # worth nothing without them.
+        where = f"对话编号 {conversation}"
+        # A remix's own bill comes off the conversation's usage; the balance alone would also hold
+        # whatever else this account was doing, so it is not quoted as this song's price.
+        cost = (f"本对话用量 {charged} token" if charged is not None
+                else "本对话用量还没入账，请按对话编号核对流水" if remix
+                else f"扣了 {spent} 个积分")
         if state["failure"]:
             raise Failure("GENERATION_FAILED",
-                          f"Flow Music 没有做出这首歌：{state['failure']}（扣了 {spent} 个积分）。", "completed")
+                          f"Flow Music 没有做出这首歌：{state['failure']}（{where}，{cost}）。", "completed")
         if not ready:
+            # The producer may answer with a question instead of a song — for a remix as much as
+            # for a new one. What it said is the whole of the answer, so it is passed on.
+            said = state["said"] or "没有开始生成"
             if not state["clips"]:
-                said = state["said"] or "没有开始生成"
                 raise Failure("NO_SONG",
-                              f"Flow Music 回了话但没有生成歌曲：{said}（扣了 {spent} 个积分）。", "completed")
+                              f"Flow Music 回了话但没有生成歌曲：{said}（{where}，{cost}）。", "completed")
             raise Failure("REPLY_TIMEOUT",
-                          f"已经发出，到时限还没有生成完。歌曲编号 {state['clips'][0]}，"
-                          f"用 operation=get 再取一次，不要重发。", "unknown")
+                          f"已经发出，到时限还没有生成完。歌曲编号 {state['clips'][0]}，{where}，"
+                          f"用 operation=get 再取一次，不要重发。它说：{said}", "unknown")
         clip = ready[0]
         form, file = collect(client, clip, want, stage)
         if not file:
             raise Failure("DOWNLOAD_FAILED",
-                          f"歌曲已经生成（编号 {clip['clipId']}，扣了 {spent} 个积分），音频没有下载下来，"
+                          f"歌曲已经生成（编号 {clip['clipId']}，{where}，{cost}），音频没有下载下来，"
                           f"用 operation=get 再取一次。", "completed")
         return described(clip, form, file, {**common,
                                             **({"alternates": [one["clipId"] for one in ready[1:]]}
@@ -387,7 +448,9 @@ def handle(request, announce):
         return split(access, request, announce)
     if request.get("format") not in api.FORMATS:
         raise Failure("INVALID_REQUEST", "Invalid Flow Music request.")
-    if action == "create":
+    if action in ("create", "remix"):
+        if action == "remix" and not (valid(request.get("clipId")) and request.get("model") == "Lyria 4"):
+            raise Failure("INVALID_REQUEST", "改编需要原曲编号和 Lyria 4。")
         if not (valid(request.get("prompt")) and request.get("model") in api.MODELS.values()):
             raise Failure("INVALID_REQUEST", "Invalid Flow Music request.")
         return create(access, request, announce)

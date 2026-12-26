@@ -6,7 +6,7 @@
 
 | 工具 | 做什么 |
 | --- | --- |
-| `flowmusic.song` | 生成一首歌或纯音乐，存成无损 WAV（也可要 M4A）；`operation: get` 按编号只读取回已经生成好的；[`operation: stems`](#拆音轨stems) 把一首已有的歌拆成四条音轨 |
+| `flowmusic.song` | 生成一首歌或纯音乐，存成无损 WAV（也可要 M4A）；`operation: get` 按编号只读取回已经生成好的；[`operation: remix`](#改编整首歌remix) 用原曲生成新版本；[`operation: stems`](#拆音轨stems) 把一首已有的歌拆成四条音轨 |
 
 - 积分**是实数**：发送前后各读一次，结果里写清扣了多少、还剩多少，`quota.status` 也给真实数字。
 - 一首 **5 个积分**（personal、ultra 两个号实测一致）。积分不够时在发送前拒绝，不发请求。
@@ -32,20 +32,20 @@ node src/accounts-cli.js flowmusic-off                           # 清空清单�
 
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
-| `operation` | 否 | `create`（默认）生成一首；`get` [按编号取回](#取回已经生成好的get)，不发送、不扣积分；`stems` [拆音轨](#拆音轨stems)，不扣积分 |
-| `prompt` | `create` 必填 | 要什么样的音乐：风格、乐器、情绪、速度、语言，最多 5000 字符 |
+| `operation` | 否 | `create`（默认）生成一首；`get` [按编号取回](#取回已经生成好的get)，不发送、不扣积分；`remix` [改编整首歌](#改编整首歌remix)；`stems` [拆音轨](#拆音轨stems)，不扣积分 |
+| `prompt` | `create`、`remix` 必填 | 改编要求或要什么样的音乐：风格、乐器、情绪、速度、语言，最多 5000 字符 |
 | `lyrics` | 否 | 歌词，最多 5000 字符。和 `instrumental` 不能同时填 |
 | `instrumental` | 否 | 纯音乐，不要人声 |
 | `title` | 否 | 想要的歌名 |
-| `model` | 否 | `lyria-4`（默认）或 `lyria-3.5`，对应网页上的 Lyria 4 / Lyria 3.5 |
+| `model` | 否 | `lyria-4`（默认）或 `lyria-3.5`，对应网页上的 Lyria 4 / Lyria 3.5。改编只用 Lyria 4 |
 | `format` | 否 | `wav`（默认，Flow Music 保存的无损原件）或 `m4a`。`stems` 不收这个字段，音轨只有 M4A |
 | `waitSeconds` | 否 | 最多等多久，60–900 秒，默认 420 |
-| `clipId` / `conversationId` | `get`、`stems` 必填其一 | 上次结果里的编号 |
+| `clipId` / `conversationId` | `get`、`stems` 必填其一 | 上次结果里的编号。改编只填原曲的 `clipId` |
 | `tracks` | 否 | 只在 `stems` 用：只要哪几条音轨 |
-| `accountId` | 否 | 指定账号。指定了就只用它 |
+| `accountId` | `remix` 必填 | 指定账号。指定了就只用它 |
 | `requestId` | 是 | 每个新请求换一个；只有重试同一请求时沿用 |
 
-**网页上没有的参数，这里也没有。** Flow Music 的聊天界面没有时长、曲风、BPM 的表单，一切都是跟它的「制作人」说话。所以时长、速度这类要求请写进 `prompt`，**写了不保证**；`lyrics` 和 `title` 同样是随提示词交过去的，通常照用，但不保证逐字。服务只在调用方的原话后面接上三句固定说明（歌名、纯音乐与否、"现在就生成一首，不要反问"），不改调用方写的字。
+**网页上没有的参数，这里也没有。** Flow Music 的聊天界面没有时长、曲风、BPM 的表单，一切都是跟它的「制作人」说话。所以时长、速度这类要求请写进 `prompt`，**写了不保证**；`lyrics` 和 `title` 同样是随提示词交过去的，通常照用，但不保证逐字。服务只在调用方的原话后面接上三句固定说明（歌名、纯音乐与否、"现在就生成一首，不要反问"），不改调用方写的字；`remix` 只接最后那一句。
 
 结果：
 
@@ -63,6 +63,19 @@ node src/accounts-cli.js flowmusic-off                           # 清空清单�
 ```powershell
 '{"requestId":"flowmusic-001","prompt":"安静的独奏钢琴小品，大约 20 秒","instrumental":true}' | node src/main.js run flowmusic.song - --wait
 ```
+
+## 改编整首歌（remix）
+
+```powershell
+'{"requestId":"flowmusic-004","operation":"remix","accountId":"<result.accountId>","clipId":"<result.clipId>","prompt":"保留旋律，改成轻柔的木琴独奏，生成一个新版本"}' | node src/main.js run flowmusic.song - --wait
+```
+
+- 填原曲所属的 `accountId`、原曲的 `clipId`、改编要求 `prompt` 和新的 `requestId`。可选 `format`、`waitSeconds` 和 `model=lyria-4`。只支持网页 Remix 的整首模式。局部替换、延长和裁剪的扣点还没实测。
+- 发送前查账号、原曲归属、改编资格和余额。原曲必须已完成，至少剩 5 积分（60 token）。每次新开对话，把原曲和提示词一起交给制作人。风格和时长按提示词尽量满足。
+- `sourceClipId` 是原曲，`clipId` 是新版本。音频在 `artifacts`。结果不明时用同一账号和这次的 `conversationId` 走 `get`。
+- 改编要求也会接上「现在就生成一首，不要反问」那句固定说明，和 `create` 一样；制作人仍然只反问不生成时，报 `NO_SONG` 并带上它的原话。
+- 实测一次改编扣 60 token（5 积分）。`tokensBefore`、`tokensLeft` 是账号余额，`tokensSpent` 和 `creditsSpent` 按本次对话的用量流水计算。
+- **什么算结清**：本次对话的用量流水要入账够一首歌（60 token）才算。流水可能分几行陆续入账，只记了一小笔就当结清会把扣点报少。等到上限还没对上账，或者这期间读流水、读余额出错（超时、429、5xx、字段变了），**歌照样交付**，只是标 `creditsSettled: false`、不给扣点数，余额给最后一次读到的值。
 
 ## 取回已经生成好的（get）
 
@@ -129,15 +142,16 @@ Flow Music 不是 Google 的 Boq 应用，它有自己的账号：本人用 Goog
 | 错误码 | 含义 |
 | --- | --- |
 | `CREDITS_EXHAUSTED` | 积分不够一首（5 个）。错误里写着还剩多少；没有发送 |
+| `REMIX_UNAVAILABLE` | 所在地区或这首歌的改编资格受限，发送前拒绝 |
 | `LOGIN_REQUIRED` | 令牌续不上、专用浏览器里也没有登录。要本人去 `flowmusic.app` 重新用 Google 登录 |
 | `NO_SONG` | Flow Music 回了话却没有生成（例如反问风格）。错误里带它说的原话 |
 | `GENERATION_FAILED` | Flow Music 明确说这次没做出来，带它给的原因 |
-| `REPLY_TIMEOUT` | 已发出，到时限还没生成完。错误里带歌曲编号，用 `get` 取回 |
+| `REPLY_TIMEOUT` | 已发出，到时限还没生成完。错误里带歌曲编号或对话编号，用 `get` 取回 |
 | `SPLIT_FAILED` | `stems`：Flow Music 说这首歌没拆开，带它给的原因 |
 | `SPLIT_TIMEOUT` | `stems`：已发出，到时限还没拆完。错误里带对话编号，用 `operation=stems` 加它取回 |
 | `NO_STEMS` | `stems`：拆出来的音轨里没有 `tracks` 要的那几条，或这条对话里还没有音轨 |
 | `NOT_READY` | `get`：这首歌还在生成，稍后再取；`stems`：音轨还在生成 |
-| `CLIP_NOT_FOUND` | `get`、`stems`：编号不对，或这个账号看不到它（`stems` 是在发送前查出来的，没有发送） |
+| `CLIP_NOT_FOUND` | `remix`：原曲不存在、已删除或属于其他账号。 `get`、`stems`：编号不对，或这个账号看不到它（`stems` 是在发送前查出来的，没有发送） |
 | `DOWNLOAD_FAILED` | 歌已经生成，音频没有下载下来。带编号，用 `get` 再取一次 |
 | `RATE_LIMITED` | Flow Music 暂时限流（HTTP 429） |
 | `READ_FAILED` | 网络错误、超时或 Flow Music 返回 5xx，可以再试 |
@@ -152,8 +166,10 @@ Flow Music 不是 Google 的 Boq 应用，它有自己的账号：本人用 Goog
 - `src/flowmusic.js` 是工具：参数、选号、按积分拒绝、产物。`src/flowmusic-accounts.js` 存账号清单和读到的积分。
 - 每个请求起一个 `direct/flowmusic.py` 进程，一行 JSON 进；出来可选的一行 `{"event":"submitted","conversationId":…}` 和一行回复。`direct/flowmusic_api.py` 是接口，`direct/flowmusic_session.py` 是登录。
 - 生成的流程：读余额 → `POST /__api/conversation/create` 新开一条对话 → `POST /__api/mono/conversation` 把提示词交给制作人 → 每 3 秒读一次 `GET /__api/mono/conversations/<编号>?limit=80`，从工具回执里拿歌曲编号 → `POST /__api/clips` 看它做完没有 → 从 `media.flowmusic.app` 下载 → 再读一次余额。
+- 改编走同一个 `POST /__api/mono/conversation`，先附原曲的 `synthetic__compose_form_edited` 调用和回执，再发提示词。按新对话的 `GET /__api/billing/summary` 用量核对扣点。
 - 拆音轨的流程：读余额 → `POST /clips` 确认这首歌看得到 → `POST /conversation/create` → `POST /__api/mono/tool-call`（`part` 是一个 `audio__split_stems` 的工具调用，`args` 只有 `clip_id`）→ 每 3 秒读一次对话，从 `tool-return` 的 `stems` 里拿到四条音轨的编号和类型 → `POST /clips` 取件 → 从 `media.flowmusic.app` 下载 M4A → 再读一次余额。
 - **发送和等待分成两段**：发送那段遇到令牌被拒可以整段重来（Flow Music 没收下，等于没发）；一旦 `POST /__api/mono/conversation` 或 `POST /__api/mono/tool-call` 返回，后面任何意外都只会是 `completed` 或 `unknown`，绝不会说成「没发送」。
+  - **`remix` 是例外，被拒也不重来。** 改编把原曲作为素材随表单一起发出去，重发一次就是又一首歌、又一次 5 积分；所以改编的发送遇到令牌被拒，报 `LOGIN_REQUIRED` 且结果不明（带对话编号），由调用方按编号 `operation=get` 回读，服务不自己重试。
 - 每首歌都新开一条对话，互不干扰；服务不删 Flow Music 上的对话和作品。
 - 接口格式是 2026-12-26 从站点自己的页面上抓下来的（抓的时候把生成请求拦下来失败掉，所以没花积分）。公开项目 [deluxebear/flowmusic-cli](https://github.com/deluxebear/flowmusic-cli)（MIT）描述过同一套接口不带 `mono` 的旧形式，只用来对照思路，没有抄代码。
 
@@ -193,6 +209,10 @@ Flow Music 不是 Google 的 Boq 应用，它有自己的账号：本人用 Goog
 - 歌名和中文歌词被逐字采用（歌词前面自动加了 `[Verse]`）。但**时长不保证**：第 4 首要的是「大约 20 秒」，出来 61.9 秒。
 - 四种参数不合法（互斥、枚举、二选一、账号不在清单）在发送前就被拒，没有发出请求。
 - 积分不够：把两个号的记账临时改成 2 分再提交，同一秒内报 `CREDITS_EXHAUSTED` 且没有发请求，`get` 仍然可用（改完已还原）。
+
+### 改编（开发工作树，2026-12-26）
+
+Member 账号用 15.48 秒纯钢琴做原曲。网页 Remix 做出 15.48 秒音乐盒版本，直连改编出 15.44 秒木琴版本，约 38 秒。两次都扣 60 token（5 积分），新歌均能解码为 48 kHz 立体声 WAV。两首新歌的来源编号都指向原曲。
 
 ### 拆音轨（开发工作树，2026-12-26）
 

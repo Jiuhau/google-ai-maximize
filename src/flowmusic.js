@@ -53,6 +53,15 @@ const operations = {
     format: saveAs.default('wav'),
     ...common,
   },
+  remix: {
+    clipId: z.string().min(1).max(100).refine(filled, '不能为空白').describe('该账号自己的原曲编号'),
+    prompt: z.string().min(1).max(5000).refine(filled, '不能为空白').describe('希望怎样改编整首歌'),
+    model: z.literal('lyria-4').default('lyria-4'),
+    waitSeconds: z.number().int().min(60).max(900).optional().describe('最多等多久，默认 420 秒'),
+    format: saveAs.default('wav'),
+    ...common,
+    accountId: z.string().min(1).refine(filled, '不能为空白').describe('原曲所属账号'),
+  },
   get: {
     clipId: z.string().min(1).max(100).refine(filled, '不能为空白').optional().describe('歌曲编号，生成结果里的 clipId'),
     conversationId: z.string().min(1).max(100).refine(filled, '不能为空白').optional()
@@ -75,20 +84,20 @@ const operations = {
 const songSchema = z.strictObject({
   operation: z.enum(Object.keys(operations)).optional()
     .describe('create（默认）生成一首；get 只按编号取回已经生成好的，不发送、不扣积分；'
-      + 'stems 把一首已有的歌拆成人声、鼓、贝斯和其余乐器四条音轨，不扣积分'),
+      + 'stems 把一首已有的歌拆成人声、鼓、贝斯和其余乐器四条音轨，不扣积分；remix 用原曲编号和改编要求生成新版本，需指定原曲账号'),
   ...common,
   // No default on the field: `stems` has no format, and a default would put one in its input.
-  // The transform at the bottom fills it in for the other two instead, so that leaving it out
+  // The transform at the bottom fills it in for the other operations instead, so that leaving it out
   // and writing `wav` stay the same request, the way they were before splitting existed.
   format: saveAs.optional(),
-  prompt: operations.create.prompt.optional(),
+  prompt: operations.create.prompt.optional().describe('生成要求或 remix 的改编要求'),
   lyrics: operations.create.lyrics,
   instrumental: operations.create.instrumental,
   title: operations.create.title,
   // Without the default here: `get` takes no model, and a default would put one in its input.
   model: z.enum(Object.keys(models)).optional(),
   waitSeconds: operations.create.waitSeconds,
-  clipId: operations.get.clipId,
+  clipId: operations.get.clipId.describe('歌曲编号，remix 时填该账号自己的原曲编号'),
   conversationId: operations.get.conversationId,
   tracks: operations.stems.tracks,
 }).superRefine((value, ctx) => {
@@ -107,11 +116,11 @@ const songSchema = z.strictObject({
   }
 }).transform(value => ((value.operation ?? 'create') === 'stems' || value.format !== undefined
   ? value : { ...value, format: 'wav' }));
-// Only `create` spends credits, so only it is held back when the balance is too low or when the
-// same account is already sending. A split costs nothing (measured 2026-12-26).
-const spends = input => (input.operation ?? 'create') === 'create';
+// A new song and a remix both cost credits. A split costs nothing.
+const spends = input => ['create', 'remix'].includes(input.operation ?? 'create');
 
 const reasons = {
+  REMIX_UNAVAILABLE: '此账号或原曲无法改编。',
   LOGIN_REQUIRED: 'Flow Music 的登录已失效。',
   ACCOUNT_BUSY: '该账号的专用浏览器正在被别的程序使用，稍后再试。',
   BROWSER_UNAVAILABLE: '专用浏览器没能打开（只有重新读取登录时才需要它）。',
@@ -309,7 +318,7 @@ export function createFlowMusicTools(home, gemini, { spawnProcess = spawn, timeo
     if (!gemini.dedicated(accountId) || !flowMusicAccounts(home).includes(accountId)) {
       throw Object.assign(new Error('Flow Music 已关闭或换了账号，没有发送。'), { statusCode: 409 });
     }
-    const spend = request.action === 'create';
+    const spend = spends({ operation: request.action });
     const work = sent => {
       started = true;
       return runWorker(home, { accountId, ...request }, accepts,
@@ -342,6 +351,9 @@ export function createFlowMusicTools(home, gemini, { spawnProcess = spawn, timeo
   const song = (result, accountId, path, bytes, durationMs) => ({
     clipId: result.clipId,
     ...(result.conversationId && { conversationId: result.conversationId }),
+    ...(result.sourceClipId && { sourceClipId: result.sourceClipId,
+      tokensBefore: result.tokensBefore, tokensLeft: result.tokensLeft,
+      ...(typeof result.tokensSpent === 'number' && { tokensSpent: result.tokensSpent }) }),
     title: result.title ?? null,
     durationSeconds: result.durationSeconds ?? null,
     ...(durationMs !== undefined && { durationMs }),
@@ -443,7 +455,8 @@ export function createFlowMusicTools(home, gemini, { spawnProcess = spawn, timeo
     description: '用订阅在 Flow Music（flowmusic.app）的音乐积分生成一首歌或纯音乐，存成无损 WAV（也可要 M4A）；'
       + '和 gemini.music、aistudio.music 的额度分开算，一首 5 个积分。'
       + 'operation 不填就是生成；get 按歌曲编号只读取回已经生成好的，不发送、不扣积分；'
-      + 'stems 把一首已有的歌拆成人声、鼓、贝斯和其余乐器四条音轨（M4A），不扣积分。',
+      + 'stems 把一首已有的歌拆成人声、鼓、贝斯和其余乐器四条音轨（M4A），不扣积分；'
+      + 'remix 用 accountId、clipId、prompt 改编该账号自己的整首歌，生成新版本，实测 5 积分。',
     operations: Object.keys(operations),
     viewOf: operation => ({ shape: operations[operation] }),
     inputSchema: songSchema,
@@ -467,6 +480,13 @@ export function createFlowMusicTools(home, gemini, { spawnProcess = spawn, timeo
         return deliver({ action: 'get', format: input.format ?? 'wav',
           ...(input.clipId ? { clipId: input.clipId } : { conversationId: input.conversationId }) },
         context, 'flowmusic-get');
+      }
+      if (input.operation === 'remix') {
+        // The same closing line a new song gets: without it the producer may answer a loose
+        // request with a question instead of music, and then nothing comes of the turn.
+        return deliver({ action: 'remix', clipId: input.clipId, format: input.format ?? 'wav',
+          prompt: songPrompt({ prompt: input.prompt }), model: models['lyria-4'],
+          ...(input.waitSeconds && { waitSeconds: input.waitSeconds }) }, context, 'flowmusic-remix');
       }
       return deliver({ action: 'create', format: input.format ?? 'wav',
         prompt: songPrompt(input), model: models[input.model ?? 'lyria-4'],

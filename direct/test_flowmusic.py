@@ -442,6 +442,118 @@ class WorkerTests(unittest.TestCase):
         return {"accountId": "personal", "action": "create", "prompt": "安静的钢琴",
                 "model": "Lyria 4", "format": "wav", "stagingDir": self.stage.name, **more}
 
+    def remix_plan(self, **changes):
+        source = a_clip()["clips"]["clip-1"]
+        source.update(author_id="user-a", is_remix_eligible=True, audio_url=api.MEDIA + "/clip-1.m4a")
+        source.update(changes)
+        result = {**source, "id": "clip-2"}
+        balances = iter([credits_of(100), credits_of(100), credits_of(95)])
+        return {"/users/me": {"id": "user-a", "is_in_restricted_remix_region": False},
+                "/clips": {"clips": {"clip-1": source, "clip-2": result}},
+                "/billing/summary": {"events": [
+                    {"conversation_id": "conv-1", "type": "producer-usage", "amount": 60},
+                    {"conversation_id": "conv-other", "type": "producer-usage", "amount": 120}]},
+                "/billing/credits": lambda: next(balances),
+                "/conversation/create": {"conversation_id": "conv-1"},
+                "/mono/conversation": {"job_id": "job-1"},
+                "/mono/conversations/conv-1": conversation_with("clip-2")}
+
+    def test_remix_attaches_only_the_owned_source_and_waits_for_tokens(self):
+        plan = self.remix_plan()
+        reply, told = self.run_worker(self.create(action="remix", clipId="clip-1"), plan)
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(told, ["conv-1"])
+        result = reply["result"]
+        self.assertEqual((result["sourceClipId"], result["clipId"]), ("clip-1", "clip-2"))
+        self.assertEqual((result["tokensSpent"], result["creditsSpent"]), (60, 5))
+        [send] = [row[2] for row in self.log if row[:2] == ("POST", "/mono/conversation")]
+        call, returned, prompt = send["parts"]
+        self.assertEqual(call["args"]["remix_clip_id"], "clip-1")
+        self.assertEqual(call["args"]["reference_clip_ids"], ["clip-1"])
+        self.assertEqual(call["args"]["remix_mode"], "full")
+        self.assertEqual(call["tool_call_id"], returned["tool_call_id"])
+        self.assertEqual(prompt["content"], "安静的钢琴")
+
+    def test_remix_does_not_report_another_songs_charge(self):
+        plan = self.remix_plan()
+        plan["/billing/credits"] = credits_of(95)
+        plan["/billing/summary"] = {"events": []}
+        with patch.object(flowmusic, "SETTLE_TRIES", 1):
+            reply, _ = self.run_worker(self.create(action="remix", clipId="clip-1"), plan)
+        self.assertTrue(reply["ok"], reply)
+        self.assertFalse(reply["result"]["creditsSettled"])
+        self.assertNotIn("creditsSpent", reply["result"])
+        self.assertNotIn("tokensSpent", reply["result"])
+
+    def test_a_remix_is_handed_over_even_when_the_ledger_cannot_be_read(self):
+        """By then the song is made and the credits are gone. Dropping it over a reading that
+        failed would lose the caller something already paid for, so it comes back unsettled."""
+        plan = self.remix_plan()
+        plan["/billing/summary"] = api.failed("READ_FAILED", "连不上 Flow Music（改编用量）。", "unknown")
+        with patch.object(flowmusic, "SETTLE_TRIES", 1), patch.object(flowmusic, "SETTLE_PAUSE", 0):
+            reply, _ = self.run_worker(self.create(action="remix", clipId="clip-1"), plan)
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual((reply["result"]["clipId"], reply["result"]["sourceClipId"]), ("clip-2", "clip-1"))
+        self.assertFalse(reply["result"]["creditsSettled"])
+        self.assertNotIn("tokensSpent", reply["result"])
+        self.assertNotIn("creditsSpent", reply["result"])
+
+    def test_part_of_a_ledger_row_is_not_taken_for_the_whole_bill(self):
+        """One conversation's usage can be posted in instalments. A first small row read as the
+        bill would report a song as having cost a fraction of what it did."""
+        plan = self.remix_plan()
+        plan["/billing/summary"] = {"events": [
+            {"conversation_id": "conv-1", "type": "producer-usage", "amount": 12}]}
+        with patch.object(flowmusic, "SETTLE_TRIES", 1), patch.object(flowmusic, "SETTLE_PAUSE", 0):
+            reply, _ = self.run_worker(self.create(action="remix", clipId="clip-1"), plan)
+        self.assertTrue(reply["ok"], reply)
+        self.assertFalse(reply["result"]["creditsSettled"])
+        self.assertNotIn("creditsSpent", reply["result"])
+
+    def test_a_remix_that_cannot_be_saved_names_the_song_and_the_conversation(self):
+        """Both numbers, because both are what the caller is told to read the work back by."""
+        plan = self.remix_plan()
+        plan["download"] = b""
+        reply, _ = self.run_worker(self.create(action="remix", clipId="clip-1"), plan)
+        self.assertEqual(reply["error"]["code"], "DOWNLOAD_FAILED")
+        for number in ("clip-2", "conv-1"):
+            self.assertIn(number, reply["error"]["message"])
+
+    def test_a_producer_that_only_asked_back_is_quoted(self):
+        """A remix is answered the same way a new song is: with what the producer actually said,
+        rather than with a bare timeout that leaves the caller nothing to go on."""
+        plan = self.remix_plan()
+        plan["/mono/conversations/conv-1"] = {
+            "messages": [a_message("response", {"part_kind": "text", "content": "你想要什么风格？"})]}
+        reply, _ = self.run_worker(self.create(action="remix", clipId="clip-1", waitSeconds=0), plan)
+        self.assertEqual(reply["error"]["code"], "NO_SONG")
+        self.assertEqual(reply["error"]["remoteState"], "completed")
+        for words in ("你想要什么风格？", "conv-1"):
+            self.assertIn(words, reply["error"]["message"])
+
+    def test_remix_refuses_before_sending(self):
+        for plan, code in ((self.remix_plan(author_id="user-b"), "CLIP_NOT_FOUND"),
+                           (self.remix_plan(is_remix_eligible=False), "REMIX_UNAVAILABLE"),
+                           ({**self.remix_plan(), "/billing/credits": credits_of(4)}, "CREDITS_EXHAUSTED")):
+            reply, told = self.run_worker(self.create(action="remix", clipId="clip-1"), plan)
+            self.assertEqual(reply["error"]["code"], code)
+            self.assertEqual(told, [])
+
+    def test_remix_does_not_resend_on_refused_token(self):
+        plan = self.remix_plan()
+        plan["/mono/conversation"] = api.Stale()
+        reply, told = self.run_worker(self.create(action="remix", clipId="clip-1"), plan)
+        self.assertEqual(reply["error"]["remoteState"], "unknown")
+        self.assertEqual(told, ["conv-1"])
+
+    def test_remix_readback_excludes_the_source(self):
+        parts = api.remix_parts(self.remix_plan()["/clips"]["clips"]["clip-1"])
+        body = conversation_with()
+        body["messages"].append(a_message("request", *parts))
+        self.assertEqual(read_with(body)["clips"], [])
+        body["messages"].extend(conversation_with("clip-2")["messages"])
+        self.assertEqual(read_with(body)["clips"], ["clip-2"])
+
     def test_a_song_is_made_once_and_reports_what_it_cost(self):
         answers = iter([credits_of(100), credits_of(95)])
         plan = {"/billing/credits": lambda: next(answers),

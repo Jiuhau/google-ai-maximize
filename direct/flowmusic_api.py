@@ -10,6 +10,7 @@ to be computed by a page, and nothing here forges a check value.
 """
 
 import json
+import math
 import os
 import re
 import time
@@ -187,10 +188,65 @@ def client_context(model):
     }
 
 
-def ask(client, conversation_id, text, model):
+def remix_charge(client, conversation_id):
+    """Producer usage is grouped by conversation, even if other songs are running concurrently."""
+    body = client.get("/billing/summary", "改编用量")
+    events = body.get("events") if isinstance(body, dict) else None
+    if not isinstance(events, list):
+        raise failed("API_CHANGED", "Flow Music 的用量流水格式有变化。", client.state)
+    return sum(row["amount"] for row in events if isinstance(row, dict)
+               and row.get("conversation_id") == conversation_id and row.get("type") == "producer-usage"
+               and type(row.get("amount")) in (int, float) and row["amount"] > 0)
+
+
+def remix_source(client, clip_id):
+    """Only the account's own, finished, remixable songs can be used."""
+    me = client.get("/users/me", "账号")
+    if not isinstance(me, dict) or me.get("is_in_restricted_remix_region") is not False:
+        raise failed("REMIX_UNAVAILABLE", "这个账号所在地区无法改编，或无法核实改编权限。")
+    body = client.post("/clips", {"clip_ids": [clip_id]}, "查原曲")
+    clip = body.get("clips", {}).get(clip_id)
+    if not isinstance(clip, dict) or not me.get("id") or clip.get("author_id") != me["id"] or clip.get("deleted_at"):
+        raise failed("CLIP_NOT_FOUND", "找不到这个账号自己的原曲，没有发送。")
+    duration = clip.get("duration") or {}
+    if (duration.get("status") != "completed" or clip.get("id") != clip_id
+            or not str(clip.get("audio_url")).startswith(MEDIA + "/")):
+        raise failed("NOT_READY", "原曲还没准备好，没有发送。")
+    try:
+        seconds = float(duration["value"])
+        if not math.isfinite(seconds) or seconds <= 0:
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise failed("NOT_READY", "原曲时长无效，没有发送。") from None
+    if clip.get("is_remix_eligible") is not True:
+        raise failed("REMIX_UNAVAILABLE", "Flow Music 不允许改编这首歌，没有发送。")
+    return clip
+
+
+def remix_parts(clip):
+    """The Remix button attaches the full song to the prompt as a pair of compose events."""
+    seconds = float(clip["duration"]["value"])
+    title = clip.get("title") or ""
+    args = {
+        "title": title, "lyrics": "", "sound_prompt": "",
+        "remix_clip_id": clip["id"], "reference_clip_ids": [clip["id"]],
+        "remix_title": title, "remix_audio_url": clip["audio_url"], "remix_duration_s": seconds,
+        "remix_mode": "full", "region_edits": [],
+        "remix_replace_start_s": round(seconds / 4), "remix_replace_end_s": round(seconds * 3 / 4),
+        "remix_extend_from_s": math.ceil(seconds), "remix_extend_add_s": 30,
+        "instructions": "Tool indicating that the user has edited the compose form. The inputs correspond to the\n"
+                        "create compose input fields representing the user's UI form.\n\n"
+                        "NOTE: The agent does not have access to this tool directly.",
+    }
+    event = {"tool_name": "synthetic__compose_form_edited", "tool_call_id": str(uuid.uuid4())}
+    return [{**event, "part_kind": "tool-call", "args": args},
+            {**event, "part_kind": "tool-return", "content": None}]
+
+
+def ask(client, conversation_id, text, model, *, source=None):
     """Send the prompt. From here on the request has left this machine."""
     body = {
-        "parts": [{"content": text, "part_kind": "user-prompt"}],
+        "parts": [*(remix_parts(source) if source else []), {"content": text, "part_kind": "user-prompt"}],
         "reply_to": None,
         "onboarding_pick_version": None,
         "client_context": client_context(model),
@@ -203,7 +259,13 @@ def ask(client, conversation_id, text, model):
     # took it: a timeout, a reset, a 429 or a 500 may all follow a prompt that did arrive. Every
     # one of them is reported as `unknown`, so the caller never resends and pays twice. Only a
     # refused token (401/403) still raises Stale, which means the request was not taken.
-    answer = client.asking("/mono/conversation", body, "发送")
+    try:
+        answer = client.asking("/mono/conversation", body, "发送")
+    except Stale:
+        if source is None:
+            raise
+        # A remix is never submitted twice, even on a refused token.
+        raise failed("LOGIN_REQUIRED", "改编请求已发出，登录被拒，请按对话编号核对。", "unknown") from None
     job = answer.get("job_id") if isinstance(answer, dict) else None
     if not isinstance(job, str) or not job:
         raise failed("API_CHANGED", "Flow Music 没有给出任务编号。", "unknown")
@@ -245,12 +307,18 @@ def read_conversation(client, conversation_id):
     if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
         raise failed("API_CHANGED", "Flow Music 的对话回复和预期不一样。", client.state)
     clips, other, said, running, failure = [], [], "", False, None
+    source = None
     for message in body["messages"]:
         for part in (message.get("parts") or []):
             if not isinstance(part, dict):
                 continue
             kind = part.get("part_kind")
-            if kind == "text" and isinstance(part.get("content"), str):
+            if kind == "tool-call" and part.get("tool_name") == "synthetic__compose_form_edited":
+                args = part.get("args")
+                if isinstance(args, dict) and args.get("remix_clip_id"):
+                    source = args["remix_clip_id"]
+                    clips, other, failure, said, running = [], [], None, "", False
+            elif kind == "text" and isinstance(part.get("content"), str):
                 said = part["content"]
             elif kind == "tool-call" and is_song_tool(part.get("tool_name")):
                 running = True
@@ -268,7 +336,8 @@ def read_conversation(client, conversation_id):
                 status = content.get("status") if isinstance(content, dict) else None
                 if outcome in ("failed", "error") or status in ("failed", "error"):
                     failure = str(content.get("message") or outcome or status)[:300]
-    return {"clips": list(dict.fromkeys(clips or other)), "said": said[:600], "running": running,
+    return {"clips": [one for one in dict.fromkeys(clips or other) if one != source],
+            "said": said[:600], "running": running,
             "failure": failure, "title": body.get("title")}
 
 
@@ -377,7 +446,7 @@ def clips(client, clip_ids):
             "deletedAt": clip.get("deleted_at"),
             "lyrics": lyrics.get("text") if isinstance(lyrics, dict) else None,
             "soundPrompt": (clip.get("operation") or {}).get("sound_prompt"),
-            # Only a stem has one: the song it was split out of.
+            # A stem points to the song it was split out of.
             "sourceClipId": (clip.get("operation") or {}).get("source_clip_id"),
             "description": clip.get("short_description"),
             "createdAt": clip.get("created_at"),
