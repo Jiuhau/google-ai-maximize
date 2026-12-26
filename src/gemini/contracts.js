@@ -52,28 +52,41 @@ function onlyFields(value, ctx, fields) {
     if (value[field] !== undefined) issue(ctx, field, '当前模式不允许该字段');
   }
 }
-const timing = z.strictObject({
-  // Never left to the server: Google would take the exit IP's zone.
-  timeZone: text.refine(value => {
-    try {
-      new Intl.DateTimeFormat('en', { timeZone: value });
-      return !/^[+-]/.test(value);
-    } catch {
-      return false;
-    }
-  }, '请输入 IANA 时区').default('Asia/Shanghai'),
-  mode: choice('once', 'daily', 'weekly', 'monthly'),
+// Never left to the server: Google would take the exit IP's zone.
+const timeZone = text.refine(value => {
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: value });
+    return !/^[+-]/.test(value);
+  } catch {
+    return false;
+  }
+}, '请输入 IANA 时区').default('Asia/Shanghai');
+const anyMinute = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/);
+// The web client offers quarter hours for an hourly rule and whole hours for the rest.
+const quarterMinutes = [0, 15, 30, 45];
+const quarterHour = z.number().int().refine(value => quarterMinutes.includes(value), '分钟只能是 ' + quarterMinutes.join('、'));
+const scheduleModes = ['once', 'hourly', 'daily', 'weekly', 'monthly', 'yearly'];
+// Per mode: what it must carry beyond the time of day. Everything else is refused.
+const repeatNeeds = { hourly: ['minute'], daily: ['localTime'], weekly: ['localTime', 'weekdays'],
+  monthly: ['localTime', 'dayOfMonth'], yearly: ['localTime', 'month', 'dayOfMonth'] };
+const repeatFields = ['localTime', 'minute', 'weekdays', 'dayOfMonth', 'month'];
+const timingShape = clock => ({
+  timeZone,
+  mode: choice(...scheduleModes),
   ...opt({
     runAt: instant,
-    localTime: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
+    localTime: clock,
     startDate: date,
     endDate: date,
     weekdays: unique(z.number().int().min(1).max(7)).refine(values => values.length > 0),
     dayOfMonth: z.number().int().min(1).max(31),
+    month: z.number().int().min(1).max(12),
+    minute: quarterHour,
   }),
-}).superRefine((value, ctx) => {
+});
+function timingRules(value, ctx) {
   if (value.mode === 'once') {
-    onlyFields(value, ctx, ['localTime', 'startDate', 'endDate', 'weekdays', 'dayOfMonth']);
+    onlyFields(value, ctx, ['startDate', 'endDate', ...repeatFields]);
     if (!value.runAt) {
       issue(ctx, 'runAt', '单次计划必须提供运行时间');
       return;
@@ -91,16 +104,14 @@ const timing = z.strictObject({
     return;
   }
   onlyFields(value, ctx, ['runAt']);
-  for (const field of ['localTime', 'startDate']) {
-    if (!value[field]) issue(ctx, field, '周期计划必须提供该字段');
+  const needed = repeatNeeds[value.mode];
+  for (const field of needed) {
+    if (value[field] === undefined) issue(ctx, field, '当前模式必须提供该字段');
   }
-  for (const [mode, field] of [['weekly', 'weekdays'], ['monthly', 'dayOfMonth']]) {
-    if (value.mode === mode) {
-      if (value[field] === undefined) issue(ctx, field, '当前模式必须提供该字段');
-    } else onlyFields(value, ctx, [field]);
-  }
+  onlyFields(value, ctx, repeatFields.filter(field => !needed.includes(field)));
   ordered(value, ctx, 'startDate', 'endDate');
-});
+}
+const timing = z.strictObject(timingShape(anyMinute)).superRefine(timingRules);
 
 const changes = z.strictObject(opt({
   title: text, prompt: text, timing, sourceRefs, allowedDomains: domains, constraints: text,
@@ -140,7 +151,7 @@ const operationNotes = {
   'image.blend': 'imageRefs 至少两项',
   'video.edit': '编辑已有成品须 expectedVersionId',
   'video.gif': 'generate 仅可用 imageRefs/videoRef/durationSeconds；edit 须 sourceRef，可用 timeRange/width/fps，已有成品须 expectedVersionId',
-  'schedule.create': 'kind=chat 禁 allowedDomains/constraints；tasks 可用；timing=once 须 runAt，周期须 localTime/startDate，weekly 须 weekdays，monthly 须 dayOfMonth，各模式专有字段互斥',
+  'schedule.create': 'kind=chat 禁 allowedDomains/constraints；tasks 可用；timing=once 须 runAt，hourly 须 minute，其余周期须 localTime，weekly 须 weekdays，monthly 须 dayOfMonth，yearly 须 month/dayOfMonth，各模式专有字段互斥',
   'schedule.update': 'changes 至少一项且须适用已有计划类型；timing 模式字段互斥',
 };
 
@@ -154,7 +165,11 @@ const fileNote = () => (widened()
     + '；单个 ≤20 MiB、文本类 ≤1 MiB；表格（XLSX、CSV、TSV）读不出，不收；音频不要和视频放在同一条；'
   : '文件限 TXT 64 KiB、PDF/PNG 4 MiB；') + '密钥、cookie、凭据和浏览器用户目录里的文件会被拒绝；';
 const upTo = max => positive.max(max).optional();
-const once = z.strictObject({ timeZone: timing.shape.timeZone, mode: z.literal('once'), runAt: instant });
+// A one-off instant, or one of the web client's own repeat rules. It offers whole
+// hours everywhere but the hourly rule, and no start date, so neither does this.
+const wholeHour = z.string().regex(/^(?:[01]\d|2[0-3]):00$/, '只能整点');
+const { startDate: noStart, ...directTimingShape } = timingShape(wholeHour);
+const directTiming = z.strictObject(directTimingShape).superRefine(timingRules);
 // The gateway refuses connected sources on every account.
 const publicChanges = fields => z.strictObject(fields)
   .refine(value => Object.values(value).some(item => item !== undefined), '至少提供一个修改字段');
@@ -162,7 +177,9 @@ const { sourceRefs: unused, ...offeredChanges } = changes.shape;
 const offeredUpdate = publicChanges(offeredChanges);
 const chatModel = { set: { model: auto } };
 const oneImage = z.literal(1).optional();
-const onceNote = '只支持单次计划：timing.mode=once，runAt 须晚于现在 1 分钟以上且秒为 00';
+const timingNote = 'timing.mode 可选 once（runAt 须晚于现在 1 分钟以上且秒为 00）、hourly（minute 只能 '
+  + quarterMinutes.join('/') + '）、daily、weekly（weekdays 1–7，1 是周一）、monthly（dayOfMonth）、yearly（month+dayOfMonth）；'
+  + '周期计划的 localTime 只能整点，可选 endDate，不收 startDate';
 const importedImage = '图片须是已导入素材的 ref，不收本机路径';
 const imageSettings = { aspectRatio: choice(...imageAspects).optional(), size: choice(...imageSizes).optional() };
 const imageNote = '每次 1 张；aspectRatio 只收 ' + imageAspects.join('、') + '，size 只收 ' + imageSizes.join('、')
@@ -210,9 +227,9 @@ const directParams = {
   'agent.start': { ...chatModel, hide: ['inputRefs', 'allowedDomains'],
     note: '限定网站等要求只能写进 constraints，不保证；goal 与 constraints 合计不超过 32000 字节' },
   'schedule.create': { hide: ['allowedDomains', 'constraints'],
-    set: { kind: choice('chat'), timing: once }, replacesNote: true, note: '只支持 kind=chat；' + onceNote },
-  'schedule.update': { set: { changes: publicChanges(opt({ title: text, prompt: text, timing: once })) },
-    replacesNote: true, note: 'changes 只收 title/prompt/timing，至少一项；' + onceNote },
+    set: { kind: choice('chat'), timing: directTiming }, replacesNote: true, note: '只支持 kind=chat；' + timingNote },
+  'schedule.update': { set: { changes: publicChanges(opt({ title: text, prompt: text, timing: directTiming })) },
+    replacesNote: true, note: 'changes 只收 title/prompt/timing，至少一项；' + timingNote },
   'schedule.list': { hide: ['cursor'], note: '结果不分页' },
 };
 

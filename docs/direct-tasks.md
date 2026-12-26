@@ -7,10 +7,10 @@
 | 工具 | 直连操作 | 说明 |
 | --- | --- | --- |
 | `gemini.podcast` | `generate {researchId}`、`get {podcastId}` | 只能给本绑定做完的深度研究生成音频概览 |
-| `gemini.schedule` | `create`、`list`、`get`、`update`、`pause`、`resume`、`delete` | 只做一次性提醒（`kind=chat`、`timing.mode=once`） |
+| `gemini.schedule` | `create`、`list`、`get`、`update`、`pause`、`resume`、`delete` | 只做提醒（`kind=chat`），单次或周期都行 |
 | `gemini.agent`（含 `agent.start`） | `start`、`status`、`get` | 只查询和整理信息 |
 
-没注册：`agent.confirmAction`、`agent.provideInput`、`agent.cancel`（确认和补充输入的请求格式没抓到）；计划任务的周期模式、`kind=tasks`、运行历史、`sourceRefs`、`allowedDomains`、`constraints`。
+没注册：`agent.confirmAction`、`agent.provideInput`、`agent.cancel`（确认和补充输入的请求格式没抓到）；计划任务的 `kind=tasks`、运行历史、`sourceRefs`、`allowedDomains`、`constraints`。
 
 计划任务的创建是一条普通对话消息，和网页默认的「自动」模式一致，请求带它的模式标识。
 
@@ -47,6 +47,28 @@ node src\main.js tool gemini.podcast on
 - 创建是发一条对话消息。回复可能一直不来但任务已建好，所以靠任务列表对账，超时不重发。
 - 时间按调用方时区（默认 `Asia/Shanghai`）写进请求。网页可能按代理出口时区保存，对账时不一致就用改时间接口纠正，纠正不了就删掉并报失败。
 - `update`、`pause`、`resume`、`delete` 要带 `expectedVersionId`，写完回读，没生效报 `WRITE_REJECTED`。
+
+### 重复规则
+
+`timing.mode` 收网页实际提供的六种，不多也不少（2026-12-26 在网页上逐个改频率、抓它发的请求定下来的）：
+
+| mode | 还要给什么 | 例子 |
+| --- | --- | --- |
+| `once` | `runAt`（带时区偏移，秒为 00，晚于现在 1 分钟以上） | `{"mode":"once","runAt":"2027-01-05T09:00:00+08:00"}` |
+| `hourly` | `minute`，只能 0、15、30、45 | `{"mode":"hourly","minute":30}` |
+| `daily` | `localTime` | `{"mode":"daily","localTime":"09:00"}` |
+| `weekly` | `localTime`、`weekdays`（1 是周一，7 是周日，可多选） | `{"mode":"weekly","localTime":"09:00","weekdays":[1,3,5]}` |
+| `monthly` | `localTime`、`dayOfMonth` | `{"mode":"monthly","localTime":"09:00","dayOfMonth":15}` |
+| `yearly` | `localTime`、`month`、`dayOfMonth` | `{"mode":"yearly","localTime":"09:00","month":5,"dayOfMonth":26}` |
+
+- `localTime` 只能整点：网页的时间下拉只有整点，分钟只有 `hourly` 能选。
+- 周期可以加 `endDate`（`2027-06-30` 这种），那天最后一次之后不再跑；不填就是永不结束。网页没有开始日期，所以不收 `startDate`。
+- `timeZone` 默认 `Asia/Shanghai`，和单次一样写进请求并回读核对。
+- `get`、`list` 的返回里，周期任务带 `timing`（就是上面这套写法），**`nextRunAt` 是 `null`**：Google 只存规则，不存下次运行时间。单次任务的返回一字未变，仍然只有 `nextRunAt`、`scheduledAt`。
+- `pause`、`resume`、`delete` 对周期任务照常可用。
+- 周期任务改回单次（`update` 传 `timing.mode=once`）会一起清掉规则。
+- 建周期任务时，让 Gemini 自己建出来的规则不一定对，服务建完一律按请求回写一次再核对；核对不上就删掉并报失败，和单次一样。
+- 规律读不懂的任务（在网页上建的、用了上表以外的频率，比如每小时第 7 分）照样能 `list`、`get`、`pause`、`resume`、`delete`，但不带 `timing`，`update` 会报 `UNSUPPORTED_SETTING`：每次写入都要带上完整时间，规律读不懂就只能瞎写，会把它的时间弄乱。这种要改去网页上改。
 
 ## Agent
 

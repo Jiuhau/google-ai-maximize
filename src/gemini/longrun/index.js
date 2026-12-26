@@ -173,10 +173,15 @@ export function createLongrun(home, { run, probe, authorize, begin, DirectError,
         return result;
       }
       if (input.operation === 'update' && !input.changes.timing) {
-        // The edit request always carries the time; keep the current one.
-        const current = scheduleView(await call({ operation: 'read', externalId: input.externalId }), DirectError, 'notStarted');
+        // The edit request always carries the timing; keep whatever the task has now,
+        // a one-off instant or a repeat rule. The worker reports the task's own state
+        // beside the state of the read itself.
+        const reply = await call({ operation: 'read', externalId: input.externalId });
+        const current = scheduleView({ ...reply, state: reply.taskState }, DirectError, 'notStarted');
         if (!current.timing) throw new DirectError('INVALID_REQUEST');
-        fields = scheduleRequest(input, current.timing);
+        // Keeping the time it already has means writing it back even when it has gone by.
+        fields = scheduleRequest(input, current.timing, { past: true });
+        if (!fields) throw new DirectError('INVALID_REQUEST');
       }
       let reply = await call(fields, guard, undefined, op === 'create' ? turn.opens(bind) : undefined);
       if (op !== 'create') return scheduleResult(reply, DirectError, 'completed', input);

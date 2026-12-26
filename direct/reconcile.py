@@ -168,12 +168,15 @@ async def created_schedule(ctx, record):
     tasks = [task for task in await schedule.listing(ctx.client) if task[0] not in record["before"]]
     if record.get("cid"):
         tasks = [task for task in tasks if at(task, 11) == record["cid"]]
-    else:
+    elif record.get("when"):
         # Google may have used another time zone, which only the live request corrects.
         timed = [task for task in tasks if at(task, 13, 0) == record["when"]["epoch"]]
         if tasks and not timed:
             raise Failure("LOOKALIKE", "A new scheduled task has another time.")
         tasks = timed
+    elif tasks:
+        # A repeat rule leaves no next-run stamp, so nothing tells these apart.
+        raise Failure("AMBIGUOUS", "A new scheduled task cannot be identified.")
     if len(tasks) > 1:
         raise Failure("AMBIGUOUS", "Several scheduled tasks match.")
     return tasks[0] if tasks else None
@@ -211,7 +214,7 @@ async def run(ctx, data, now):
             return dict(outcome="absent", complete=True)
         view = schedule.project(task)
         del state["scheduleCreate"]
-        if not schedule.matches(task, pending["when"]):
+        if not schedule.kept(task, pending):
             return finish(dict(state="mistimed"))
         return finish(dict(view, state="done", taskState=view["state"]))
 

@@ -88,7 +88,10 @@ const meanings = {
   state: '按状态筛选',
   from: '起始时间（ISO 带时区）',
   to: '截止时间（ISO 带时区）',
-  timing: '执行时间，如 {"mode":"once","runAt":"2027-01-05T09:00:00+08:00"}；runAt 须晚于现在且秒为 00，时区默认 Asia/Shanghai',
+  timing: '执行时间。只跑一次：{"mode":"once","runAt":"2027-01-05T09:00:00+08:00"}，runAt 须晚于现在且秒为 00。'
+    + '按周期重复：{"mode":"weekly","localTime":"09:00","weekdays":[1,3,5]}，localTime 只能整点，weekdays 1 是周一；'
+    + 'daily 只要 localTime，monthly 加 dayOfMonth，yearly 加 month 和 dayOfMonth，hourly 用 minute（0/15/30/45）代替 localTime；'
+    + '周期可加 endDate（如 "2027-06-30"）表示那天之后不再跑。时区默认 Asia/Shanghai',
   changes: '要改的内容，title、prompt、timing 至少一项',
   thinking: '思考档位，不填用模型默认；模型不支持该档位时报错并列出支持的',
   webSearch: '联网搜索，不填就是开',
@@ -312,7 +315,8 @@ const guides = {
         timing: { mode: 'once', runAt: '2027-01-05T09:00:00+08:00' } },
       list: { accountId: '<账号别名>' },
       get: { scheduleId: '<scheduleId>' },
-      update: { requestId: 'schedule-002', scheduleId: '<scheduleId>', expectedVersionId: '<versionId>', changes: { title: '交周报' } },
+      update: { requestId: 'schedule-002', scheduleId: '<scheduleId>', expectedVersionId: '<versionId>',
+        changes: { title: '交周报', timing: { mode: 'weekly', localTime: '09:00', weekdays: [5] } } },
       pause: { requestId: 'schedule-003', scheduleId: '<scheduleId>', expectedVersionId: '<versionId>' },
       resume: { requestId: 'schedule-004', scheduleId: '<scheduleId>', expectedVersionId: '<versionId>' },
       delete: { requestId: 'schedule-005', scheduleId: '<scheduleId>', expectedVersionId: '<versionId>' },
