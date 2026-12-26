@@ -4,6 +4,8 @@ stdin  one JSON line:
   {"accountId": "...", "action": "quota"}
   {"accountId": "...", "action": "create", "prompt": "...", "model": "Lyria 4",
    "format": "wav", "stagingDir": "...", "waitSeconds": 420}
+  {"accountId": "...", "action": "remix", "clipId": "...", "prompt": "...", "model": "Lyria 4",
+   "format": "wav", "stagingDir": "...", "waitSeconds": 420}
   {"accountId": "...", "action": "get", "clipId"|"conversationId": "...",
    "format": "wav", "stagingDir": "..."}
   {"accountId": "...", "action": "stems", "clipId": "...", "model": "Lyria 4",
@@ -138,6 +140,18 @@ def settled_balance(client, before, tries=None, pause=None):
     return after, after["credits"] < before
 
 
+def settled_remix(client, conversation, before):
+    """Wait for both the new conversation's usage and the account balance to settle."""
+    for attempt in range(SETTLE_TRIES + 1):
+        if attempt:
+            time.sleep(SETTLE_PAUSE)
+        charged = api.remix_charge(client, conversation)
+        after = balance(client)
+        if charged and before["tokens"] - after["tokens"] >= charged:
+            return after, charged
+    return after, None
+
+
 def quota(access):
     def work(client):
         out = balance(client)
@@ -175,9 +189,12 @@ def create(access, request, announce):
     asked = request.get("waitSeconds")
     deadline = time.monotonic() + (WAIT_SECONDS if asked is None else max(0, min(int(asked), 900)))
 
+    remix = request.get("action") == "remix"
+
     def start(client):
+        source = api.remix_source(client, request["clipId"]) if remix else None
         before = balance(client)
-        if before["credits"] < api.SONG_CREDITS:
+        if before["credits"] < api.SONG_CREDITS or (remix and before["tokens"] < api.SONG_CREDITS * 12):
             raise Failure("CREDITS_EXHAUSTED",
                           f"Flow Music 这个账号只剩 {before['credits']:.0f} 个积分，一首要 "
                           f"{api.SONG_CREDITS} 个，没有发送。")
@@ -188,7 +205,7 @@ def create(access, request, announce):
         # a prompt that did reach Flow Music must never be reported as never sent, or the caller
         # sends it again and pays twice.
         announce(conversation)
-        api.ask(client, conversation, request["prompt"], request["model"])
+        api.ask(client, conversation, request["prompt"], request["model"], source=source)
         return before, conversation
 
     before, conversation = connected(access, start)
@@ -197,17 +214,33 @@ def create(access, request, announce):
         client.state = "unknown"
         state, ready = api.wait_for(client, conversation, deadline)
         # Only a song is waited out: with no song there is nothing to be taken off.
-        after, settled = settled_balance(client, before["credits"]) if ready else (balance(client), True)
+        if remix and ready:
+            after, charged = settled_remix(client, conversation, before)
+            settled = charged is not None
+        else:
+            after, settled = settled_balance(client, before["credits"]) if ready else (balance(client), True)
         spent = round(before["credits"] - after["credits"], 2)
         common = {"conversationId": conversation, "model": request["model"],
                   "creditsBefore": before["credits"], "creditsAfter": after["credits"],
                   "creditsSpent": spent, "creditsLeft": after["credits"],
                   "lastRefills": after["lastRefills"], **({} if settled else {"creditsSettled": False})}
+        if remix:
+            common.update(sourceClipId=request["clipId"], tokensBefore=before["tokens"],
+                          tokensLeft=after["tokens"])
+            if ready and settled:
+                spent = charged / 12
+                common.update(tokensSpent=charged, creditsSpent=spent)
+            else:
+                common.pop("creditsSpent")
         if state["failure"]:
+            cost = "请核对用量流水" if remix else f"扣了 {spent} 个积分"
             raise Failure("GENERATION_FAILED",
-                          f"Flow Music 没有做出这首歌：{state['failure']}（扣了 {spent} 个积分）。", "completed")
+                          f"Flow Music 没有做出这首歌：{state['failure']}（{cost}）。", "completed")
         if not ready:
             if not state["clips"]:
+                if remix:
+                    raise Failure("REPLY_TIMEOUT", f"改编已发出，未取得新歌编号。对话编号 {conversation}，"
+                                  "用 operation=get 再取一次，不要重发。", "unknown")
                 said = state["said"] or "没有开始生成"
                 raise Failure("NO_SONG",
                               f"Flow Music 回了话但没有生成歌曲：{said}（扣了 {spent} 个积分）。", "completed")
@@ -217,8 +250,9 @@ def create(access, request, announce):
         clip = ready[0]
         form, file = collect(client, clip, want, stage)
         if not file:
+            cost = "用量还未入账" if remix and not settled else f"扣了 {spent} 个积分"
             raise Failure("DOWNLOAD_FAILED",
-                          f"歌曲已经生成（编号 {clip['clipId']}，扣了 {spent} 个积分），音频没有下载下来，"
+                          f"歌曲已经生成（编号 {clip['clipId']}，{cost}），音频没有下载下来，"
                           f"用 operation=get 再取一次。", "completed")
         return described(clip, form, file, {**common,
                                             **({"alternates": [one["clipId"] for one in ready[1:]]}
@@ -387,7 +421,9 @@ def handle(request, announce):
         return split(access, request, announce)
     if request.get("format") not in api.FORMATS:
         raise Failure("INVALID_REQUEST", "Invalid Flow Music request.")
-    if action == "create":
+    if action in ("create", "remix"):
+        if action == "remix" and not (valid(request.get("clipId")) and request.get("model") == "Lyria 4"):
+            raise Failure("INVALID_REQUEST", "改编需要原曲编号和 Lyria 4。")
         if not (valid(request.get("prompt")) and request.get("model") in api.MODELS.values()):
             raise Failure("INVALID_REQUEST", "Invalid Flow Music request.")
         return create(access, request, announce)

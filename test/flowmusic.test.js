@@ -60,7 +60,7 @@ const script = `
     // Stops with the balance read and the prompt not yet sent: the stretch held one at a time.
     if (how === 'HOLDSEND') while (!fs.existsSync(path.join(home, 'go-' + request.accountId))) await new Promise(r => setTimeout(r, 15));
     // Spaced out on purpose: the reader must not depend on how the worker spells the line.
-    if (request.action === 'create') process.stdout.write('{"event": "submitted", "conversationId": "conv-1"}' + '\\n');
+    if (['create', 'remix'].includes(request.action)) process.stdout.write('{"event": "submitted", "conversationId": "conv-1"}' + '\\n');
     if (how === 'HOLD') while (!fs.existsSync(path.join(home, 'go-' + request.accountId))) await new Promise(r => setTimeout(r, 15));
     if (how === 'LOST') process.exit(1);
     if (how === 'SLOW') return error('REPLY_TIMEOUT', 'unknown', '歌曲编号 clip-late');
@@ -72,6 +72,7 @@ const script = `
       file: { name: 'song.wav', sizeBytes: 9, sha256: 'nope' } } });
     end({ ok: true, result: { clipId: 'clip-1', conversationId: 'conv-1', title: '小曲',
       durationSeconds: 19.36, format: request.format, lyrics: '[Instrumental]',
+      ...(request.action === 'remix' && { sourceClipId: request.clipId, tokensBefore: 1200, tokensLeft: 1140, tokensSpent: 60 }),
       creditsBefore: 100, creditsAfter: 95, creditsSpent: 5, creditsLeft: 95,
       lastRefills: { 'daily-free': { at: '2026-12-26T04:19:19Z', credits: 30 } },
       file: save('song.' + request.format, 'RIFF' + 'x'.repeat(60)), extra: 1 } });
@@ -174,6 +175,10 @@ test('what the caller may ask for is checked before anything is sent', async t =
     [{ prompt: '歌', requestId: 'x', format: 'flac' }, /format/],
     [{ prompt: '歌', requestId: 'x', waitSeconds: 10 }, /waitSeconds/],
     [{ prompt: '歌', requestId: 'x', lyrics: '啦啦', instrumental: true }, /纯音乐不能同时给歌词/],
+    [{ operation: 'remix', requestId: 'x', clipId: 'c', prompt: '换乐器' }, /accountId/],
+    [{ operation: 'remix', requestId: 'x', accountId: 'a', clipId: 'c' }, /prompt/],
+    [{ operation: 'remix', requestId: 'x', accountId: 'a', prompt: '换乐器' }, /clipId/],
+    [{ operation: 'remix', requestId: 'x', accountId: 'a', clipId: 'c', prompt: '换乐器', model: 'lyria-3.5' }, /lyria-4/],
     [{ operation: 'get', requestId: 'x' }, /必须且只能填一个/],
     [{ operation: 'get', requestId: 'x', clipId: 'c', conversationId: 'v' }, /必须且只能填一个/],
     [{ operation: 'get', requestId: 'x', clipId: 'c', prompt: '歌' }, /prompt/],
@@ -462,4 +467,22 @@ test('two songs on one account do not read the same credits and both send', asyn
   f.go('a');
   assert.equal((await f.done(held)).status, 'succeeded');
   assert.equal((await f.done(beside)).status, 'succeeded');
+});
+
+test('remix uses the chosen account, forwards the source and prompt, and delivers the new song', async t => {
+  const f = fixture(t, ['a', 'b']);
+  const input = { operation: 'remix', requestId: 'r-remix', accountId: 'b', clipId: 'clip-source',
+    prompt: '换成木琴', format: 'm4a', waitSeconds: 90 };
+  const task = await f.done(await f.tasks.submit('flowmusic.song', input));
+  const [request] = f.requests();
+  assert.equal(request.action, 'remix');
+  assert.equal(request.accountId, 'b');
+  assert.equal(request.clipId, input.clipId);
+  assert.equal(request.prompt, input.prompt);
+  assert.equal(request.model, 'Lyria 4');
+  assert.equal(request.waitSeconds, 90);
+  assert.equal(task.result.sourceClipId, input.clipId);
+  assert.equal(task.result.tokensSpent, 60);
+  assert.equal(task.result.creditsSpent, 5);
+  assert.equal(task.result.artifacts[0].filename, 'song.m4a');
 });
