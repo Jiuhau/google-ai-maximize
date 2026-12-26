@@ -61,6 +61,8 @@ DOWNLOAD_SECONDS = 180
 EDITOR_SECONDS = 45
 # One reference picture, from the file dialog to the page having read it.
 UPLOAD_SECONDS = 180
+# From pressing the row to the picture standing in the prompt box.
+ATTACH_SECONDS = 90
 # "这可能需要几分钟", says the page while it enlarges.
 UPSCALE_SECONDS = 900
 
@@ -89,6 +91,9 @@ CANCEL = ("取消", "Cancel")
 CONFIRM_ALWAYS = ("始终", "Always")
 DOWNLOAD = ("下载媒体内容", "Download media")
 OPEN_VIDEO = ("在编辑器中打开视频", "Open video in editor")
+# What the material panel calls a row whose bytes are still going up.
+UPLOADING = ("正在上传", "Uploading")
+ADD_TO_PROMPT = ("添加到提示", "Add to prompt")
 
 COST = re.compile(r"要消耗\s*(\d+)\s*个点数|(\d+)\s*credits?\b", re.I)
 PIECES = re.compile(r"开始生成这\s*(\d+)\s*个|generate\s+(?:these\s+)?(\d+)\b", re.I)
@@ -142,6 +147,35 @@ def asset_items(nodes):
 def chips(nodes):
     """The material already standing in the prompt box."""
     return [n for n in nodes if has(n, "chip-container")]
+
+
+def uploaded_asset(stem):
+    """The row for this upload, but only once the upload itself has finished.
+
+    While the bytes are still going up the panel already lists the row, under the name
+    「正在上传 <文件名> 图片」 — which holds the file name too. Pressing it then does nothing at
+    all, so that frame must not be taken for the picture having arrived.
+    """
+    return lambda nodes: next((n for n in asset_items(nodes)
+                               if stem in n.name and not any(w in n.name for w in UPLOADING)), None)
+
+
+def previewing(stem):
+    """Whether the detail panel is showing this upload rather than whichever was chosen before.
+
+    The panel remembers the last material picked, across sessions, so a preview being there says
+    nothing about which one it is. The name on it does: 「“<文件名>”的预览」.
+    """
+    return lambda nodes: next((n for n in nodes if has(n, "detail-preview-image") and stem in n.name), None)
+
+
+def add_to_prompt_button(nodes):
+    """The detail panel's own way of putting the material in the prompt.
+
+    An equal second entrance, used when pressing the row alone did not do it. It stays disabled
+    until the upload has finished, which is what makes it safe to wait on.
+    """
+    return next((n for n in nodes if n.type == BUTTON and any(n.name.startswith(w) for w in ADD_TO_PROMPT)), None)
 
 
 def menu_items(nodes):
@@ -475,9 +509,13 @@ def attach_references(window, stage, names):
     """Put the caller's own pictures into the prompt box as material, one after another.
 
     Flow takes an upload through the ordinary file dialog, the same way AI Studio does, and then
-    lists it under 上传的内容; pressing its row puts a chip in the prompt. Before the first upload
-    of an account Flow asks the account holder to agree to something about the rights to the
-    picture: this worker never answers that, it says no and stops.
+    lists it under 上传的内容; pressing its row puts a chip in the prompt. The row appears before
+    the upload has finished, though, so this waits for the name to stop saying 正在上传 — pressing
+    it any earlier does nothing — and then makes sure the chip really is in the prompt box, going
+    by way of the detail panel's 「添加到提示」 if the row alone did not do it.
+
+    Before the first upload of an account Flow asks the account holder to agree to something about
+    the rights to the picture: this worker never answers that, it says no and stops.
     """
     for number, name in enumerate(names, 1):
         before = len(chips(window.nodes()))
@@ -487,7 +525,7 @@ def attach_references(window, stage, names):
         if not window.pick_file(upload_button, str(stage / name)):
             raise Failure("FLOW_UPLOAD_FAILED", f"第 {number} 张参考图没能交给 Flow 的选文件窗口。")
         stem = name.rsplit(".", 1)[0]
-        row = lambda nodes: next((n for n in asset_items(nodes) if stem in n.name), None)
+        row, shows = uploaded_asset(stem), previewing(stem)
         arrived = wait_for(lambda: (n := window.nodes()) and (modal(n) or row(n) or len(chips(n)) > before and n),
                            UPLOAD_SECONDS)
         shown = modal(window.nodes())
@@ -499,10 +537,26 @@ def attach_references(window, stage, names):
                           + clean(shown.name))
         if not arrived:
             raise Failure("FLOW_UPLOAD_FAILED", f"第 {number} 张参考图传上去后，Flow 没有把它列出来。")
-        if len(chips(window.nodes())) <= before:
+        attached = lambda: len(chips(window.nodes())) > before
+        if not attached():
             press(window, row, f"第 {number} 张参考图")
-            if not wait_for(lambda: len(chips(window.nodes())) > before, SETTING_SECONDS):
-                raise Failure("FLOW_UPLOAD_FAILED", f"第 {number} 张参考图没有进到提示框里。")
+            # Pressing the row is normally the whole of it, so that is given its own time to take
+            # effect first: pressing anything else while it is still on its way would put the same
+            # picture in twice.
+            if not wait_for(attached, SETTING_SECONDS):
+                # It did not, so there is the detail panel's own button — but only once the panel
+                # stands open on this very picture and the button is live. Anything else and the
+                # picture never went up at all.
+                ready = lambda: (n := window.nodes()) and shows(n) \
+                    and (b := add_to_prompt_button(n)) is not None and b.enabled
+                if not wait_for(lambda: attached() or ready(), ATTACH_SECONDS):
+                    raise Failure("FLOW_UPLOAD_FAILED", f"第 {number} 张参考图按下去之后没有反应。")
+                # The row may have taken effect after all while that was being waited on, and then
+                # there is nothing left to press.
+                if not attached() and not window.press(add_to_prompt_button) and not attached():
+                    raise Failure("PAGE_CHANGED", "Flow 页面上找不到或按不动详情面板里的“添加到提示”。")
+                if not wait_for(attached, SETTING_SECONDS):
+                    raise Failure("FLOW_UPLOAD_FAILED", f"第 {number} 张参考图没有进到提示框里。")
     settle(window, lambda n: prompt_box(n) and generate_button(n) and not upload_button(n),
            SETTING_SECONDS, "提示框（关掉素材面板后）")
 
