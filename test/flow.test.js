@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runAccountsCli } from '../src/accounts-cli.js';
-import { flowAccounts, savedBalance, setFlowAccounts } from '../src/flow-accounts.js';
+import { flowAccounts, noteBalance, savedBalance, setFlowAccounts } from '../src/flow-accounts.js';
 import { createFlowTools, priceOf, settings, ultraSeconds } from '../src/flow.js';
 import { acceptanceBinding } from '../src/gemini/access/accounts.js';
 import { createAccess } from '../src/gemini/access/gateway.js';
@@ -113,7 +113,8 @@ function fixture(t, ids = ['a'], balances = { a: { credits: 1000, tier: 'pro' } 
   }
   let count = 0;
   return {
-    home, tasks, store, scripts, requests, until,
+    home, tasks, store, scripts, requests, until, tools: flow,
+    balance: (id, value) => noteBalance(home, id, value),
     sent: () => requests().filter(request => request.action !== 'balance'),
     make: (prompt, fields = {}, tool = 'flow.video') => tasks.submit(tool, { prompt, requestId: 'r' + ++count, ...fields }),
     done: ({ id }) => until(() => !['queued', 'running'].includes(tasks.getTask(id).status) && tasks.getTask(id)),
@@ -311,9 +312,21 @@ test('a picture allowance that ran out keeps that account out until the next day
   assert.equal(next.accountId, 'b');
   const status = await f.cli('flow-status');
   assert.match(status.flow[0].picturesExhausted.until, /^\d{4}-\d{2}-\d{2} /);
-  // Videos are a different allowance and still go to the first account.
+  // Videos are a different allowance: the account out of pictures still takes them, and the
+  // order among them is the credits each has left.
   const video = await f.done(await f.make('一只船', { durationSeconds: 3, maxCredits: 5 }));
-  assert.equal(video.accountId, 'a');
+  assert.equal(video.accountId, 'b');
+  assert.deepEqual(f.tools[0].accounts({ model: 'omni-1.2-flash', count: 1 }), ['b', 'a']);
+});
+
+test('the account with the most credits left goes first', async t => {
+  const f = fixture(t, ['a', 'b'], { a: { credits: 9000, tier: 'ultra' }, b: { credits: 12, tier: 'pro' } });
+  assert.equal((await f.done(await f.make('一只船', { durationSeconds: 3, maxCredits: 5 }))).accountId, 'a');
+  // The reading moves, and so does the order: an old number in front would keep sending every
+  // request to an account that has run out.
+  f.balance('a', { credits: 3, tier: 'ultra' });
+  f.balance('b', { credits: 900, tier: 'pro' });
+  assert.deepEqual(f.tools[0].accounts({ model: 'omni-1.2-flash', count: 1 }), ['b', 'a']);
 });
 
 test('without a reading of the balance nothing is sent', async t => {

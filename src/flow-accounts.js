@@ -78,7 +78,8 @@ export function flowStatus(home, enabled, now = Date.now()) {
     const resting = Date.parse(pictures?.until) > now;
     return { id, enabled: enabled(id),
       ...(balance && { credits: balance.credits, tier: balance.tier,
-        ...(balance.refreshAt && { creditsRefreshAt: localTime(balance.refreshAt) }),
+        // Flow counts its refresh in seconds; everything on this side works in milliseconds.
+        ...(balance.refreshAt && { creditsRefreshAt: localTime(balance.refreshAt * 1000) }),
         readAt: localTime(balance.readAt), stale: Date.parse(balance.readAt) + freshMs < now }),
       ...(resting && { picturesExhausted: { until: localTime(pictures.until), ...(pictures.said && { said: pictures.said }) } }) };
   });

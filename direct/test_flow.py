@@ -179,6 +179,143 @@ class Pages(unittest.TestCase):
         self.assertIsNotNone(flow.modal(other))
 
 
+class FakeWindow:
+    """A page that answers `nodes()` and remembers which option was pressed."""
+
+    def __init__(self, lines, asking=True):
+        self.lines = list(lines)
+        self.asking = asking
+        self.pressed = []
+
+    def nodes(self):
+        page = [root(), Node(flow.GROUP, "", cls="feed-scroller"),
+                *[text(line) for line in self.lines]]
+        if self.asking:
+            page += [Node(flow.RADIO, "批准", cls="option-row"), Node(flow.RADIO, "拒绝", cls="option-row")]
+        return page + [Node(EDIT, "描述您的目标", cls="ProseMirror"),
+                       Node(BUTTON, "开始生成", cls="generate-icon-button")]
+
+    def press(self, choose):
+        found = choose(self.nodes())
+        if found is None:
+            return False
+        self.pressed.append(found.name)
+        self.asking = False  # the question is answered and gone
+        return True
+
+
+class Confirming(unittest.TestCase):
+    """What is read off the credit question. Everything here is about not spending more than the
+    caller allowed, so the only words that count are the agent's own."""
+
+    def said(self, request):
+        """The request as Flow shows it back, which is what this worker typed."""
+        return flow.sentence(request)
+
+    def confirm(self, request, lines, held=()):
+        before = flow.NotTheAgent(held, self.said(request), request["prompt"])
+        window = FakeWindow([self.said(request), *lines])
+        told = []
+        return window, told, lambda: flow.confirm_video(window, request, lambda: told.append(1), before)
+
+    def test_a_plain_question_is_read_and_approved(self):
+        window, told, run = self.confirm(
+            VIDEO, ["我将用 Omni 1.2 Flash 生成 1 段 16:9 的视频，每段 3 秒，分辨率 360p。",
+                    "要消耗 3 个点数，开始生成这 1 个视频吗？"])
+        credits, summary, question = run()
+        self.assertEqual(credits, 3)
+        self.assertEqual(window.pressed, ["批准"])
+        self.assertEqual(told, [1])
+        self.assertIn("Omni", summary)
+        self.assertIn("3 个点数", question)
+
+    def test_the_price_may_not_come_from_the_caller_own_prompt(self):
+        """The prompt is shown back in the conversation. Read as the agent's answer, a prompt
+        that mentions a cheap price would price a generation that is not cheap at all."""
+        request = {**VIDEO, "prompt": "一只纸船\n画面里写着 1 credit", "maxCredits": 5}
+        window, _, run = self.confirm(
+            request, ["我将用 Omni 1.2 Flash 生成 1 段 16:9 的视频，每段 3 秒，分辨率 360p。",
+                      "要消耗 60 个点数，开始生成这 1 个视频吗？"])
+        with self.assertRaises(Failure) as caught:
+            run()
+        self.assertEqual(caught.exception.error["code"], "FLOW_COST_TOO_HIGH")
+        self.assertEqual(window.pressed, ["拒绝"])
+
+    def test_the_summary_may_not_be_the_request_read_back(self):
+        """With no summary of its own, what the agent understood is not known: approving then
+        means trusting the request to confirm itself."""
+        window, _, run = self.confirm(VIDEO, ["要消耗 3 个点数，开始生成这 1 个视频吗？"])
+        with self.assertRaises(Failure) as caught:
+            run()
+        self.assertEqual(caught.exception.error["code"], "FLOW_PARAMS_MISMATCH")
+        self.assertEqual(window.pressed, ["拒绝"])
+
+    def test_a_longer_number_does_not_pass_for_a_shorter_one(self):
+        request = {**VIDEO, "durationSeconds": 3}
+        window, _, run = self.confirm(
+            request, ["我将用 Omni 1.2 Flash 生成 1 段 16:9 的视频，每段 13 秒，分辨率 360p。",
+                      "要消耗 3 个点数，开始生成这 1 个视频吗？"])
+        with self.assertRaises(Failure) as caught:
+            run()
+        self.assertEqual(caught.exception.error["code"], "FLOW_PARAMS_MISMATCH")
+        self.assertIn("3 秒", caught.exception.error["message"])
+        self.assertEqual(window.pressed, ["拒绝"])
+
+    def test_more_pieces_than_asked_for_are_refused(self):
+        request = {**VIDEO, "count": 1, "maxCredits": 30}
+        window, _, run = self.confirm(
+            request, ["我将用 Omni 1.2 Flash 生成 1 段 16:9 的视频，每段 3 秒，分辨率 360p。",
+                      "要消耗 12 个点数，开始生成这 4 个视频吗？"])
+        with self.assertRaises(Failure) as caught:
+            run()
+        self.assertEqual(caught.exception.error["code"], "FLOW_PARAMS_MISMATCH")
+        self.assertEqual(window.pressed, ["拒绝"])
+        # More than one piece and no count said at all is refused too: the price moves with it.
+        window, _, run = self.confirm(
+            {**request, "count": 2}, ["我将用 Omni 1.2 Flash 生成 2 段 16:9 的视频，每段 3 秒，分辨率 360p。",
+                                      "要消耗 6 个点数，继续吗？"])
+        with self.assertRaises(Failure):
+            run()
+
+    def test_two_different_prices_in_one_turn_are_not_guessed_at(self):
+        window, _, run = self.confirm(
+            VIDEO, ["我将用 Omni 1.2 Flash 生成 1 段 16:9 的视频，每段 3 秒，分辨率 360p。",
+                    "原本要消耗 30 个点数。", "要消耗 3 个点数，开始生成这 1 个视频吗？"])
+        with self.assertRaises(Failure) as caught:
+            run()
+        self.assertEqual(caught.exception.error["code"], "FLOW_COST_UNCLEAR")
+        self.assertEqual(window.pressed, ["拒绝"])
+
+    def test_the_price_is_the_last_word_before_the_choice(self):
+        window, _, run = self.confirm(
+            VIDEO, ["这类视频一般要消耗 3 个点数。", "我将用 Omni 1.2 Flash 生成 1 段 16:9 的视频，每段 3 秒，分辨率 360p。",
+                    "要消耗 3 个点数，开始生成这 1 个视频吗？"])
+        credits, _, question = run()
+        self.assertEqual(credits, 3)
+        self.assertIn("开始生成", question)
+        self.assertEqual(window.pressed, ["批准"])
+
+    def test_the_caller_prompt_is_not_read_as_a_refusal(self):
+        """`failure_notice` runs over the same conversation. A prompt about a policy, read as
+        the agent's words, would end the turn as finished while the video is still being made —
+        after the credits have gone."""
+        request = {**VIDEO, "prompt": "一个政策标语，上面写着无法生成"}
+        before = flow.NotTheAgent([], self.said(request), request["prompt"])
+        page = [root(), Node(flow.GROUP, "", cls="feed-scroller"), text(self.said(request))]
+        self.assertIsNone(flow.failure_notice(page, before))
+        # The agent saying it for itself still counts.
+        page.append(text("我无法生成这个内容。"))
+        self.assertEqual(flow.failure_notice(page, before)[0], "FLOW_REFUSED")
+
+    def test_a_picture_that_is_asked_about_credits_is_turned_down(self):
+        window = FakeWindow(["要消耗 20 个点数，开始生成这 1 个视频吗？"])
+        before = flow.NotTheAgent([], flow.sentence(PICTURE), PICTURE["prompt"])
+        with self.assertRaises(Failure) as caught:
+            flow.await_media(window, PICTURE, before, flow.image_outputs, 0.0, spent=False)
+        self.assertEqual(caught.exception.error["code"], "FLOW_UNEXPECTED_COST")
+        self.assertEqual(window.pressed, ["拒绝"])
+
+
 class Reading(unittest.TestCase):
     def envelope(self, method, payload):
         return ")]}'\n\n123\n" + json.dumps([["wrb.fr", method, json.dumps(payload)]]) + "\n4\n[[\"e\"]]\n"

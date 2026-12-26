@@ -9,9 +9,11 @@ import { describeIssues } from './refusals.js';
 import { unfinished } from './task-state.js';
 
 const maxWaitSeconds = 60; // Under the bridge's 75 s for one call and Codex's 90 s.
+// How long the pools that read a real figure are given, all told, inside one allowance query.
+const readQuotaMs = 20_000;
 const poolIds = ['gemini', 'aistudio', 'aimode', 'flow'];
 // Pools that read a real figure of their own. The others only know what their records say.
-const counted = new Set(['flow']);
+const counted = new Set(['gemini', 'flow']);
 // Operations that cost no quota: an account left with only these cannot take new work.
 const reads = new Set(['get', 'versions', 'status', 'list', 'history']);
 const noNumbers = 'Google 不提供剩余额度';
@@ -85,18 +87,21 @@ export function createQueries({ getTask, store, gemini }, { pollMs = 500, freshW
   }
 
   // The other pools: what their own records say, as in the `tools` command. A pool that can read
-  // a figure is asked for a fresh one, which costs no quota.
-  async function recordedAccounts(catalog, pool, signal) {
+  // a figure is asked for a fresh one, which costs no quota — but only while it is switched on,
+  // and only for as long as one call may take: a reading that drags on must not take the other
+  // pools' answers down with it.
+  async function recordedAccounts(catalog, pool, enabled, signal) {
     const tools = catalog.tools.filter(row => row.pool === pool).map(row => store.getTool(row.id));
-    const read = counted.has(pool) && tools.map(tool => tool?.poolQuota).find(Boolean);
+    const read = enabled && counted.has(pool) && tools.map(tool => tool?.poolQuota).find(Boolean);
     let rows;
     let note;
     if (read) {
-      try { rows = await read(signal); } catch { note = '这次没读到剩余点数，稍后再试'; }
+      const budget = AbortSignal.any([AbortSignal.timeout(readQuotaMs), ...(signal ? [signal] : [])]);
+      try { rows = await read(budget); } catch { note = '这次没读到剩余额度，下面是上一次读到的'; }
     }
     rows ??= tools.map(tool => tool?.poolAccounts).find(Boolean)?.() ?? [];
-    return { accounts: rows.map(({ id, enabled, ...rest }) => ({
-      accountId: id, enabled, resting: Boolean(rest.quotaExhausted || rest.paused || rest.picturesExhausted), ...rest,
+    return { accounts: rows.map(({ id, enabled: on, ...rest }) => ({
+      accountId: id, enabled: on, resting: Boolean(rest.quotaExhausted || rest.paused || rest.picturesExhausted), ...rest,
     })), note };
   }
 
@@ -104,12 +109,13 @@ export function createQueries({ getTask, store, gemini }, { pollMs = 500, freshW
     const catalog = store.describe();
     const pools = {};
     for (const id of pool ? [pool] : poolIds) {
-      const { accounts, note } = id === 'gemini' ? await geminiAccounts(signal) : await recordedAccounts(catalog, id, signal);
+      const on = catalog.pools.find(item => item.id === id)?.enabled === true;
+      const { accounts, note } = id === 'gemini' ? await geminiAccounts(signal) : await recordedAccounts(catalog, id, on, signal);
       const shown = accountId === undefined ? accounts : accounts.filter(account => account.accountId === accountId);
       const empty = accountId === undefined ? '没有开通账号' : '这个池里没有这个账号';
       pools[id] = {
-        enabled: catalog.pools.find(item => item.id === id)?.enabled === true,
-        ...(id !== 'gemini' && !counted.has(id) && { remaining: noNumbers }),
+        enabled: on,
+        ...(!counted.has(id) && { remaining: noNumbers }),
         accounts: shown,
         ...((note || !shown.length) && { note: note ?? empty }),
       };

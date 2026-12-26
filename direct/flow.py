@@ -388,6 +388,9 @@ def set_video_defaults(window, request):
 
 def set_image_defaults(window, request):
     open_settings(window)
+    # A picture is free, so there is nothing here to cap. The setting is checked all the same:
+    # it is what makes the agent stop and ask should it decide to make something that does cost.
+    check_confirmation(window, window.nodes())
     press(window, defaults_row("image"), "图片默认设置")
     settle(window, lambda n: group_options(n, "模型"), SETTING_SECONDS, "图片默认设置")
     choose_option(window, "模型", IMAGE_MODELS[request["model"]], "图片模型")
@@ -414,6 +417,26 @@ def sentence(request):
     return "，".join(parts) + "。内容：" + request["prompt"].strip()
 
 
+class NotTheAgent:
+    """The lines of the conversation that are not the agent answering this request.
+
+    Those are the ones the page already held, and the request itself: Flow shows what was typed
+    back as a line of its own, and that line names every setting and carries the caller's prompt
+    word for word. Taken for the agent's answer it would confirm any request, price a generation
+    from a sentence inside the prompt, or read a prompt that mentions a policy as a refusal. The
+    exact lines are matched, and so is any line carrying the prompt, in case a layout wraps or
+    trims what it shows.
+    """
+
+    def __init__(self, held, said, prompt):
+        self.lines = frozenset(held) | {said.strip(), clean(said)} \
+            | {line.strip() for line in said.splitlines() if line.strip()}
+        self.prompt = [part for part in (prompt or "").strip().splitlines() if len(part.strip()) >= 12]
+
+    def __contains__(self, line):
+        return line in self.lines or any(part.strip() in line for part in self.prompt)
+
+
 def enter_prompt(window, text):
     box = prompt_box
     window.fill(text, box)
@@ -431,6 +454,17 @@ def wants(request):
     return needed
 
 
+def says(line, word):
+    """Whether the line really names this word, and not the tail of a longer number: "13 秒"
+    holds "3 秒", and a 13-second video is not a 3-second one."""
+    return re.search(r"(?<![0-9A-Za-z])" + re.escape(word), line) is not None
+
+
+def cost(line):
+    found = COST.search(line)
+    return int(found.group(1) or found.group(2))
+
+
 def confirm_video(window, request, announce, before):
     """Read the agent's summary and its credit question, then approve or turn it down."""
     def ready():
@@ -444,24 +478,36 @@ def confirm_video(window, request, announce, before):
     nodes = wait_for(ready, CONFIRM_SECONDS)
     if not nodes:
         nodes = window.nodes()
-        if not turn_text(nodes) or turn_text(nodes) == list(before):
+        if all(line in before for line in turn_text(nodes)):
             raise Failure("PAGE_CHANGED", "按下开始生成后，Flow 没有回话。")
         raise Failure("FLOW_NO_CONFIRMATION",
                       "Flow 没有弹出花点确认，为免误扣没有继续：" + clean(" ".join(turn_text(nodes)[-2:])))
 
+    # `before` holds this worker's own words as well as the lines that were already there, so
+    # what is left is the agent's answer. The page shows back what was typed, and that names
+    # every setting and carries the caller's prompt: read as the agent's own, it would agree
+    # with any request, and a prompt that says "1 credit" would set the price.
     lines = [line for line in turn_text(nodes) if line not in before]
-    question = next((line for line in lines if COST.search(line)), None)
-    summary = next((line for line in reversed(lines[:lines.index(question)]) if len(line) > 6), "") if question else ""
+    # The price is the last thing said before the choice, not the first line to mention a number.
+    question = next((line for line in reversed(lines) if COST.search(line)), None)
     if not question:
         raise Failure("PAGE_CHANGED", "Flow 的确认框里没有写要消耗多少点数。")
-    found = COST.search(question)
-    credits = int(found.group(1) or found.group(2))
+    quoted = {cost(line) for line in lines if COST.search(line)}
+    if len(quoted) > 1:
+        turn_down(window)
+        raise Failure("FLOW_COST_UNCLEAR",
+                      "Flow 这一轮说了不止一个点数（" + "、".join(str(one) for one in sorted(quoted))
+                      + "），分不清要花多少，没有批准，未花点。")
+    summary = next((line for line in reversed(lines[:lines.index(question)]) if len(line) > 6), "")
+    credits = cost(question)
     pieces = PIECES.search(question)
     count = int(pieces.group(1) or pieces.group(2)) if pieces else None
 
-    missing = [word for word in wants(request) if word not in summary]
-    if count is not None and count != request["count"]:
-        missing.append(f"{request['count']} 个输出（它说 {count} 个）")
+    missing = [word for word in wants(request) if not says(summary, word)]
+    # Said and wrong is a mismatch; left unsaid matters when more than one piece is being paid
+    # for, because then the price moves with it.
+    if count != request["count"] and (count is not None or request["count"] > 1):
+        missing.append(f"{request['count']} 个输出（它说 {count if count is not None else '没说'}）")
     if missing:
         turn_down(window)
         raise Failure("FLOW_PARAMS_MISMATCH",
@@ -485,10 +531,20 @@ def turn_down(window):
             wait_for(lambda: not awaiting_choice(window.nodes()), 15)
 
 
-def await_media(window, request, before, ready, started):
-    """Wait until the turn is over and the outputs are there."""
+def await_media(window, request, before, ready, started, spent=True):
+    """Wait until the turn is over and the outputs are there.
+
+    `spent` says a credit question has already been read and answered. A picture is free and asks
+    none; one appearing all the same means the agent has gone off to do something that is not the
+    picture that was asked for, and nothing here has read a price or a cap. It is turned down.
+    """
     def done():
         nodes = window.nodes()
+        if not spent and awaiting_choice(nodes):
+            turn_down(window)
+            raise Failure("FLOW_UNEXPECTED_COST",
+                          "作图不该花点，Flow 却问起了点数，已按拒绝，未花点。"
+                          + clean(" ".join(line for line in turn_text(nodes) if line not in before)[:300]))
         if len(ready(nodes)) >= request["count"] and generate_button(nodes) and not stop_button(nodes) \
                 and not thinking(nodes):
             return nodes
@@ -664,8 +720,9 @@ def produce(window, request, announce, stage, downloads):
     video = request["action"] == "video"
     project = open_project(window)
     (set_video_defaults if video else set_image_defaults)(window, request)
-    before = frozenset(turn_text(window.nodes()))
-    enter_prompt(window, sentence(request))
+    said = sentence(request)
+    before = NotTheAgent(turn_text(window.nodes()), said, request["prompt"])
+    enter_prompt(window, said)
     started = time.monotonic()
     if not video:
         announce()  # a picture starts at once: it spends from the daily picture allowance
@@ -676,7 +733,8 @@ def produce(window, request, announce, stage, downloads):
         credits, summary, question = confirm_video(window, request, announce, before)
         result.update(creditsQuoted=credits, agentSummary=clean(summary), confirmText=clean(question))
 
-    nodes, seconds = await_media(window, request, before, video_ready if video else image_outputs, started)
+    nodes, seconds = await_media(window, request, before, video_ready if video else image_outputs,
+                                 started, spent=video)
     result["generationSeconds"] = round(seconds, 1)
     charged = receipt_credits(nodes)
     if charged is not None:

@@ -107,6 +107,8 @@ const reasons = {
   FLOW_TIER_REQUIRED: '这个参数只有 Ultra 账号能用。',
   FLOW_CREDITS_EXHAUSTED: 'Flow 点数不够。',
   FLOW_COST_TOO_HIGH: '这次要花的点数超过了 maxCredits。',
+  FLOW_COST_UNCLEAR: 'Flow 这一轮说了不止一个点数，分不清要花多少，没有批准。',
+  FLOW_UNEXPECTED_COST: '作图不该花点，Flow 却问起了点数，已按拒绝。',
   FLOW_PARAMS_MISMATCH: 'Flow 复述的参数和请求对不上，没有批准。',
   FLOW_NO_CONFIRMATION: 'Flow 没有弹出花点确认框。',
   FLOW_CONFIRM_OFF: 'Flow 这个项目的“生成前先确认”被关掉了。',
@@ -232,12 +234,18 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
     if (!ids.some(id => gemini.dedicated(id))) return `Flow 指定的账号 ${ids.join('、')} 不存在、已停用或不是直连账号`;
   }
 
-  // Which accounts may take this request, in order, going by the last reading of each.
+  // Which accounts may take this request, in order, going by the last reading of each. The one
+  // with the most credits left goes first: the worker reads the figure again before it sends, so
+  // an old one never costs anything, but an old one left in front would keep sending every
+  // request to an account that ran out.
   function accounts(input, pictures) {
     const ids = flowAccounts(home);
     if (input.accountId !== undefined) return [input.accountId];
     if (ids.length < 2) return ids;
-    return ids.filter(id => gemini.dedicated(id) && (pictures ? !picturesUntil(home, id) : fits(id, input)));
+    const usable = ids.filter(id => gemini.dedicated(id) && (pictures ? !picturesUntil(home, id) : fits(id, input)));
+    if (pictures) return usable;
+    const left = id => savedBalance(home, id)?.credits;
+    return usable.slice().sort((one, other) => (left(other) ?? Infinity) - (left(one) ?? Infinity));
   }
 
   // A length over ten seconds is an Ultra setting; an account whose plan is not known yet is
@@ -291,21 +299,26 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
     return { balance, wanted };
   }
 
-  async function send(request, context, accountId, action) {
+  // One request, from the reading that lets it go ahead to the reading that says what it cost.
+  // Both belong inside the account's turn: read outside it, "before" can be another request's
+  // "after", and what this one is said to have cost would be somebody else's spending too.
+  async function send(request, context, accountId, action, prepare) {
     const startedAt = Date.now();
     let started = false;
     try {
-      return await gemini.occupy(accountId, () => {
+      return await gemini.occupy(accountId, async () => {
         context.assertEnabled?.();
         // It may have waited for hours: the pool can be off or on other accounts by now.
         if (!gemini.dedicated(accountId) || !flowAccounts(home).includes(accountId)) {
           throw Object.assign(new Error('Flow 已关闭或换了账号，没有发送。'), { statusCode: 409 });
         }
+        const before = await prepare?.();
         started = true;
-        return runWorker(home, worker, { accountId, ...request }, isWork,
+        const result = await runWorker(home, worker, { accountId, ...request }, isWork,
           AbortSignal.any([AbortSignal.timeout(timeoutMs ?? budgetMs), ...(context.signal ? [context.signal] : [])]),
           spawnProcess,
           () => context.onProgress?.({ submittedAt: new Date().toISOString(), sentTo: accountId }));
+        return { ...result, ...(before && await charged(accountId, before, context.signal)) };
       });
     } catch (error) {
       // Without a worker nothing can have been sent.
@@ -331,9 +344,12 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
 
   const common = { pool: 'flow', unavailable,
     poolAccounts: () => flowStatus(home, id => Boolean(gemini.dedicated(id))),
+    // Reading nothing at all is reported, so the answer can say its figures are from the last
+    // time rather than from now.
     async poolQuota(signal) {
       const ids = flowAccounts(home).filter(id => gemini.dedicated(id));
-      await Promise.allSettled(ids.map(id => readBalance(id, { signal })));
+      const tried = await Promise.allSettled(ids.map(id => readBalance(id, { signal })));
+      if (ids.length && tried.every(one => one.status === 'rejected')) throw tried[0].reason;
       return flowStatus(home, id => Boolean(gemini.dedicated(id)));
     } };
 
@@ -349,9 +365,9 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
     execute(input, context) {
       const { prompt, aspectRatio, maxCredits } = input;
       return withStage(home, async stage => {
-        const { balance } = await guard(input, context.accountId, context.signal);
         const result = await send({ action: 'video', prompt, aspectRatio, maxCredits,
-          ...settings(input), stagingDir: stage }, context, context.accountId, 'flow-video');
+          ...settings(input), stagingDir: stage }, context, context.accountId, 'flow-video',
+        async () => (await guard(input, context.accountId, context.signal)).balance);
         const artifacts = result.files.map((file, index) => {
           const bytes = stagedBytes(stage, file, fileLimit);
           if (!bytes) throw new FlowError('DOWNLOAD_FAILED', 'completed');
@@ -360,8 +376,7 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
           return { path, filename: file.name, mimeType: 'video/mp4', sizeBytes: bytes.length,
             ...result.pieces[index], ...measure(bytes) };
         });
-        return { ...describe(result), accountId: context.accountId, artifacts,
-          ...await charged(context.accountId, balance, context.signal) };
+        return { ...describe(result), accountId: context.accountId, artifacts, ...spending(result) };
       });
     },
   };
@@ -378,12 +393,13 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
     execute(input, context) {
       const { prompt, model, aspectRatio, resolution, thinking } = input;
       return withStage(home, async stage => {
-        const before = await readBalance(context.accountId, { signal: context.signal, force: true })
-          .catch(() => ({ credits: null }));
         let result;
         try {
           result = await send({ action: 'image', prompt, model, aspectRatio, resolution, count: 1,
-            ...(thinking && { thinking }), stagingDir: stage }, context, context.accountId, 'flow-image');
+            ...(thinking && { thinking }), stagingDir: stage }, context, context.accountId, 'flow-image',
+          // A picture costs no credits. The figures are still read on both sides, so the result
+          // can show it really cost nothing rather than say so.
+          () => readBalance(context.accountId, { signal: context.signal, force: true }).catch(() => null));
         } catch (error) {
           if (error?.code === 'FLOW_IMAGE_QUOTA_EXHAUSTED') {
             notePictures(home, context.accountId, error.detail, nextPacificDay());
@@ -398,13 +414,18 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
           try { path = context.writeArtifact(file.name, bytes); } catch { throw new FlowError('DOWNLOAD_FAILED', 'completed'); }
           return { path, filename: file.name, sizeBytes: bytes.length, ...result.pieces[index], ...picture };
         });
-        return { ...describe(result), accountId: context.accountId, artifacts,
-          ...(before.credits !== null && await charged(context.accountId, before, context.signal)) };
+        return { ...describe(result), accountId: context.accountId, artifacts, ...spending(result) };
       });
     },
   };
 
   return [video, image];
+}
+
+// What the account held before and after, as read inside its own turn.
+function spending({ creditsBefore, creditsAfter, creditsCharged, creditsRefreshAt }) {
+  if (creditsBefore === undefined) return {};
+  return { creditsBefore, creditsAfter, creditsCharged, ...(creditsRefreshAt && { creditsRefreshAt }) };
 }
 
 // What the worker saw, without the file bookkeeping.
