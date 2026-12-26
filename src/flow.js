@@ -30,10 +30,20 @@ const readBudgetMs = 3 * 60_000;
 const fileLimit = 1024 ** 3;
 
 export const videoModels = ['omni-1.2-flash', 'veo-3.1-lite'];
+// Which of them may change a piece already made. Veo is not among them: it is priced by the
+// clip, not by the second (5 credits on Ultra, 10 on Pro), so the per-second reckoning a change
+// is turned down by would be wrong for it, and nobody has seen Veo change a piece at all.
+// Letting it through would mean refusing requests that would have fitted. Once it has been
+// tried on a real piece, adding it here and a rate beside it is all it takes.
+export const changeModels = ['omni-1.2-flash'];
 export const imageModels = ['nano-banana-3', 'nano-banana-2.1', 'nano-banana-2-lite'];
 // What a finished video may be enlarged to. Which of them a piece is offered depends on the size
 // it was made at and on the plan; the page's own download menu has the last word.
 export const upscales = ['720p', '1080p', '2K', '4K'];
+// How many seconds Flow's own 「延续镜头」 offers to add to a piece (read off its slider,
+// 2026-12-26). Asking for anything else would only be turned down by the page.
+export const extendSeconds = { least: 3, most: 10 };
+const defaultExtend = 4;
 const referenceTypes = ['.png', '.jpg', '.jpeg', '.webp'];
 const maxReferences = 3;
 const referenceBytes = 20 * 1024 * 1024;
@@ -72,6 +82,17 @@ export function priceOf(input, tier) {
 // seconds or less, 4K is 50 credits and Ultra only. Used to turn a request down before it is sent;
 // the figure in the page's own menu entry is what the worker goes by.
 export const upscalePrice = size => (size === '4K' ? 50 : 0);
+
+// What changing a piece costs. The picture size is not the caller's to pick here — asked plainly
+// for 360p the agent still quoted the 720p rate (2026-12-26: 3 seconds, 9 credits; 4 seconds,
+// 12) — so that is the rate reckoned with. Used to turn a request down before it is sent; the
+// figure in the agent's own question is what the worker goes by. A length left open is reckoned
+// at the shortest it could be, which is the least this could cost.
+const changeRate = perSecond['720p'];
+export function changePrice(input) {
+  const seconds = input.durationSeconds ?? extendSeconds.least;
+  return changeRate * Math.min(seconds, 10) * (seconds > 10 ? 2 : 1);
+}
 
 const filled = value => value.trim().length > 0;
 const requestId = z.string().min(1).max(128).refine(filled, '不能为空白')
@@ -121,6 +142,32 @@ const upscaleSchema = z.strictObject({
   maxCredits: z.number().int().min(0).max(2000).default(defaultUpscaleCap)
     .describe(`最多花多少点。Flow 在菜单里写明的点数超过它就不按，不花点；不填是 ${defaultUpscaleCap}。到 1080p 的放大通常是 0 点`),
   requestId,
+});
+
+// What both ways of changing a finished piece need: which piece, in whose account, and a cap.
+const onPiece = {
+  projectId: uuid.describe('作品所在的 Flow 项目编号，取自生成结果的 projectId'),
+  mediaId: uuid.describe('作品编号，取自生成结果 artifacts 里的 mediaId'),
+  accountId: z.string().min(1).describe('做出这件作品的账号。只能在同一个账号里改，所以必填'),
+  model: z.enum(changeModels).default(changeModels[0])
+    .describe(`改片只支持 ${changeModels.join('、')}；veo-3.1-lite 按段计价、改片也没有实测过，暂不收`),
+  maxCredits: z.number().int().min(1).max(2000).default(defaultCap)
+    .describe(`最多花多少点。Flow 算出的点数超过它就按拒绝，不花点；不填是 ${defaultCap}`),
+  requestId,
+};
+
+const editSchema = z.strictObject({
+  ...onPiece,
+  prompt: z.string().min(1).max(10_000).refine(filled, '不能为空白').describe('要怎么改这段视频'),
+  durationSeconds: z.number().int().min(3).max(maxSeconds).optional()
+    .describe(`改出来的新片多长（秒），3 到 ${maxSeconds}，不填跟着原片走；${ultraSeconds} 秒起只有 Ultra 账号能用`),
+});
+
+const extendSchema = z.strictObject({
+  ...onPiece,
+  prompt: z.string().min(1).max(10_000).refine(filled, '不能为空白').describe('延长出来的那几秒里要发生什么'),
+  durationSeconds: z.number().int().min(extendSeconds.least).max(extendSeconds.most).default(defaultExtend)
+    .describe(`往后延长几秒，${extendSeconds.least} 到 ${extendSeconds.most}（Flow 自己给的档），不填 ${defaultExtend}`),
 });
 
 const reasons = {
@@ -566,7 +613,97 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
     },
   };
 
-  return [video, image, upscale];
+  // Which account may take this: only the one that holds the piece, and for a long new piece
+  // only an Ultra plan. A plan not read yet is tried all the same; the page has the last word.
+  function bindChange(input) {
+    const reason = unavailable();
+    if (reason) throw refusal(404, reason);
+    const ids = flowAccounts(home);
+    if (!ids.includes(input.accountId)) throw refusal(404, `Flow 只开通了账号 ${ids.join('、')}`);
+    if (!gemini.dedicated(input.accountId)) {
+      throw refusal(404, `Flow 指定的账号 ${input.accountId} 不存在、已停用或不是直连账号`);
+    }
+    if ((input.durationSeconds ?? 0) >= ultraSeconds && tierOf(home, input.accountId) === 'pro') {
+      throw new FlowError('FLOW_TIER_REQUIRED', 'notStarted', undefined,
+        `${input.durationSeconds} 秒的视频只有 Ultra 账号能做，${input.accountId} 不是。`);
+    }
+    return input.accountId;
+  }
+
+  async function guardChange(input, accountId, signal) {
+    let balance;
+    try {
+      balance = await readBalance(accountId, { signal, force: true });
+    } catch (error) {
+      throw error instanceof FlowError ? error : new FlowError('READ_FAILED', 'notStarted');
+    }
+    if ((input.durationSeconds ?? 0) >= ultraSeconds && balance.tier !== 'ultra') {
+      throw new FlowError('FLOW_TIER_REQUIRED', 'notStarted', undefined,
+        `${accountId} 是 ${balance.tier} 档，做不了 ${input.durationSeconds} 秒的视频，未发送。`);
+    }
+    const wanted = changePrice(input);
+    if (wanted > input.maxCredits) {
+      throw new FlowError('FLOW_COST_TOO_HIGH', 'notStarted', undefined,
+        `按 Flow 改片的价钱这次至少 ${wanted} 点，超过 maxCredits ${input.maxCredits}，未发送。`);
+    }
+    if (balance.credits < wanted) {
+      throw new FlowError('FLOW_CREDITS_EXHAUSTED', 'notStarted', undefined,
+        `${accountId} 还剩 ${balance.credits} 点，这次至少要 ${wanted} 点`
+        + `${balance.refreshAt ? `，${localTime(balance.refreshAt * 1000)} 恢复` : ''}，未发送。`);
+    }
+    return balance;
+  }
+
+  // Rewriting a piece and carrying it on are the same errand with a different sentence: the
+  // worker opens the piece, hands it to the agent of its own project, and nothing is spent until
+  // the agent's own figure fits under the cap. Neither saves a second piece: Flow has no "save
+  // as", so the piece keeps its number and gains a version, and the old one lives on only in the
+  // editor's history.
+  function changeTool({ name, action, description, inputSchema }) {
+    return {
+      ...common,
+      name,
+      group: '创作',
+      description,
+      inputSchema,
+      accounts: input => [input.accountId],
+      bind: bindChange,
+      execute(input, context) {
+        const { projectId, mediaId, prompt, model, durationSeconds, maxCredits } = input;
+        return withStage(home, async stage => {
+          const result = await send({ action, projectId, mediaId, prompt, model, count: 1, maxCredits,
+            ...(durationSeconds !== undefined && { durationSeconds }), stagingDir: stage },
+          context, context.accountId, `flow-${action}`,
+          () => guardChange(input, context.accountId, context.signal));
+          const artifacts = result.files.map((file, index) => {
+            const bytes = stagedBytes(stage, file, fileLimit);
+            if (!bytes) throw new FlowError('DOWNLOAD_FAILED', 'completed');
+            let path;
+            try { path = context.writeArtifact(file.name, bytes); } catch { throw new FlowError('DOWNLOAD_FAILED', 'completed'); }
+            return { path, filename: file.name, mimeType: 'video/mp4', sizeBytes: bytes.length,
+              ...result.pieces[index], ...measure(bytes) };
+          });
+          return { ...describe(result), accountId: context.accountId, artifacts, ...spending(result) };
+        });
+      },
+    };
+  }
+
+  const edit = changeTool({
+    name: 'flow.edit', action: 'edit', inputSchema: editSchema,
+    description: '按文字说明改 Flow 里已经做好的一段视频：走这件作品自己的智能体对话，'
+      + '有花点确认和上限保护。改出来的是在原作品上加一个版本，作品编号不变，Flow 没有另存为，'
+      + '要保留原片请先下载。',
+  });
+
+  const extend = changeTool({
+    name: 'flow.extend', action: 'extend', inputSchema: extendSchema,
+    description: '把 Flow 里已经做好的一段视频往后延长几秒（3 到 10 秒，Flow 自己给的档）：'
+      + '走这件作品自己的智能体对话，有花点确认和上限保护。延长出来的是在原作品上加一个版本，'
+      + '作品编号不变，Flow 没有另存为，要保留原片请先下载。',
+  });
+
+  return [video, image, upscale, edit, extend];
 }
 
 // What the account held before and after, as read inside its own turn.
@@ -576,8 +713,10 @@ function spending({ creditsBefore, creditsAfter, creditsCharged, creditsRefreshA
 }
 
 // What the worker saw, without the file bookkeeping.
-function describe({ projectId, count, generationSeconds, creditsQuoted, creditsReceipt, agentSummary, confirmText, resolution }) {
+function describe({ projectId, count, generationSeconds, creditsQuoted, creditsReceipt, agentSummary, confirmText,
+  resolution, sourceMediaId, versions, sourceDurationShown }) {
   return { projectId, count, generationSeconds, ...(resolution !== undefined && { resolution }),
+    ...(sourceMediaId !== undefined && { sourceMediaId, versions, sourceDurationShown }),
     ...(creditsQuoted !== undefined && { creditsQuoted }),
     ...(creditsReceipt !== undefined && { creditsReceipt }),
     ...(agentSummary && { agentSummary }), ...(confirmText && { confirmText }) };

@@ -753,3 +753,53 @@ Flow 里作图：走 Flow 单独的每日图片额度，不花 Flow 点数，可
 ```powershell
 '{"requestId":"flow-upscale-001","accountId":"personal","projectId":"00000000-0000-4000-8000-000000000001","mediaId":"00000000-0000-4000-8000-000000000002","resolution":"1080p","maxCredits":0}' | node src/main.js run flow.upscale - --wait
 ```
+
+## flow.edit
+
+按文字说明改 Flow 里已经做好的一段视频：走这件作品自己的智能体对话，有花点确认和上限保护。改出来的是在原作品上加一个版本，作品编号不变，Flow 没有另存为，要保留原片请先下载。耗时：实测 3 秒片改一次约 1 分半（含开网页、等智能体回话和下载），最多等 15 分钟。
+
+成品在 result.artifacts（MP4，带从文件本身读出的宽高和时长）。Flow 不另存一件新作品，而是给原作品加一个版本：artifacts[0].mediaId 和 sourceMediaId 是同一个，result.versions 是改完以后这件作品有几个版本，老版本留在 Flow 编辑器的历史记录里。result.creditsQuoted 是智能体确认框里报的点数，result.creditsCharged 是发送前后各读一次余额算出来的。
+
+| 操作 | 必填 | 可选 |
+| --- | --- | --- |
+| `run` | `projectId`、`mediaId`、`accountId`、`requestId`、`prompt` | `model`、`maxCredits`、`durationSeconds` |
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `projectId` | 文本 | 作品所在的 Flow 项目编号，取自 flow.video 结果里的 projectId |
+| `mediaId` | 文本 | 作品编号，取自 flow.video 结果 artifacts 里的 mediaId |
+| `accountId` | 文本 | 做出这件作品的账号，必填：只能在同一个账号里改 |
+| `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `prompt` | 文本 | 要怎么改这段视频，最多 1 万字符 |
+| `model` | 只能是 omni-1.2-flash | 模型，只收 omni-1.2-flash（默认）；veo-3.1-lite 按段计价、改片没实测过，暂不收 |
+| `maxCredits` | 整数，1–2000 | 最多花多少点，默认 30。改片按 3 点/秒估，发送前先比一次；智能体确认框里写明要消耗多少点，超过上限就按拒绝，不花点 |
+| `durationSeconds` | 整数，3–15 | 改出来的新片多长（秒），3 到 15，不填跟着原片走；11 秒起只有 Ultra 账号能用 |
+
+```powershell
+'{"requestId":"flow-edit-001","accountId":"personal","projectId":"00000000-0000-4000-8000-000000000001","mediaId":"00000000-0000-4000-8000-000000000002","prompt":"把杯子换成深蓝色的，其余画面和镜头保持不变","durationSeconds":3,"maxCredits":12}' | node src/main.js run flow.edit - --wait
+```
+
+## flow.extend
+
+把 Flow 里已经做好的一段视频往后延长几秒（3 到 10 秒，Flow 自己给的档）：走这件作品自己的智能体对话，有花点确认和上限保护。延长出来的是在原作品上加一个版本，作品编号不变，Flow 没有另存为，要保留原片请先下载。耗时：实测 3 秒片延长 3 秒约 1 分半（含开网页和下载），最多等 15 分钟。
+
+同 flow.edit：加的是同一件作品的新版本，不是新作品。result.sourceDurationShown 是改之前编辑器上显示的总时长，artifacts[0].durationShown 是改之后的。
+
+| 操作 | 必填 | 可选 |
+| --- | --- | --- |
+| `run` | `projectId`、`mediaId`、`accountId`、`requestId`、`prompt` | `model`、`maxCredits`、`durationSeconds` |
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `projectId` | 文本 | 作品所在的 Flow 项目编号 |
+| `mediaId` | 文本 | 作品编号 |
+| `accountId` | 文本 | 做出这件作品的账号，必填 |
+| `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `prompt` | 文本 | 延长出来的那几秒里要发生什么，最多 1 万字符 |
+| `model` | 只能是 omni-1.2-flash | 模型，只收 omni-1.2-flash（默认）；veo-3.1-lite 按段计价、改片没实测过，暂不收 |
+| `maxCredits` | 整数，1–2000 | 最多花多少点，默认 30。同 flow.edit |
+| `durationSeconds` | 整数，3–10 | 往后延长几秒，3 到 10（Flow 自己给的档），不填 4 |
+
+```powershell
+'{"requestId":"flow-extend-001","accountId":"personal","projectId":"00000000-0000-4000-8000-000000000001","mediaId":"00000000-0000-4000-8000-000000000002","prompt":"纸船继续向画面右侧漂走，镜头保持不动","durationSeconds":3,"maxCredits":12}' | node src/main.js run flow.extend - --wait
+```

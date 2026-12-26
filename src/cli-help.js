@@ -258,6 +258,43 @@ const guides = {
       projectId: '00000000-0000-4000-8000-000000000001', mediaId: '00000000-0000-4000-8000-000000000002',
       resolution: '1080p', maxCredits: 0 } },
   },
+  'flow.edit': {
+    time: '实测 3 秒片改一次约 1 分半（含开网页、等智能体回话和下载），最多等 15 分钟。',
+    ids: '成品在 result.artifacts（MP4，带从文件本身读出的宽高和时长）。'
+      + 'Flow 不另存一件新作品，而是给原作品加一个版本：artifacts[0].mediaId 和 sourceMediaId 是同一个，'
+      + 'result.versions 是改完以后这件作品有几个版本，老版本留在 Flow 编辑器的历史记录里。'
+      + 'result.creditsQuoted 是智能体确认框里报的点数，result.creditsCharged 是发送前后各读一次余额算出来的。',
+    fields: {
+      projectId: '作品所在的 Flow 项目编号，取自 flow.video 结果里的 projectId',
+      mediaId: '作品编号，取自 flow.video 结果 artifacts 里的 mediaId',
+      accountId: '做出这件作品的账号，必填：只能在同一个账号里改',
+      prompt: '要怎么改这段视频，最多 1 万字符',
+      model: '模型，只收 omni-1.2-flash（默认）；veo-3.1-lite 按段计价、改片没实测过，暂不收',
+      durationSeconds: '改出来的新片多长（秒），3 到 15，不填跟着原片走；11 秒起只有 Ultra 账号能用',
+      maxCredits: '最多花多少点，默认 30。改片按 3 点/秒估，发送前先比一次；'
+        + '智能体确认框里写明要消耗多少点，超过上限就按拒绝，不花点',
+    },
+    examples: { edit: { requestId: 'flow-edit-001', accountId: 'personal',
+      projectId: '00000000-0000-4000-8000-000000000001', mediaId: '00000000-0000-4000-8000-000000000002',
+      prompt: '把杯子换成深蓝色的，其余画面和镜头保持不变', durationSeconds: 3, maxCredits: 12 } },
+  },
+  'flow.extend': {
+    time: '实测 3 秒片延长 3 秒约 1 分半（含开网页和下载），最多等 15 分钟。',
+    ids: '同 flow.edit：加的是同一件作品的新版本，不是新作品。result.sourceDurationShown 是改之前'
+      + '编辑器上显示的总时长，artifacts[0].durationShown 是改之后的。',
+    fields: {
+      projectId: '作品所在的 Flow 项目编号',
+      mediaId: '作品编号',
+      accountId: '做出这件作品的账号，必填',
+      prompt: '延长出来的那几秒里要发生什么，最多 1 万字符',
+      model: '模型，只收 omni-1.2-flash（默认）；veo-3.1-lite 按段计价、改片没实测过，暂不收',
+      durationSeconds: '往后延长几秒，3 到 10（Flow 自己给的档），不填 4',
+      maxCredits: '最多花多少点，默认 30。同 flow.edit',
+    },
+    examples: { extend: { requestId: 'flow-extend-001', accountId: 'personal',
+      projectId: '00000000-0000-4000-8000-000000000001', mediaId: '00000000-0000-4000-8000-000000000002',
+      prompt: '纸船继续向画面右侧漂走，镜头保持不动', durationSeconds: 3, maxCredits: 12 } },
+  },
   'flow.image': {
     time: '实测约 30 秒到 1 分半（含开网页和下载）。',
     ids: '图片在 result.artifacts（带宽高和 mediaId）。不花 Flow 点数，走 Flow 单独的每日图片额度；'

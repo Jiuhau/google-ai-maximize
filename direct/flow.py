@@ -1,6 +1,7 @@
 """Flow web page worker: one request per process, driven through Windows UI Automation.
 
-A request is a description of a video or of a picture, or an enlargement of a video already made.
+A request is a description of a video or of a picture, an enlargement of a video already made, or
+a change to one: rewriting it from a description, or carrying it on for a few more seconds.
 Flow has no form for the settings any more: the agent is told what to make in one sentence,
 repeats back what it understood, and for a video asks "要消耗 N 个点数…" before it spends anything.
 This worker reads that sentence and that number, and only presses 批准 when both match the request
@@ -13,6 +14,13 @@ piece's own download menu ("1080p 已高清重塑", "4K 已高清重塑 · 消�
 writes the price into that entry's label rather than asking afterwards. So the label is read
 first, checked against the caller's cap, and the entry is only pressed when it fits; a question
 asked after the press all the same is answered the same way as the agent's.
+
+Rewriting a piece and carrying it on go back through the agent: the editor's own 「Edit in chat」
+hands the clip to a new conversation of the project as material standing in the prompt box, and
+from there it is the ordinary way: one sentence, a restatement, "要消耗 N 个点数…", and nothing is
+spent until that number fits. The editor also has a prompt box of its own and a 「延续镜头」 mode,
+and both of those start generating the moment they are used, without ever asking — this worker
+never types into either of them.
 
 Every request works in a project of its own, created for it: Flow restores the last conversation
 of a project when it is opened again, and an older turn's pending question must never be answered
@@ -67,6 +75,9 @@ ATTACH_SECONDS = 90
 UPSCALE_SECONDS = 900
 
 MODELS = {"omni-1.2-flash": "Omni 1.2 Flash", "veo-3.1-lite": "Veo 3.1 - Lite"}
+# Which of them may change a piece already made. Veo is priced by the clip rather than by the
+# second, and no one has seen it change a piece, so a request naming it is not carried out.
+CHANGE_MODELS = ("omni-1.2-flash",)
 IMAGE_MODELS = {"nano-banana-3": "🍌 Nano Banana 3", "nano-banana-2.1": "🍌 Nano Banana 2.1",
                 "nano-banana-2-lite": "🍌 Nano Banana 2 Lite"}
 RATIOS = ("16:9", "9:16")
@@ -77,6 +88,8 @@ THINKING = {"low": "低", "medium": "中", "high": "高"}
 # What a video may be enlarged to, smallest first. Which of them a piece is offered depends on
 # the size it was made at and on the plan, so the page's own menu has the last word.
 UPSCALES = ("720p", "1080p", "2K", "4K")
+# What the page's own 「延续镜头」 offers to add to a piece (read 2026-12-26 off its slider).
+EXTEND_SECONDS = range(3, 11)
 REFERENCE_TYPES = (".png", ".jpg", ".jpeg", ".webp")
 MAX_REFERENCES = 3
 
@@ -94,6 +107,8 @@ OPEN_VIDEO = ("在编辑器中打开视频", "Open video in editor")
 # What the material panel calls a row whose bytes are still going up.
 UPLOADING = ("正在上传", "Uploading")
 ADD_TO_PROMPT = ("添加到提示", "Add to prompt")
+# What hands the piece in the editor to a conversation of the project, as material in the prompt.
+EDIT_IN_CHAT = ("Edit in chat", "在对话中编辑")
 
 COST = re.compile(r"要消耗\s*(\d+)\s*个点数|(\d+)\s*credits?\b", re.I)
 PIECES = re.compile(r"开始生成这\s*(\d+)\s*个|generate\s+(?:these\s+)?(\d+)\b", re.I)
@@ -112,6 +127,16 @@ MENU_SIZE = re.compile(r"^\s*(\d{3,4})[pP]\b|^\s*([248])\s*[kK]\b")
 
 def prompt_box(nodes):
     return find(nodes, EDIT, cls="ProseMirror")
+
+
+def prompt_boxes(nodes):
+    """Every prompt box the page is showing.
+
+    The finished piece's editor has one of its own under the picture, of the same kind, and that
+    one starts spending the moment it is written in — no price, no question. So a page with more
+    than one box is a page where the first one found may be the wrong one.
+    """
+    return [n for n in nodes if n.type == EDIT and has(n, "ProseMirror")]
 
 
 def generate_button(nodes):
@@ -176,6 +201,16 @@ def add_to_prompt_button(nodes):
     until the upload has finished, which is what makes it safe to wait on.
     """
     return next((n for n in nodes if n.type == BUTTON and any(n.name.startswith(w) for w in ADD_TO_PROMPT)), None)
+
+
+def edit_in_chat_button(nodes):
+    """The editor's own way of taking this piece to the agent.
+
+    It opens a new conversation of the project with the clip already standing in the prompt box
+    as material, which is what makes the agent's price question apply to this very piece.
+    """
+    return (find(nodes, BUTTON, cls="edit-in-chat-chip")
+            or named(nodes, BUTTON, EDIT_IN_CHAT))
 
 
 def menu_items(nodes):
@@ -505,6 +540,23 @@ def set_image_defaults(window, request):
     leave_settings(window)
 
 
+def set_change_defaults(window, request):
+    """What has to hold before a piece already made is changed or carried on.
+
+    Only two things are touched: that the agent still asks before it spends — without that
+    question there is no cap — and that it makes one output, because the price goes up with
+    their number. The aspect ratio is deliberately left alone: the new piece follows the one it
+    came from, and this worker has no business changing a setting of the account's over it.
+    """
+    open_settings(window)
+    check_confirmation(window, window.nodes())
+    press(window, defaults_row("video"), "视频默认设置")
+    settle(window, lambda n: group_options(n, "模型"), SETTING_SECONDS, "视频默认设置")
+    choose_option(window, "模型", MODELS[request["model"]], "视频模型")
+    choose_option(window, "输出数量", "x1", "视频输出数量")
+    leave_settings(window)
+
+
 def attach_references(window, stage, names):
     """Put the caller's own pictures into the prompt box as material, one after another.
 
@@ -563,6 +615,18 @@ def attach_references(window, stage, names):
 
 def sentence(request):
     """What the agent is told. Everything the caller asked for is named, in one plain line."""
+    if request["action"] in ("edit", "extend"):
+        parts = [f"请使用 {MODELS[request['model']]} 模型"]
+        if request["action"] == "edit":
+            parts.append("按下面的说明修改提示框里附带的那段视频")
+            if request.get("durationSeconds"):
+                parts.append(f"改出来的新片 {request['durationSeconds']} 秒")
+        else:
+            parts.append(f"把提示框里附带的那段视频在结尾延长 {request['durationSeconds']} 秒")
+        # No resolution is named: changing a piece, the agent neither reads one back nor goes by
+        # one — asked plainly for 360p it still quoted the 720p price (2026-12-26). The picture
+        # size is Flow's to pick here, and the cap is what the quoted price has to fit under.
+        return "，".join(parts) + "。说明：" + request["prompt"].strip()
     if request["action"] == "image":
         parts = [f"请使用 {IMAGE_MODELS[request['model']]} 模型",
                  f"生成 {request['count']} 张 {request['aspectRatio']}、{request['resolution']} 的图片"]
@@ -607,7 +671,10 @@ def enter_prompt(window, text):
 
 def wants(request):
     """The words the agent's own summary has to contain for this to be the right request."""
-    needed = [MODELS[request["model"]], request["aspectRatio"]]
+    needed = [MODELS[request["model"]]]
+    # A piece being changed keeps the shape of the one it came from, so there is no ratio to name.
+    if request.get("aspectRatio"):
+        needed.append(request["aspectRatio"])
     if request.get("durationSeconds"):
         needed.append(f"{request['durationSeconds']} 秒")
     if request.get("resolution"):
@@ -626,8 +693,15 @@ def cost(line):
     return int(found.group(1) or found.group(2))
 
 
-def confirm_video(window, request, announce, before):
-    """Read the agent's summary and its credit question, then approve or turn it down."""
+def confirm_video(window, request, announce, before, unread="notStarted"):
+    """Read the agent's summary and its credit question, then approve or turn it down.
+
+    `unread` is what a turn whose price could not be read is to be called. Asking the agent, a
+    press that draws no question has spent nothing, so it is 「notStarted」. Changing a piece
+    already made, the words were typed into a box found on the page, and a page that then says
+    nothing is exactly the page where that box might have been the editor's own, which spends
+    at once: there the caller is told the outcome is unknown and the piece read back.
+    """
     def ready():
         nodes = window.nodes()
         if awaiting_choice(nodes):
@@ -640,9 +714,10 @@ def confirm_video(window, request, announce, before):
     if not nodes:
         nodes = window.nodes()
         if all(line in before for line in turn_text(nodes)):
-            raise Failure("PAGE_CHANGED", "按下开始生成后，Flow 没有回话。")
+            raise Failure("PAGE_CHANGED", "按下开始生成后，Flow 没有回话。", unread)
         raise Failure("FLOW_NO_CONFIRMATION",
-                      "Flow 没有弹出花点确认，为免误扣没有继续：" + clean(" ".join(turn_text(nodes)[-2:])))
+                      "Flow 没有弹出花点确认，为免误扣没有继续：" + clean(" ".join(turn_text(nodes)[-2:])),
+                      unread)
 
     # `before` holds this worker's own words as well as the lines that were already there, so
     # what is left is the agent's answer. The page shows back what was typed, and that names
@@ -652,7 +727,7 @@ def confirm_video(window, request, announce, before):
     # The price is the last thing said before the choice, not the first line to mention a number.
     question = next((line for line in reversed(lines) if COST.search(line)), None)
     if not question:
-        raise Failure("PAGE_CHANGED", "Flow 的确认框里没有写要消耗多少点数。")
+        raise Failure("PAGE_CHANGED", "Flow 的确认框里没有写要消耗多少点数。", unread)
     quoted = {cost(line) for line in lines if COST.search(line)}
     if len(quoted) > 1:
         turn_down(window)
@@ -753,6 +828,16 @@ def library_tiles(nodes):
 
 def library_button(nodes):
     return find(nodes, LINK, cls="library-nav-item")
+
+
+def history_steps(nodes):
+    """How many steps the editor's own history shows for the piece it has open.
+
+    Flow does not save a rewritten or carried-on piece beside the old one: it keeps the same
+    piece and adds a step, and the library tile then says 「2 个版本」. So one more step than
+    before is how this worker knows the change really landed on this piece.
+    """
+    return sum(1 for n in nodes if has(n, "history-step"))
 
 
 def back_button(nodes):
@@ -953,6 +1038,132 @@ def arrived_file(downloads):
     return None
 
 
+# ---- Changing a finished piece: rewriting it, or carrying it on. ----
+
+def left_the_editor(nodes):
+    """Make sure the piece's own editor is gone before a single word is typed.
+
+    「Edit in chat」 is expected to take the whole page to a conversation of the project. Where it
+    does not — a layout nobody has seen, or a press that did nothing — the editor stays, and the
+    first prompt box found is then the editor's own, which spends the moment it is used and asks
+    nothing. Three things have to agree that the editor is behind us: no piece open with its
+    download button, no 「Edit in chat」 left to press, and one prompt box, not two.
+    """
+    boxes = len(prompt_boxes(nodes))
+    if in_editor(nodes) or edit_in_chat_button(nodes) is not None or boxes != 1:
+        raise Failure("PAGE_CHANGED",
+                      "按了「在对话中编辑」之后还停在这件作品的编辑器上"
+                      f"（页面上有 {boxes} 个提示框），怕写进编辑器自己那个一按就扣点的框，"
+                      "没有发送，未花点。")
+
+
+def change(window, request, announce, stage, downloads):
+    """Hand the piece to the project's agent and ask for a new one made out of it.
+
+    The editor has two ways of its own to do this — the prompt box under the picture and the
+    「延续镜头」 mode — and both start spending the moment they are used, with no question asked.
+    「Edit in chat」 is the third, and it is the one taken here: it opens a conversation of the
+    project with this very clip standing in the prompt box, and from there the agent restates the
+    request and asks "要消耗 N 个点数…" exactly as it does for a new video.
+
+    What comes back is not a second piece: Flow keeps the piece and gives it another version, so
+    the old one stays reachable in the editor's history while the number stays the same.
+    """
+    nodes = settle(window, in_editor, READY_SECONDS, "这件作品的编辑器")
+    clear_overlays(window)
+    nodes = window.nodes()
+    if media_id(nodes) != request["mediaId"] or project_id(nodes) != request["projectId"]:
+        raise Failure("PAGE_CHANGED", "Flow 打开的不是请求里的那件作品，没有继续。")
+    # The history is what says afterwards that the change landed on this piece, and it is drawn a
+    # moment after the editor itself. Read too early it reads nothing, and nothing would then be
+    # worth comparing against; so it is waited for, and a piece without one is not sent at all.
+    steps = wait_for(lambda: history_steps(window.nodes()), EDITOR_SECONDS)
+    if not steps:
+        raise Failure("PAGE_CHANGED",
+                      "这件作品的编辑器里读不到历史记录，改完就分不清有没有多出一步，没有发送，未花点。")
+    nodes = window.nodes()
+    source = dict(mediaId=request["mediaId"], steps=steps, **editor_facts(nodes))
+    # A question already waiting here belongs to an older turn; answering it would be approving
+    # somebody else's spending.
+    if awaiting_choice(nodes):
+        raise Failure("PAGE_CHANGED", "这件作品的编辑器里还挂着一个没答的问题，没有继续，未花点。")
+    press(window, edit_in_chat_button, "把这段视频交给对话的按钮")
+    settle(window, lambda n: prompt_box(n) and generate_button(n) and chips(n),
+           PROJECT_SECONDS, "带着这段视频的新对话")
+    set_change_defaults(window, request)
+    nodes = window.nodes()
+    if not chips(nodes):
+        raise Failure("PAGE_CHANGED", "翻过智能体设置之后，那段视频不在提示框里了，没有发送，未花点。")
+    left_the_editor(nodes)
+
+    said = sentence(request)
+    before = NotTheAgent(turn_text(nodes), said, request["prompt"])
+    enter_prompt(window, said)
+    started = time.monotonic()
+    press(window, generate_button, "开始生成")
+    credits, summary, question = confirm_video(window, request, announce, before, unread="unknown")
+    nodes, seconds = await_media(window, request, before, video_ready, started)
+
+    result = dict(projectId=request["projectId"], count=1, creditsQuoted=credits,
+                  agentSummary=clean(summary), confirmText=clean(question),
+                  generationSeconds=round(seconds, 1))
+    charged = receipt_credits(nodes)
+    if charged is not None:
+        result["creditsReceipt"] = charged
+    result.update(collect_change(window, request, source, downloads, stage))
+    return result
+
+
+def collect_change(window, request, source, downloads, stage):
+    """Open the piece again and save what the turn made of it.
+
+    Flow keeps the changed piece under its own number — the library goes on showing one tile,
+    now marked 「2 个版本」 — so what is saved is that piece, read back out of its own editor.
+    The still in the conversation is no way in: it carries no pattern that can be pressed.
+    """
+    where = f"项目 {request['projectId']} 的作品 {source['mediaId']}"
+    page = open_piece_by_id(window, source["mediaId"])
+    if not page:
+        raise Failure("DOWNLOAD_FAILED", f"改完之后没能在这个项目里重新打开{where}。", "completed")
+    # The history grows a moment after the editor is drawn, so one step more is waited for rather
+    # than read once. Not seeing it is not the same as it not having happened: the credits are
+    # gone either way, and which version the editor is showing is then unknown, so nothing is
+    # downloaded and the caller is given both numbers to read the piece back by.
+    grown = wait_for(lambda: (n := window.nodes()) and in_editor(n)
+                     and history_steps(n) > source["steps"] and n, EDITOR_SECONDS)
+    if not grown:
+        raise Failure("FLOW_UNCONFIRMED",
+                      f"改完之后{where}的历史记录没有多出一步，分不清编辑器现在显示的是哪一版，"
+                      "没有下载。点可能已经扣了，按这两个编号只读回读再定。", "unknown")
+    page = grown
+    name = f"flow-{request['action']}-1"
+    return dict(files=[download(window, downloads, stage, name)],
+                pieces=[dict(mediaId=source["mediaId"], **editor_facts(page))],
+                sourceMediaId=source["mediaId"], versions=history_steps(page),
+                sourceDurationShown=source.get("durationShown"))
+
+
+def open_piece_by_id(window, media):
+    """The editor of one named piece of this project, found by walking the library.
+
+    There is no way to put an address in: the window is opened once, at the piece, and a turn of
+    the agent leaves it in the conversation. So the library is opened and its tiles are tried in
+    turn until the address says the right piece — every one of them, however many the project
+    holds, because the piece being looked for is the one the credits were spent on. Opening a
+    tile goes through `open_piece`, which waits for the library to be laid out and tries again:
+    a press that lands while it is still moving does nothing at all.
+    """
+    open_library(window)
+    index = 0
+    while index < len(library_tiles(window.nodes())):
+        page = open_piece(window, index)
+        if media_id(page) == media:
+            return page
+        leave_editor(window)
+        index += 1
+    return None
+
+
 # ---- One request. ----
 
 def handle(request, announce):
@@ -961,15 +1172,18 @@ def handle(request, announce):
     stage = Path(request["stagingDir"])
     downloads = stage / "downloads"
     downloads.mkdir(exist_ok=True)
-    upscale = request["action"] == "upscale"
-    start = f"{HOME}project/{request['projectId']}/edit/{request['mediaId']}" if upscale else HOME
+    # Everything done to a piece already made starts in that piece's own editor.
+    on_piece = request["action"] in ("upscale", "edit", "extend")
+    start = f"{HOME}project/{request['projectId']}/edit/{request['mediaId']}" if on_piece else HOME
     with vault.locked():
         exe, profile = browser.browser_profile(vault)
         browser.require_closed(exe, profile)
         allow_repeat_downloads(profile)
         with opened(exe, profile, start, downloads) as window:
-            if upscale:
+            if request["action"] == "upscale":
                 return enlarge(window, request, announce, stage, downloads)
+            if on_piece:
+                return change(window, request, announce, stage, downloads)
             return produce(window, request, announce, stage, downloads)
 
 
@@ -1023,17 +1237,35 @@ def check(request):
     """Only a request this worker can carry out exactly as it reads."""
     def bad():
         raise Failure("INVALID_REQUEST", "Invalid Flow request.")
-    if not isinstance(request, dict) or request.get("action") not in ("video", "image", "upscale"):
+    if not isinstance(request, dict) or request.get("action") not in ("video", "image", "upscale", "edit", "extend"):
         bad()
     if not valid(request.get("stagingDir")) or not Path(request["stagingDir"]).is_dir():
         bad()
-    if request["action"] == "upscale":
+    if request["action"] in ("upscale", "edit", "extend"):
         for name in ("projectId", "mediaId"):
             if not valid(request.get(name)) or not UUID.fullmatch(request[name]):
                 bad()
+    if request["action"] == "upscale":
         if request.get("resolution") not in (None, *UPSCALES):
             bad()
         if type(request.get("maxCredits")) is not int or not 0 <= request["maxCredits"] <= 2000:
+            bad()
+        return
+    if request["action"] in ("edit", "extend"):
+        if not valid(request.get("prompt")) or request.get("count") != 1:
+            bad()
+        if request.get("model") not in CHANGE_MODELS:
+            bad()
+        # Neither of these reaches the page for a change, so neither is accepted here.
+        if request.get("aspectRatio") is not None or request.get("resolution") is not None:
+            bad()
+        seconds = request.get("durationSeconds")
+        if request["action"] == "extend":
+            if type(seconds) is not int or seconds not in EXTEND_SECONDS:
+                bad()
+        elif seconds is not None and (type(seconds) is not int or not 3 <= seconds <= 15):
+            bad()
+        if type(request.get("maxCredits")) is not int or not 1 <= request["maxCredits"] <= 2000:
             bad()
         return
     if not valid(request.get("prompt")):
