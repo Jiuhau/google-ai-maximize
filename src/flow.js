@@ -30,6 +30,12 @@ const readBudgetMs = 3 * 60_000;
 const fileLimit = 1024 ** 3;
 
 export const videoModels = ['omni-1.2-flash', 'veo-3.1-lite'];
+// Which of them may change a piece already made. Veo is not among them: it is priced by the
+// clip, not by the second (5 credits on Ultra, 10 on Pro), so the per-second reckoning a change
+// is turned down by would be wrong for it, and nobody has seen Veo change a piece at all.
+// Letting it through would mean refusing requests that would have fitted. Once it has been
+// tried on a real piece, adding it here and a rate beside it is all it takes.
+export const changeModels = ['omni-1.2-flash'];
 export const imageModels = ['nano-banana-3', 'nano-banana-2.1', 'nano-banana-2-lite'];
 // What a finished video may be enlarged to. Which of them a piece is offered depends on the size
 // it was made at and on the plan; the page's own download menu has the last word.
@@ -143,7 +149,8 @@ const onPiece = {
   projectId: uuid.describe('作品所在的 Flow 项目编号，取自生成结果的 projectId'),
   mediaId: uuid.describe('作品编号，取自生成结果 artifacts 里的 mediaId'),
   accountId: z.string().min(1).describe('做出这件作品的账号。只能在同一个账号里改，所以必填'),
-  model: z.enum(videoModels).default(videoModels[0]),
+  model: z.enum(changeModels).default(changeModels[0])
+    .describe(`改片只支持 ${changeModels.join('、')}；veo-3.1-lite 按段计价、改片也没有实测过，暂不收`),
   maxCredits: z.number().int().min(1).max(2000).default(defaultCap)
     .describe(`最多花多少点。Flow 算出的点数超过它就按拒绝，不花点；不填是 ${defaultCap}`),
   requestId,
@@ -649,7 +656,9 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
 
   // Rewriting a piece and carrying it on are the same errand with a different sentence: the
   // worker opens the piece, hands it to the agent of its own project, and nothing is spent until
-  // the agent's own figure fits under the cap. Both save a new piece and leave the old one.
+  // the agent's own figure fits under the cap. Neither saves a second piece: Flow has no "save
+  // as", so the piece keeps its number and gains a version, and the old one lives on only in the
+  // editor's history.
   function changeTool({ name, action, description, inputSchema }) {
     return {
       ...common,
@@ -683,13 +692,15 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
   const edit = changeTool({
     name: 'flow.edit', action: 'edit', inputSchema: editSchema,
     description: '按文字说明改 Flow 里已经做好的一段视频：走这件作品自己的智能体对话，'
-      + '有花点确认和上限保护；成品另存一份，不改原作品。',
+      + '有花点确认和上限保护。改出来的是在原作品上加一个版本，作品编号不变，Flow 没有另存为，'
+      + '要保留原片请先下载。',
   });
 
   const extend = changeTool({
     name: 'flow.extend', action: 'extend', inputSchema: extendSchema,
     description: '把 Flow 里已经做好的一段视频往后延长几秒（3 到 10 秒，Flow 自己给的档）：'
-      + '走这件作品自己的智能体对话，有花点确认和上限保护；成品另存一份，不改原作品。',
+      + '走这件作品自己的智能体对话，有花点确认和上限保护。延长出来的是在原作品上加一个版本，'
+      + '作品编号不变，Flow 没有另存为，要保留原片请先下载。',
   });
 
   return [video, image, upscale, edit, extend];

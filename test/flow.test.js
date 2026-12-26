@@ -539,6 +539,9 @@ test('changing a piece is checked before anything is queued', async t => {
     [{ count: 2 }, /count/],
     [{ maxCredits: 0 }, /maxCredits/],
     [{ model: 'veo-3' }, /model/],
+    // Veo is priced by the clip, not by the second, so the per-second reckoning a change is
+    // turned down by would be wrong for it; and no one has seen it change a piece at all.
+    [{ model: 'veo-3.1-lite' }, /model/],
     [{ nonsense: 1 }, /nonsense/],
   ];
   for (const name of ['flow.edit', 'flow.extend']) {
@@ -633,6 +636,19 @@ test('a change the agent read back wrong fails once and is never sent again', as
     accountId: 'b', prompt: '把杯子换成深蓝色的' });
   assert.equal(again.id, wrong.id);
   assert.equal(f.sent().length, 1);
+});
+
+test('the change tools say that the piece keeps its number rather than being copied', async t => {
+  // Flow has no "save as": the old version lives only in the editor's history, so a caller who
+  // wants to keep the original has to be told to download it first.
+  const f = fixture(t);
+  const tools = await f.tasks.listTools();
+  for (const name of ['flow.edit', 'flow.extend']) {
+    const { description } = tools.find(tool => tool.name === name);
+    assert.match(description, /在原作品上加一个版本/, name);
+    assert.match(description, /要保留原片请先下载/, name);
+    assert.doesNotMatch(description, /成品另存一份|不改原作品/, name);
+  }
 });
 
 test('the two change tools open and close with the rest of the pool', async t => {

@@ -193,6 +193,9 @@ class Requests(unittest.TestCase):
             flow.check({**CHANGE_EXTEND, "stagingDir": folder})
             for change in (dict(projectId="not-a-uuid"), dict(mediaId=""), dict(prompt="  "),
                            dict(model="veo-9"), dict(count=2), dict(maxCredits=0),
+                           # Veo is priced by the clip, not by the second, and has never been
+                           # seen to change a piece: a change naming it is not carried out.
+                           dict(model="veo-3.1-lite"),
                            # Neither of these reaches the page when a piece is changed.
                            dict(resolution="360p"), dict(aspectRatio="16:9"),
                            dict(durationSeconds=2), dict(durationSeconds=16), dict(durationSeconds=3.5)):
@@ -292,6 +295,31 @@ class Pages(unittest.TestCase):
         self.assertEqual(flow.history_steps(before), 1)
         self.assertEqual(flow.history_steps(after), 2)
         self.assertEqual(flow.history_steps(editor()), 0)
+
+    def test_nothing_is_typed_while_the_editor_is_still_there(self):
+        """The editor's own box spends the moment it is written in, and it is a ProseMirror too.
+
+        So the page handed over by 「Edit in chat」 has to have left the editor behind entirely
+        before a word goes anywhere: no piece open, no chip left to press, one box only.
+        """
+        box = Node(EDIT, "描述您的目标", cls="ProseMirror")
+        chat = [root(), Node(flow.GROUP, "", cls="feed-scroller"), box,
+                Node(BUTTON, "开始生成", cls="generate-icon-button")]
+        flow.left_the_editor(chat)  # the ordinary case raises nothing
+        self.assertEqual(len(flow.prompt_boxes(chat)), 1)
+        # A conversation opened beside the editor: no piece address, no chip, but the editor's
+        # own box is still on the page and comes first.
+        beside = [root(), Node(flow.GROUP, "", cls="feed-scroller"),
+                  Node(EDIT, "描述如何编辑此视频", cls="ProseMirror"), box,
+                  Node(BUTTON, "开始生成", cls="generate-icon-button")]
+        for page in (editor() + [box],  # the piece is still open, with its download button
+                     editor(PROJECT) + [box, Node(BUTTON, "Edit in chat", cls="edit-in-chat-chip")],
+                     beside):
+            with self.assertRaises(Failure) as caught:
+                flow.left_the_editor(page)
+            self.assertEqual(caught.exception.error["code"], "PAGE_CHANGED")
+            self.assertEqual(caught.exception.error["remoteState"], "notStarted")
+        self.assertEqual(len(flow.prompt_boxes(beside)), 2)
 
     def test_the_page_says_while_it_is_enlarging(self):
         said = "正在对视频进行高清重塑。这可能需要几分钟。为获得最佳效果，不要同时启动多个高清重塑作业。"
@@ -512,6 +540,92 @@ class FakeWindow:
         return True
 
 
+class Shelf:
+    """A project's library of many pieces, each tile opening into the editor of its own piece.
+
+    Enough of a page to walk: the library lists one tile per piece, pressing a tile opens that
+    piece, and the editor's back arrow comes back here. `deaf` is how many presses the library
+    swallows while it is still being laid out, which is what really happens and does nothing.
+    """
+
+    def __init__(self, ids, steps=1, deaf=0):
+        self.ids = list(ids)
+        self.steps = steps
+        self.deaf = deaf
+        self.open = None
+        self.opened = []
+
+    def nodes(self):
+        if self.open is not None:
+            return (editor(PROJECT + "/edit/" + self.open)
+                    + [Node(flow.GROUP, "", cls="history-step") for _ in range(self.steps)])
+        shelf = [root(), Node(flow.GROUP, "", cls="cdk-virtual-scroll-viewport tiles-container"), text("今天")]
+        for index in range(len(self.ids)):
+            shelf += tile(name=f"片 {index}")
+        return shelf + [Node(EDIT, "描述您的目标", cls="ProseMirror"),
+                        Node(BUTTON, "开始生成", cls="generate-icon-button")]
+
+    def press(self, choose):
+        found = choose(self.nodes())
+        if found is None:
+            return False
+        if self.open is not None:
+            self.open = None  # the editor's back arrow
+            return True
+        if self.deaf:
+            self.deaf -= 1
+            return True  # the press lands; the page does not move
+        self.open = self.ids[int(found.name.split()[1])]
+        self.opened.append(self.open)
+        return True
+
+
+class Collecting(unittest.TestCase):
+    """Finding the changed piece again. The credits are already gone by the time any of this
+    runs, so giving up early would mean losing something that was paid for."""
+
+    def test_the_piece_is_looked_for_through_the_whole_library(self):
+        shelf = Shelf([f"{index:08d}-0000-4000-8000-000000000000" for index in range(20)])
+        wanted = shelf.ids[17]
+        page = flow.open_piece_by_id(shelf, wanted)
+        self.assertEqual(flow.media_id(page), wanted)
+        self.assertEqual(len(shelf.opened), 18)
+        # A piece the project does not hold is reported as not found, not as some other piece.
+        other = Shelf([f"{index:08d}-0000-4000-8000-000000000000" for index in range(20)])
+        self.assertIsNone(flow.open_piece_by_id(other, "ffffffff-0000-4000-8000-000000000000"))
+        self.assertEqual(len(other.opened), 20)
+
+    def test_a_press_the_library_swallowed_is_made_again(self):
+        shelf = Shelf(["aaaaaaaa-0000-4000-8000-000000000000"], deaf=1)
+        with unittest.mock.patch.object(flow, "EDITOR_SECONDS", .2):
+            page = flow.open_piece_by_id(shelf, shelf.ids[0])
+        self.assertEqual(flow.media_id(page), shelf.ids[0])
+
+    def test_a_history_that_never_grows_is_not_called_a_failure_to_download(self):
+        """The change may well have landed; what is unknown is which version is on the page.
+
+        So nothing is downloaded, and the caller is given both numbers to read the piece back by.
+        """
+        shelf = Shelf(["aaaaaaaa-0000-4000-8000-000000000000"], steps=1)
+        source = dict(mediaId=shelf.ids[0], steps=1, durationShown="00:00:03")
+        with unittest.mock.patch.object(flow, "EDITOR_SECONDS", .2), self.assertRaises(Failure) as caught:
+            flow.collect_change(shelf, CHANGE_EDIT, source, None, None)
+        self.assertEqual(caught.exception.error["code"], "FLOW_UNCONFIRMED")
+        self.assertEqual(caught.exception.error["remoteState"], "unknown")
+        self.assertIn(source["mediaId"], str(caught.exception))
+        self.assertIn(CHANGE_EDIT["projectId"], str(caught.exception))
+
+    def test_a_history_one_step_longer_is_what_gets_saved(self):
+        shelf = Shelf(["aaaaaaaa-0000-4000-8000-000000000000"], steps=2)
+        source = dict(mediaId=shelf.ids[0], steps=1, durationShown="00:00:03")
+        with unittest.mock.patch.object(flow, "download", lambda *rest: dict(name="flow-edit-1.mp4")):
+            saved = flow.collect_change(shelf, CHANGE_EDIT, source, None, None)
+        self.assertEqual(saved["versions"], 2)
+        self.assertEqual(saved["sourceMediaId"], source["mediaId"])
+        self.assertEqual(saved["sourceDurationShown"], "00:00:03")
+        self.assertEqual(saved["pieces"][0]["mediaId"], source["mediaId"])
+
+
 class Confirming(unittest.TestCase):
     """What is read off the credit question. Everything here is about not spending more than the
     caller allowed, so the only words that count are the agent's own."""
@@ -536,6 +650,24 @@ class Confirming(unittest.TestCase):
         self.assertEqual(told, [1])
         self.assertIn("Omni", summary)
         self.assertIn("3 个点数", question)
+
+    def test_a_change_that_draws_no_question_is_not_called_unspent(self):
+        """Asking the agent, a press that draws no question has spent nothing. Changing a piece
+        already made, the words went into a box found on the page, and a page that then says
+        nothing is the very page where that box might have been the editor's own — which spends
+        at once. The same silence is therefore read differently in the two places."""
+        said = self.said(CHANGE_EDIT)
+        before = flow.NotTheAgent([], said, CHANGE_EDIT["prompt"])
+        with unittest.mock.patch.object(flow, "CONFIRM_SECONDS", .2):
+            window = FakeWindow([said, "好的，我这就开始。"], asking=False)
+            with self.assertRaises(Failure) as unsure:
+                flow.confirm_video(window, CHANGE_EDIT, lambda: None, before, unread="unknown")
+            window = FakeWindow([said, "好的，我这就开始。"], asking=False)
+            with self.assertRaises(Failure) as plain:
+                flow.confirm_video(window, VIDEO, lambda: None, before)
+        self.assertEqual(unsure.exception.error["code"], "FLOW_NO_CONFIRMATION")
+        self.assertEqual(unsure.exception.error["remoteState"], "unknown")
+        self.assertEqual(plain.exception.error["remoteState"], "notStarted")
 
     def test_the_price_may_not_come_from_the_caller_own_prompt(self):
         """The prompt is shown back in the conversation. Read as the agent's answer, a prompt

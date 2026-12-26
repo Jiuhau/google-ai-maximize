@@ -266,7 +266,7 @@ const guides = {
       mediaId: '作品编号，取自 flow.video 结果 artifacts 里的 mediaId',
       accountId: '做出这件作品的账号，必填：只能在同一个账号里改',
       prompt: '要怎么改这段视频，最多 1 万字符',
-      model: '模型，默认 omni-1.2-flash',
+      model: '模型，只收 omni-1.2-flash（默认）；veo-3.1-lite 按段计价、改片没实测过，暂不收',
       durationSeconds: '改出来的新片多长（秒），3 到 15，不填跟着原片走；11 秒起只有 Ultra 账号能用',
       maxCredits: '最多花多少点，默认 30。改片按 3 点/秒估，发送前先比一次；'
         + '智能体确认框里写明要消耗多少点，超过上限就按拒绝，不花点',
@@ -284,7 +284,7 @@ const guides = {
       mediaId: '作品编号',
       accountId: '做出这件作品的账号，必填',
       prompt: '延长出来的那几秒里要发生什么，最多 1 万字符',
-      model: '模型，默认 omni-1.2-flash',
+      model: '模型，只收 omni-1.2-flash（默认）；veo-3.1-lite 按段计价、改片没实测过，暂不收',
       durationSeconds: '往后延长几秒，3 到 10（Flow 自己给的档），不填 4',
       maxCredits: '最多花多少点，默认 30。同 flow.edit',
     },
