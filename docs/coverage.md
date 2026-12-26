@@ -48,7 +48,7 @@
 | `agent` | `status` | 有 | 2026-12-22 | Ultra | 通过 | |
 | `agent` | `get` | 有 | 2026-12-22 | Ultra | 通过 | |
 | `agent` | `confirmAction`、`provideInput`、`cancel` | 直连无 | — | — | — | |
-| `schedule` | `create` | 有 | 2026-12-26 | Pro | 通过（70 秒） | 只支持 `kind=chat` 的一次性提醒；要账号先连 Google Tasks，否则 `TASKS_NOT_CONNECTED`；要[本地授权](consent.md) |
+| `schedule` | `create` | 有 | 2026-12-26 | Pro | 通过（70 秒） | 只支持 `kind=chat`；单次和周期（每小时 / 每天 / 每周 / 每月 / 每年）都行，见[重复规则](direct-tasks.md#重复规则)；要账号先连 Google Tasks，否则 `TASKS_NOT_CONNECTED`；要[本地授权](consent.md) |
 | `schedule` | `list` | 有 | 2026-12-26 | Pro | 通过 | 不分页 |
 | `schedule` | `get` | 有 | 2026-12-26 | Pro | 通过 | |
 | `schedule` | `update` | 有 | 2026-12-26 | Pro | 通过（首次真跑，3 秒，时间改掉并回读确认） | 只收 `title`、`prompt`、`timing`；要 `expectedVersionId`；要本地授权 |
