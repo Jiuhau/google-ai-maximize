@@ -13,7 +13,7 @@ import { runAccountsCli } from '../src/accounts-cli.js';
 import { acceptanceBinding } from '../src/gemini/access/accounts.js';
 import { createAccess } from '../src/gemini/access/gateway.js';
 import { annotateAuto, autoCleanupSettings, autoCleanupStatus, autoCleanupSummary, defaultDelayMinutes,
-  maxDelayMinutes, perRound, retryDelaysMinutes, setAutoCleanup, sweepAutoCleanup,
+  maxDelayMinutes, notSentDelayMinutes, perRound, retryDelaysMinutes, setAutoCleanup, sweepAutoCleanup,
   watchAutoCleanup } from '../src/gemini/auto-cleanup.js';
 import { planCleanup } from '../src/gemini/cleanup.js';
 import { definitions } from '../src/gemini/contracts.js';
@@ -46,6 +46,10 @@ const script = `
     if (request.action === 'chat') {
       return emit({ text: '好', externalConversationId: input.externalConversationId || 'c_' + input.requestId,
         turnId: 'rc_' + input.requestId, model: input.model });
+    }
+    if (world.busy) {
+      return process.stdout.write(JSON.stringify({ ok: false,
+        error: { code: 'ACCOUNT_BUSY', remoteState: 'notStarted', retryable: false, message: 'busy' } }) + '\\n');
     }
     emit({ conversations: input.conversations.map(item => ({ id: item.id, status: world.status?.[item.id] || 'deleted' })) });
   });
@@ -278,6 +282,84 @@ test('a deletion that fails is tried again later, then given up on', async t => 
   assert.equal(Object.values(state.entries)[0].attempts, retryDelaysMinutes.length);
   assert.match(Object.values(state.entries)[0].reason, /回读时对话还在/);
   assert.deepEqual(state.lastSweep.failed, 1);
+});
+
+test('a conversation the rules turn down waits longer each round, and is left alone in the end', async t => {
+  const f = await fixture(t);
+  await f.chat('one');
+  // Deleted on the web already, or carried on with there: the worker reads it and does nothing.
+  f.world({ status: { c_one: 'unreadable' } });
+  await f.accountsCli('autoclean-after', '0');
+  await f.accountsCli('autoclean-on');
+
+  let now = Date.now();
+  for (let attempt = 1; attempt <= retryDelaysMinutes.length; attempt++) {
+    assert.deepEqual(await f.sweep(now), { autoCleanup: 'on', deleted: 0, failed: 0, skipped: 1 },
+      'attempt ' + attempt);
+    assert.equal(f.deletions().length, attempt);
+    // It must not be asked about again a minute later: that would be a round trip every minute.
+    await f.sweep(now + minute);
+    assert.equal(f.deletions().length, attempt, 'no retry a minute later');
+    now += retryDelaysMinutes[attempt - 1] * minute;
+  }
+  const final = f.auto(now).conversations[0].auto;
+  assert.equal(final.state, 'gaveUp');
+  assert.match(final.lastFailure, /读不到这个对话/);
+  await f.sweep(now);
+  assert.equal(f.deletions().length, retryDelaysMinutes.length, 'it stops asking');
+});
+
+test('a round that never reached Google waits, but is not counted against the conversation', async t => {
+  const f = await fixture(t);
+  await f.chat('one');
+  f.world({ busy: true });
+  await f.accountsCli('autoclean-after', '0');
+  await f.accountsCli('autoclean-on');
+
+  let now = Date.now();
+  // Far more rounds than it takes to give up on a real failure: the account is simply in use.
+  for (let round = 1; round <= retryDelaysMinutes.length + 3; round++) {
+    assert.deepEqual(await f.sweep(now), { autoCleanup: 'on', deleted: 0, failed: 1, skipped: 0 },
+      'round ' + round);
+    const waiting = f.auto(now).conversations[0].auto;
+    assert.equal(waiting.state, 'queued', 'round ' + round);
+    assert.equal(waiting.attempts, undefined);
+    assert.match(waiting.lastFailure, /ACCOUNT_BUSY/);
+    // It waits before trying again, rather than asking every minute.
+    await f.sweep(now + minute);
+    now += notSentDelayMinutes * minute;
+  }
+  // Once the account is free again the very next round deletes it.
+  f.world({});
+  assert.deepEqual(await f.sweep(now), { autoCleanup: 'on', deleted: 1, failed: 0, skipped: 0 });
+});
+
+test('the sweep judges again behind the account queue, and drops what no longer qualifies', async t => {
+  const f = await fixture(t);
+  await f.chat('one');
+  await f.accountsCli('autoclean-after', '0');
+  await f.accountsCli('autoclean-on');
+  const ids = { ids: ['c_one'] };
+
+  // Turned off while the batch waited its turn: nothing is sent.
+  await f.accountsCli('autoclean-off');
+  const off = await f.tasks.removeConversations(ids, { auto: true, now: Date.now() });
+  assert.equal(off.conversations[0].status, 'skipped');
+  assert.match(off.conversations[0].reason, /自动清理被关掉/);
+  assert.equal(f.deletions().length, 0);
+
+  // Worked on again while it waited, so the delay has not passed after all: still nothing.
+  await f.accountsCli('autoclean-on');
+  await f.accountsCli('autoclean-after', '60');
+  const early = await f.tasks.removeConversations(ids, { auto: true, now: Date.now() });
+  assert.equal(early.conversations[0].status, 'skipped');
+  assert.match(early.conversations[0].reason, /还没到自动删除的时间/);
+  assert.equal(f.deletions().length, 0);
+
+  // A deletion asked for by hand is not held to any of this.
+  const byHand = await f.tasks.removeConversations(ids);
+  assert.equal(byHand.conversations[0].status, 'deleted');
+  assert.equal(f.deletions().length, 1);
 });
 
 test('one round deletes no more than its batch, the rest wait for the next', async t => {

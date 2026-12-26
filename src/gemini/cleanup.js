@@ -286,9 +286,11 @@ export function planCleanup(home, selector = {}, options) {
 // What a person reads: no local turn or task identifiers.
 export function cleanupReport(plan, extra) {
   // `auto` is there only once the automatic sweep is on; see auto-cleanup.js.
-  const conversations = plan.conversations.map(({ id, accountId, createdAt, tools, prompt, status, reason, auto }) =>
+  // `notSent` marks a deletion that never reached Google; `auto` is there only once the
+  // automatic sweep is on. See auto-cleanup.js.
+  const conversations = plan.conversations.map(({ id, accountId, createdAt, tools, prompt, status, reason, auto, notSent }) =>
     ({ id, account: accountId, createdAt: createdAt && localTime(createdAt), tools, prompt, status, reason,
-      ...(auto && { auto }) }));
+      ...(notSent && { notSent: true }), ...(auto && { auto }) }));
   const summary = {};
   for (const { status } of conversations) summary[status] = (summary[status] ?? 0) + 1;
   return { ...extra, conversations, notRecorded: plan.notRecorded, summary };

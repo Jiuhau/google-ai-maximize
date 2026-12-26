@@ -15,9 +15,14 @@ export const maxDelayMinutes = 7 * 24 * 60;
 // One sweep deletes at most this many, the same ceiling the gateway puts on a manual batch.
 export const perRound = 10;
 // A deletion that did not go through waits, then waits longer, and is given up on in the end.
-// The owner can still delete it by hand, and the preview says so.
+// The owner can still delete it by hand, and the preview says so. A conversation the rules
+// turned down behind the queue counts the same way: asking Google about it every minute for
+// ever would be worse than leaving it alone.
 export const retryDelaysMinutes = [10, 30, 120, 360];
 export const maxAttempts = retryDelaysMinutes.length;
+// A batch that never reached Google is different: nothing was learnt about the conversation,
+// so it is not counted as an attempt. An account can be busy for hours and still come back.
+export const notSentDelayMinutes = retryDelaysMinutes[0];
 const sweepEveryMs = 60_000;
 
 // Conversations that are never swept, whatever their state: a reminder lives on past the request
@@ -89,13 +94,15 @@ export function annotateAuto(home, plan, { now = Date.now(), settings = autoClea
     if (!Number.isFinite(last)) return { state: 'never', reason: '没有记到最后活动时间，不自动删。' };
     const record = state.entries[stateKey(item.accountId, item.id)];
     const attempts = Number.isInteger(record?.attempts) ? record.attempts : 0;
-    const extra = attempts ? { attempts, lastFailure: record.reason } : {};
+    const extra = { ...(attempts && { attempts }), ...(record?.reason && { lastFailure: record.reason }) };
     if (attempts >= maxAttempts) {
       return { state: 'gaveUp', ...extra, reason: '自动删除失败 ' + attempts + ' 次，不再重试，需要时手动删。' };
     }
     const waited = Date.parse(record?.at);
-    const due = Math.max(last + delayMs,
-      attempts && Number.isFinite(waited) ? waited + retryDelaysMinutes[attempts - 1] * 60_000 : 0);
+    // Records written before the wait was stored keep the old schedule, read off the attempts.
+    const wait = Number.isInteger(record?.waitMinutes) ? record.waitMinutes
+      : attempts ? retryDelaysMinutes[attempts - 1] : 0;
+    const due = Math.max(last + delayMs, Number.isFinite(waited) ? waited + wait * 60_000 : 0);
     return { state: due > now ? 'queued' : 'due', dueAt: localTime(due), ...extra };
   };
   const conversations = plan.conversations.map(item => {
@@ -135,8 +142,9 @@ export async function sweepAutoCleanup(home, removeConversations, { now = Date.n
   const plan = annotateAuto(home, planCleanup(home), { now, settings, state });
   const due = dueNow(plan);
   if (!due.length) return { autoCleanup: 'on', deleted: 0, failed: 0, skipped: 0 };
-  // The service re-judges every one of them behind the account queue before it deletes anything.
-  const report = await removeConversations({ ids: due.map(item => item.id) });
+  // The service re-judges every one of them behind the account queue, these rules included,
+  // before it deletes anything.
+  const report = await removeConversations({ ids: due.map(item => item.id) }, { auto: true, now });
   const at = new Date(now).toISOString();
   const outcome = { deleted: 0, failed: 0, skipped: 0 };
   for (const item of report.conversations ?? []) {
@@ -145,12 +153,15 @@ export async function sweepAutoCleanup(home, removeConversations, { now = Date.n
     if (item.status === 'deleted') {
       outcome.deleted += 1;
       delete state.entries[key];
-    } else if (item.status === 'failed') {
+    } else if (item.notSent) {
       outcome.failed += 1;
-      state.entries[key] = { status: 'failed', reason: item.reason, at, attempts: attempts + 1 };
+      state.entries[key] = { status: 'failed', reason: item.reason, at, attempts,
+        waitMinutes: notSentDelayMinutes };
     } else {
-      outcome.skipped += 1;
-      state.entries[key] = { status: item.status, reason: item.reason, at, attempts };
+      const next = attempts + 1;
+      outcome[item.status === 'failed' ? 'failed' : 'skipped'] += 1;
+      state.entries[key] = { status: item.status, reason: item.reason, at, attempts: next,
+        waitMinutes: retryDelaysMinutes[Math.min(next, maxAttempts) - 1] };
     }
   }
   // Records of conversations no longer on the books would pile up otherwise.
