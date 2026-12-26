@@ -234,10 +234,12 @@ export function nativeResult(name, input, result, artifacts, refs) {
           && result.detailPath.endsWith('/' + result.externalId));
         return pick(result, 'kind state title timing timingState versionId objectKind detailPath');
       }
-      // Google stores no next run for a repeating task: the rule is all there is.
+      // A repeating task may carry a next run or only its rule, depending on how Google last
+      // wrote it. A one-off task must always say when it runs.
       const repeating = timing != null && timing.mode !== 'once';
-      check(['chat', 'tasks'].includes(kind) && ['active', 'paused', 'deleted'].includes(state)
-        && (state === 'active' && !repeating ? Number.isFinite(Date.parse(nextRunAt)) : nextRunAt === null));
+      const runs = state !== 'active' ? nextRunAt === null
+        : Number.isFinite(Date.parse(nextRunAt)) || (repeating && nextRunAt === null);
+      check(['chat', 'tasks'].includes(kind) && ['active', 'paused', 'deleted'].includes(state) && runs);
       const expected = { create: 'active', pause: 'paused', resume: 'active', delete: 'deleted' }[operation];
       if (expected) check(state === expected);
       const requested = input.timing ?? input.changes?.timing;

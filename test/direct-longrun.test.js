@@ -451,6 +451,10 @@ test('a repeating task reports its rule and admits it has no stored next run', (
   assert.deepEqual(view.timing, { timeZone: 'Asia/Shanghai', mode: 'weekly', localTime: '09:00', weekdays: [1, 3, 5] });
   assert.equal(view.nextRunAt, null);
   assert.equal(view.scheduledAt, undefined);
+  // Gemini keeps a next run on a rule it built itself, and it is reported when it is there.
+  const worked = scheduleView(row(weekly, { epoch: Date.parse('2099-12-23T09:00:00+08:00') / 1000 }), error, 'x');
+  assert.equal(worked.nextRunAt, '2099-12-23T09:00:00+08:00');
+  assert.deepEqual(worked.timing, view.timing);
   // The end instant is reported as the day it falls on in the task's own zone.
   const ending = scheduleView(row({ ...weekly, endEpoch: Date.parse('2027-01-26T09:00:00+08:00') / 1000 }), error, 'notStarted');
   assert.equal(ending.timing.endDate, '2027-01-26');

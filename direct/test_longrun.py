@@ -459,6 +459,19 @@ class ScheduleTests(Base):
         self.assertTrue(schedule.same_repeat(schedule.read_repeat(sent), wanted))
         self.assertFalse(schedule.same_repeat(dict(wanted, endEpoch=1800921601), wanted))
         self.assertFalse(schedule.same_repeat(dict(wanted, endEpoch=None, endDate=None), wanted))
+        # Asking for no end at all is the same as asking for a null end.
+        asked = dict(mode="daily", timeZone="Asia/Shanghai", hour=4)
+        self.assertTrue(schedule.same_repeat(dict(asked, endEpoch=None), asked))
+
+    def test_a_rule_gemini_already_got_right_is_not_written_again(self):
+        """Gemini usually builds the rule itself, keeping the next run it worked out."""
+        task = self.wire.task("t-1")
+        task[3], task[6] = [[4]], "Asia/Shanghai"
+        self.wire.tasks = [task]
+        view, = self.view()
+        self.assertEqual(view["repeat"], dict(mode="daily", hour=4, timeZone="Asia/Shanghai", endEpoch=None))
+        self.assertEqual(view["epoch"], WHEN["epoch"])
+        self.assertTrue(schedule.kept(task, dict(repeat=dict(mode="daily", timeZone="Asia/Shanghai", hour=4))))
 
     def test_requests_that_are_not_the_web_client_s_own_are_refused(self):
         for repeat in (

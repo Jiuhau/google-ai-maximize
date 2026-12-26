@@ -114,7 +114,12 @@ def read_repeat(task):
 
 
 def bare(repeat):
-    return None if repeat is None else {k: v for k, v in repeat.items() if k != "endDate"}
+    """One rule in the one shape worth comparing: no wording, and no end means none."""
+    if repeat is None:
+        return None
+    plain = {key: value for key, value in repeat.items() if key != "endDate"}
+    plain.setdefault("endEpoch", None)
+    return plain
 
 
 def same_repeat(stored, wanted):
