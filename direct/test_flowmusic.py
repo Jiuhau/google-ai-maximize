@@ -646,6 +646,21 @@ class WorkerTests(unittest.TestCase):
                          ["stem-" + kind for kind in api.STEM_TYPES])
         self.assertEqual(len({stem["file"]["name"] for stem in reply["result"]["stems"]}), 4)
 
+    def test_tracks_deleted_after_an_earlier_split_are_said_to_be_gone(self):
+        """Flow Music keeps one split per song, so deleted tracks never come back."""
+        def answer_clips(body):
+            return a_clip() if body["clip_ids"] == ["clip-1"] else {
+                "clips": {one: {"id": one, "deleted_at": "2026-12-26T10:39:57.119305Z"}
+                          for one in body["clip_ids"]}}
+
+        reply, _ = self.run_worker(self.stems(), split_plan(**{"/clips": answer_clips}))
+        self.assertFalse(reply["ok"])
+        self.assertEqual(reply["error"]["code"], "NO_STEMS")
+        self.assertEqual(reply["error"]["remoteState"], "completed")
+        self.assertIn("已经删掉", reply["error"]["message"])
+        # Nothing was downloaded for a track that is not there.
+        self.assertEqual([call for call in self.log if call[1].startswith(api.MEDIA)], [])
+
     def test_a_track_that_was_not_made_is_said_so(self):
         reply, _ = self.run_worker(self.stems(tracks=["bass"]),
                                    split_plan(**{"/mono/conversations/conv-2": split_conversation(["vocals"])}))

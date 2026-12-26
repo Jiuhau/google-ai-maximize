@@ -373,6 +373,8 @@ def clips(client, clip_ids):
             "title": clip.get("title"),
             "durationSeconds": seconds,
             "ready": bool(clip.get("wav_url") or clip.get("audio_url")) and seconds is not None,
+            # A deleted clip comes back as a record of nothing but its number and this time.
+            "deletedAt": clip.get("deleted_at"),
             "lyrics": lyrics.get("text") if isinstance(lyrics, dict) else None,
             "soundPrompt": (clip.get("operation") or {}).get("sound_prompt"),
             # Only a stem has one: the song it was split out of.

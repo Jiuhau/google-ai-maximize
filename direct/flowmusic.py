@@ -243,6 +243,13 @@ def gather_stems(client, conversation, found, wanted, stage, before):
         if not clip:
             raise Failure("CLIP_NOT_FOUND",
                           f"拆出来的音轨 {stem['clipId']} 取不回来。", "completed")
+        if clip.get("deletedAt"):
+            # Flow Music keeps one split per song: asking again for a song that was split before
+            # answers with those same tracks, deleted ones included, and never makes new ones.
+            raise Failure("NO_STEMS",
+                          f"这首歌以前拆过，而拆出来的音轨 {stem['clipId']} 已经删掉了。"
+                          "Flow Music 对同一首歌只留一份拆分结果，删掉就取不回来了，再拆也只会回同样的编号。",
+                          "completed")
         if not clip["ready"]:
             raise Failure("NOT_READY",
                           f"音轨 {stem['clipId']} 还在生成，用 operation=stems 加 "
