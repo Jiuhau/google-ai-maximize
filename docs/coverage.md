@@ -85,10 +85,22 @@
 | `aimode.search` | `search` | 有 | 2026-12-23 | Ultra | 通过 3 次（其中 1 次指定 Carbon 模型） | 靠程序操作网页，查不到剩余次数，默认不开；**Pro 账号没有记录** |
 | `aimode.search` | `get` | 有 | 2026-12-23 | Ultra | 通过 2 次 | 只读回已有对话，不发问，不扣次数 |
 
+## Flow 池
+
+每个工具只有一个操作。点数能读到实数；生成靠程序操作网页，默认不开。
+
+| 工具 | 实现 | 最后一次真实验证 | 档位 | 结果 | 已知限制或缺口 |
+| --- | --- | --- | --- | --- | --- |
+| `flow.video` | 有 | 2026-12-26 | Pro、Ultra | 通过 4 次 / 共 6 次（两套界面各跑通） | 验证是在开发工作树里直接跑工作进程，**正式服务上还没跑过**；一次多段只在旧界面验过（两段）；11 秒起要 Ultra；一次失败是界面没认出完成（已修），一次是智能体没弹确认框（Flow 侧，没花点） |
+| `flow.image` | 有 | 2026-12-26 | Pro、Ultra | 通过 3 次 / 共 4 次（两套界面各跑通，都是 0 点） | 同上，正式服务上还没跑过；一次一张；每日图片额度的数字 Google 不公布；一次失败是界面没认出完成（已修） |
+
+点数读取（`quota.status` 里的 Flow 实数）：两个账号 2026-12-26 都读通，发送前后各读一次能算出实际扣点。余额不够时的拒绝只有离线测试——两个账号的点数都远超最便宜的请求，真发测不出来。
+
 ## 还没补上的空白
 
 - `podcast.generate`：Google 端问题，本机已关闭，没有过成功。
 - `aistudio.video` 带参考图、`aistudio.image` 多图融合、`aistudio.generate` 的联网搜索和 JSON schema：都已实现，没有真实成功记录。
 - `aimode.search` 在 Pro 账号上没跑过。
+- Flow 两个工具都只在开发工作树里跑过工作进程，正式服务上要补跑：`quota.status` 读 Flow 的实数、`flow.video`、`flow.image` 各一次、`flow-on` / `flow-off` / `flow-status`。Flow 的放大、编辑、延长等功能没有做。
 - `image.edit`、`image.blend`、`analyze.followUp` 这三个操作 2026-12-26 已在 `personal` 上登记开通，并在正式服务上各跑通一次。另一个账号还没登记，要开通执行
   `node src/accounts-cli.js accept <账号> gemini.image edit --record <验收记录号>`（`blend`、`gemini.analyze followUp` 同理）。

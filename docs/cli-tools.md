@@ -644,3 +644,53 @@ scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结
 '{"operation":"search","requestId":"aimode-001","query":"光合作用的主要产物是什么"}' | node src/main.js run aimode.search - --wait
 '{"operation":"get","requestId":"aimode-003","conversationId":"<result.conversationId>","accountId":"<result.accountId>"}' | node src/main.js run aimode.search - --wait
 ```
+
+## flow.video
+
+用订阅在 Google Flow 的点数生成视频，可选模型、时长、分辨率、比例和段数，必有花点确认和上限保护；和 Gemini 网页版、AI Studio 的额度分开算，点数能查到实数。耗时：实测 3 秒 360p 从提交到成片约 1–2 分钟（含开网页、等智能体回话和下载），最多等 15 分钟。
+
+成片在 result.artifacts（MP4，带每件的 mediaId、页面显示的分辨率和时长）。扣了多少点看 result.creditsCharged（发送前后各读一次余额算出来的），Flow 自己报的价在 result.creditsQuoted。返回的 id 是任务号；result.projectId 是 Flow 里为这次新建的项目。
+
+| 操作 | 必填 | 可选 |
+| --- | --- | --- |
+| `run` | `prompt`、`requestId` | `model`、`durationSeconds`、`resolution`、`aspectRatio`、`count`、`maxCredits`、`accountId` |
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `prompt` | 文本 | 视频内容，镜头和声音也写在这里，最多 1 万字符 |
+| `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `model` | 只能是 omni-1.2-flash / veo-3.1-lite | 模型，默认 omni-1.2-flash；veo-3.1-lite 按段计价（Ultra 5 点、Pro 10 点），不收时长和分辨率 |
+| `durationSeconds` | 整数，3–15 | 时长（秒），3 到 15，不填 5；11 秒起只有 Ultra 账号能用，没有这样的账号时发送前就拒绝 |
+| `resolution` | 只能是 360p / 720p | 分辨率，不填 360p。360p 约 1 点/秒，720p 约 3 点/秒 |
+| `aspectRatio` | 只能是 16:9 / 9:16 | 宽:高，默认 16:9；在智能体的默认设置里设好再发，发送后核对它复述的参数 |
+| `count` | 整数，1–4 | 这次生成几段，1 到 4，默认 1；点数按段数乘 |
+| `maxCredits` | 整数，1–2000 | 最多花多少点，默认 30。Flow 弹出的确认框里写明要消耗多少点，超过上限就按拒绝，不花点 |
+| `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
+
+```powershell
+'{"requestId":"flow-video-001","prompt":"清晨的池塘上漂着一只红色纸船，水声轻柔","durationSeconds":3,"resolution":"360p","maxCredits":5}' | node src/main.js run flow.video - --wait
+```
+
+## flow.image
+
+Flow 里作图：走 Flow 单独的每日图片额度，不花 Flow 点数，可选模型、比例、分辨率和思考等级。和 gemini.image、aistudio.image 是三份不同的额度。耗时：实测约 30 秒到 1 分半（含开网页和下载）。
+
+图片在 result.artifacts（带宽高和 mediaId）。不花 Flow 点数，走 Flow 单独的每日图片额度；result.creditsCharged 正常是 0，用来核对确实没扣点。
+
+| 操作 | 必填 | 可选 |
+| --- | --- | --- |
+| `run` | `prompt`、`requestId` | `model`、`aspectRatio`、`resolution`、`thinking`、`accountId` |
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `prompt` | 文本 | 画面内容，最多 1 万字符 |
+| `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `model` | 只能是 nano-banana-3 / nano-banana-2.1 / nano-banana-2-lite | 模型，默认 nano-banana-3 |
+| `aspectRatio` | 只能是 8:1 / 4:1 / 21:9 / 16:9 / 3:2 / 4:3 / 5:4 / 1:8 / 1:4 / 9:16 / 2:3 / 3:4 / 4:5 / 1:1 | 宽:高，默认 16:9，可选 8:1、4:1、21:9、16:9、3:2、4:3、5:4、1:8、1:4、9:16、2:3、3:4、4:5、1:1 |
+| `resolution` | 只能是 1K / 2K | 分辨率，1K 或 2K，默认 1K |
+| `thinking` | 只能是 low / medium / high | 思考等级 low/medium/high，不填用页面上的默认档 |
+| `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
+
+```powershell
+'{"requestId":"flow-image-001","prompt":"一只在窗台上打盹的橘猫，水彩风","aspectRatio":"16:9","resolution":"1K"}' | node src/main.js run flow.image - --wait
+```
