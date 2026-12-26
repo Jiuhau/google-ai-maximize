@@ -45,7 +45,7 @@ node src/accounts-cli.js flowmusic-off                           # 清空清单�
 | `accountId` | `remix` 必填 | 指定账号。指定了就只用它 |
 | `requestId` | 是 | 每个新请求换一个；只有重试同一请求时沿用 |
 
-**网页上没有的参数，这里也没有。** Flow Music 的聊天界面没有时长、曲风、BPM 的表单，一切都是跟它的「制作人」说话。所以时长、速度这类要求请写进 `prompt`，**写了不保证**；`lyrics` 和 `title` 同样是随提示词交过去的，通常照用，但不保证逐字。服务只在调用方的原话后面接上三句固定说明（歌名、纯音乐与否、"现在就生成一首，不要反问"），不改调用方写的字。
+**网页上没有的参数，这里也没有。** Flow Music 的聊天界面没有时长、曲风、BPM 的表单，一切都是跟它的「制作人」说话。所以时长、速度这类要求请写进 `prompt`，**写了不保证**；`lyrics` 和 `title` 同样是随提示词交过去的，通常照用，但不保证逐字。服务只在调用方的原话后面接上三句固定说明（歌名、纯音乐与否、"现在就生成一首，不要反问"），不改调用方写的字；`remix` 只接最后那一句。
 
 结果：
 
@@ -73,7 +73,9 @@ node src/accounts-cli.js flowmusic-off                           # 清空清单�
 - 填原曲所属的 `accountId`、原曲的 `clipId`、改编要求 `prompt` 和新的 `requestId`。可选 `format`、`waitSeconds` 和 `model=lyria-4`。只支持网页 Remix 的整首模式。局部替换、延长和裁剪的扣点还没实测。
 - 发送前查账号、原曲归属、改编资格和余额。原曲必须已完成，至少剩 5 积分（60 token）。每次新开对话，把原曲和提示词一起交给制作人。风格和时长按提示词尽量满足。
 - `sourceClipId` 是原曲，`clipId` 是新版本。音频在 `artifacts`。结果不明时用同一账号和这次的 `conversationId` 走 `get`。
-- 实测一次改编扣 60 token（5 积分）。`tokensBefore`、`tokensLeft` 是账号余额，`tokensSpent` 和 `creditsSpent` 按本次对话的用量流水计算。若等到上限还没对上账，返回 `creditsSettled: false`，暂缺扣点数。
+- 改编要求也会接上「现在就生成一首，不要反问」那句固定说明，和 `create` 一样；制作人仍然只反问不生成时，报 `NO_SONG` 并带上它的原话。
+- 实测一次改编扣 60 token（5 积分）。`tokensBefore`、`tokensLeft` 是账号余额，`tokensSpent` 和 `creditsSpent` 按本次对话的用量流水计算。
+- **什么算结清**：本次对话的用量流水要入账够一首歌（60 token）才算。流水可能分几行陆续入账，只记了一小笔就当结清会把扣点报少。等到上限还没对上账，或者这期间读流水、读余额出错（超时、429、5xx、字段变了），**歌照样交付**，只是标 `creditsSettled: false`、不给扣点数，余额给最后一次读到的值。
 
 ## 取回已经生成好的（get）
 
@@ -167,6 +169,7 @@ Flow Music 不是 Google 的 Boq 应用，它有自己的账号：本人用 Goog
 - 改编走同一个 `POST /__api/mono/conversation`，先附原曲的 `synthetic__compose_form_edited` 调用和回执，再发提示词。按新对话的 `GET /__api/billing/summary` 用量核对扣点。
 - 拆音轨的流程：读余额 → `POST /clips` 确认这首歌看得到 → `POST /conversation/create` → `POST /__api/mono/tool-call`（`part` 是一个 `audio__split_stems` 的工具调用，`args` 只有 `clip_id`）→ 每 3 秒读一次对话，从 `tool-return` 的 `stems` 里拿到四条音轨的编号和类型 → `POST /clips` 取件 → 从 `media.flowmusic.app` 下载 M4A → 再读一次余额。
 - **发送和等待分成两段**：发送那段遇到令牌被拒可以整段重来（Flow Music 没收下，等于没发）；一旦 `POST /__api/mono/conversation` 或 `POST /__api/mono/tool-call` 返回，后面任何意外都只会是 `completed` 或 `unknown`，绝不会说成「没发送」。
+  - **`remix` 是例外，被拒也不重来。** 改编把原曲作为素材随表单一起发出去，重发一次就是又一首歌、又一次 5 积分；所以改编的发送遇到令牌被拒，报 `LOGIN_REQUIRED` 且结果不明（带对话编号），由调用方按编号 `operation=get` 回读，服务不自己重试。
 - 每首歌都新开一条对话，互不干扰；服务不删 Flow Music 上的对话和作品。
 - 接口格式是 2026-12-26 从站点自己的页面上抓下来的（抓的时候把生成请求拦下来失败掉，所以没花积分）。公开项目 [deluxebear/flowmusic-cli](https://github.com/deluxebear/flowmusic-cli)（MIT）描述过同一套接口不带 `mono` 的旧形式，只用来对照思路，没有抄代码。
 

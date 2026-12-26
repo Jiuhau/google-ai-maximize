@@ -478,7 +478,10 @@ test('remix uses the chosen account, forwards the source and prompt, and deliver
   assert.equal(request.action, 'remix');
   assert.equal(request.accountId, 'b');
   assert.equal(request.clipId, input.clipId);
-  assert.equal(request.prompt, input.prompt);
+  // The caller's own words, and then the same closing line a new song gets: without it a loose
+  // request can be answered with a question instead of music.
+  assert.equal(request.prompt, input.prompt
+    + '\n\nGenerate one song now. Do not ask clarifying questions and do not offer options.');
   assert.equal(request.model, 'Lyria 4');
   assert.equal(request.waitSeconds, 90);
   assert.equal(task.result.sourceClipId, input.clipId);

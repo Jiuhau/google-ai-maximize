@@ -485,6 +485,52 @@ class WorkerTests(unittest.TestCase):
         self.assertNotIn("creditsSpent", reply["result"])
         self.assertNotIn("tokensSpent", reply["result"])
 
+    def test_a_remix_is_handed_over_even_when_the_ledger_cannot_be_read(self):
+        """By then the song is made and the credits are gone. Dropping it over a reading that
+        failed would lose the caller something already paid for, so it comes back unsettled."""
+        plan = self.remix_plan()
+        plan["/billing/summary"] = api.failed("READ_FAILED", "连不上 Flow Music（改编用量）。", "unknown")
+        with patch.object(flowmusic, "SETTLE_TRIES", 1), patch.object(flowmusic, "SETTLE_PAUSE", 0):
+            reply, _ = self.run_worker(self.create(action="remix", clipId="clip-1"), plan)
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual((reply["result"]["clipId"], reply["result"]["sourceClipId"]), ("clip-2", "clip-1"))
+        self.assertFalse(reply["result"]["creditsSettled"])
+        self.assertNotIn("tokensSpent", reply["result"])
+        self.assertNotIn("creditsSpent", reply["result"])
+
+    def test_part_of_a_ledger_row_is_not_taken_for_the_whole_bill(self):
+        """One conversation's usage can be posted in instalments. A first small row read as the
+        bill would report a song as having cost a fraction of what it did."""
+        plan = self.remix_plan()
+        plan["/billing/summary"] = {"events": [
+            {"conversation_id": "conv-1", "type": "producer-usage", "amount": 12}]}
+        with patch.object(flowmusic, "SETTLE_TRIES", 1), patch.object(flowmusic, "SETTLE_PAUSE", 0):
+            reply, _ = self.run_worker(self.create(action="remix", clipId="clip-1"), plan)
+        self.assertTrue(reply["ok"], reply)
+        self.assertFalse(reply["result"]["creditsSettled"])
+        self.assertNotIn("creditsSpent", reply["result"])
+
+    def test_a_remix_that_cannot_be_saved_names_the_song_and_the_conversation(self):
+        """Both numbers, because both are what the caller is told to read the work back by."""
+        plan = self.remix_plan()
+        plan["download"] = b""
+        reply, _ = self.run_worker(self.create(action="remix", clipId="clip-1"), plan)
+        self.assertEqual(reply["error"]["code"], "DOWNLOAD_FAILED")
+        for number in ("clip-2", "conv-1"):
+            self.assertIn(number, reply["error"]["message"])
+
+    def test_a_producer_that_only_asked_back_is_quoted(self):
+        """A remix is answered the same way a new song is: with what the producer actually said,
+        rather than with a bare timeout that leaves the caller nothing to go on."""
+        plan = self.remix_plan()
+        plan["/mono/conversations/conv-1"] = {
+            "messages": [a_message("response", {"part_kind": "text", "content": "你想要什么风格？"})]}
+        reply, _ = self.run_worker(self.create(action="remix", clipId="clip-1", waitSeconds=0), plan)
+        self.assertEqual(reply["error"]["code"], "NO_SONG")
+        self.assertEqual(reply["error"]["remoteState"], "completed")
+        for words in ("你想要什么风格？", "conv-1"):
+            self.assertIn(words, reply["error"]["message"])
+
     def test_remix_refuses_before_sending(self):
         for plan, code in ((self.remix_plan(author_id="user-b"), "CLIP_NOT_FOUND"),
                            (self.remix_plan(is_remix_eligible=False), "REMIX_UNAVAILABLE"),

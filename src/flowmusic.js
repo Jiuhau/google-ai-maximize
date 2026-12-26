@@ -482,8 +482,10 @@ export function createFlowMusicTools(home, gemini, { spawnProcess = spawn, timeo
         context, 'flowmusic-get');
       }
       if (input.operation === 'remix') {
+        // The same closing line a new song gets: without it the producer may answer a loose
+        // request with a question instead of music, and then nothing comes of the turn.
         return deliver({ action: 'remix', clipId: input.clipId, format: input.format ?? 'wav',
-          prompt: input.prompt.trim(), model: models['lyria-4'],
+          prompt: songPrompt({ prompt: input.prompt }), model: models['lyria-4'],
           ...(input.waitSeconds && { waitSeconds: input.waitSeconds }) }, context, 'flowmusic-remix');
       }
       return deliver({ action: 'create', format: input.format ?? 'wav',
