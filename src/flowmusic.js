@@ -28,13 +28,18 @@ const filled = value => value.trim().length > 0;
 // The site's own two models, by the name its requests carry.
 export const models = { 'lyria-4': 'Lyria 4', 'lyria-3.5': 'Lyria 3.5' };
 const formats = { wav: 'audio/wav', m4a: 'audio/mp4' };
+// Splitting always gives these four; the site offers no choice of which to make. A stem exists
+// only as M4A — the `.wav` its clip record points at answers 404 (measured 2026-12-26).
+export const stemTypes = ['vocals', 'drums', 'bass', 'other'];
+const stemFormat = 'm4a';
 
 const common = {
   accountId: z.string().min(1).optional(),
-  format: z.enum(Object.keys(formats)).default('wav')
-    .describe('存成哪种：wav 是 Flow Music 保存的无损原件（默认），m4a 小得多'),
   requestId: z.string().min(1).max(128).refine(filled, '不能为空白').describe('全局唯一，只有重试同一请求时沿用'),
 };
+// Only a whole song has a choice of format. A stem has none, so `stems` does not take this field.
+const saveAs = z.enum(Object.keys(formats))
+  .describe('存成哪种：wav 是 Flow Music 保存的无损原件（默认），m4a 小得多');
 const operations = {
   create: {
     prompt: z.string().min(1).max(5000).refine(filled, '不能为空白')
@@ -45,19 +50,35 @@ const operations = {
     title: z.string().min(1).max(120).refine(filled, '不能为空白').optional().describe('想要的歌名，不保证照用'),
     model: z.enum(Object.keys(models)).default('lyria-4').describe('Flow Music 页面上的两个模型'),
     waitSeconds: z.number().int().min(60).max(900).optional().describe('最多等多久，默认 420 秒'),
+    format: saveAs.default('wav'),
     ...common,
   },
   get: {
     clipId: z.string().min(1).max(100).refine(filled, '不能为空白').optional().describe('歌曲编号，生成结果里的 clipId'),
     conversationId: z.string().min(1).max(100).refine(filled, '不能为空白').optional()
       .describe('对话编号，生成结果或错误信息里的 conversationId；取这条对话里生成出来的歌'),
+    format: saveAs.default('wav'),
+    ...common,
+  },
+  stems: {
+    clipId: z.string().min(1).max(100).refine(filled, '不能为空白').optional()
+      .describe('要拆的歌曲编号；这个账号看得到才行（自己的歌，或别人公开、未列出的歌）'),
+    conversationId: z.string().min(1).max(100).refine(filled, '不能为空白').optional()
+      .describe('上一次拆分结果或错误信息里的 conversationId；只取回那次拆好的音轨，不再拆一次'),
+    tracks: z.array(z.enum(stemTypes)).min(1).max(stemTypes.length).optional()
+      .describe('只要其中几条：vocals 人声、drums 鼓、bass 贝斯、other 其余乐器。不填就四条都取'),
+    model: z.enum(Object.keys(models)).optional().describe('跟着请求一起发的模型名，不影响拆出来的音轨'),
+    waitSeconds: z.number().int().min(60).max(900).optional().describe('最多等多久，默认 420 秒'),
     ...common,
   },
 };
 const songSchema = z.strictObject({
   operation: z.enum(Object.keys(operations)).optional()
-    .describe('create（默认）生成一首；get 只按编号取回已经生成好的，不发送、不扣积分'),
+    .describe('create（默认）生成一首；get 只按编号取回已经生成好的，不发送、不扣积分；'
+      + 'stems 把一首已有的歌拆成人声、鼓、贝斯和其余乐器四条音轨，不扣积分'),
   ...common,
+  // No default out here: `stems` has no format, and a default would put one in its input.
+  format: saveAs.optional(),
   prompt: operations.create.prompt.optional(),
   lyrics: operations.create.lyrics,
   instrumental: operations.create.instrumental,
@@ -67,6 +88,7 @@ const songSchema = z.strictObject({
   waitSeconds: operations.create.waitSeconds,
   clipId: operations.get.clipId,
   conversationId: operations.get.conversationId,
+  tracks: operations.stems.tracks,
 }).superRefine((value, ctx) => {
   const { operation = 'create', ...input } = value;
   const result = z.strictObject(operations[operation]).safeParse(input);
@@ -74,11 +96,17 @@ const songSchema = z.strictObject({
   if (operation === 'create' && input.instrumental === true && input.lyrics !== undefined) {
     ctx.addIssue({ code: 'custom', path: ['lyrics'], message: '纯音乐不能同时给歌词' });
   }
-  if (operation === 'get' && (input.clipId === undefined) === (input.conversationId === undefined)) {
+  if ((operation === 'get' || operation === 'stems')
+      && (input.clipId === undefined) === (input.conversationId === undefined)) {
     ctx.addIssue({ code: 'custom', path: ['clipId'], message: '和 conversationId 必须且只能填一个' });
   }
+  if (operation === 'stems' && input.tracks && new Set(input.tracks).size !== input.tracks.length) {
+    ctx.addIssue({ code: 'custom', path: ['tracks'], message: '不能重复' });
+  }
 });
-const reads = input => input.operation === 'get';
+// Only `create` spends credits, so only it is held back when the balance is too low or when the
+// same account is already sending. A split costs nothing (measured 2026-12-26).
+const spends = input => (input.operation ?? 'create') === 'create';
 
 const reasons = {
   LOGIN_REQUIRED: 'Flow Music 的登录已失效。',
@@ -93,6 +121,9 @@ const reasons = {
   GENERATION_FAILED: 'Flow Music 说这次没有做出歌曲。',
   NO_SONG: 'Flow Music 回了话，但没有生成歌曲。',
   NOT_READY: '这首歌还在生成。',
+  SPLIT_FAILED: 'Flow Music 说这次没有拆开。',
+  SPLIT_TIMEOUT: '拆分已发出，到时限还没有拆完。',
+  NO_STEMS: 'Flow Music 没有拆出要的音轨。',
   CLIP_NOT_FOUND: '没有找到这首歌。',
   DOWNLOAD_FAILED: '歌曲已经生成，但音频没有下载下来。',
   RATE_LIMITED: 'Flow Music 暂时限流了。',
@@ -105,7 +136,8 @@ const reasons = {
 const states = {
   notStarted: '没有发送，不耗积分。',
   completed: '已经发送过一次，服务不会自动重发。',
-  unknown: '可能已经发送并扣了积分，结果没有拿到。服务不会自动重发；用 operation=get 加上错误里的编号取回。',
+  unknown: '可能已经发送并扣了积分，结果没有拿到。服务不会自动重发；'
+    + '用 operation=get（拆音轨用 operation=stems）加上错误里的编号取回。',
 };
 
 export class FlowMusicError extends Error {
@@ -137,6 +169,10 @@ const isFile = file => Boolean(file) && typeof file.name === 'string' && Number.
 const isSong = result => typeof result?.clipId === 'string' && filled(result.clipId)
   && Object.hasOwn(formats, result.format) && isFile(result.file);
 const isQuota = result => typeof result?.credits === 'number' && Number.isFinite(result.credits);
+const isStems = result => typeof result?.conversationId === 'string' && filled(result.conversationId)
+  && Array.isArray(result.stems) && result.stems.length > 0
+  && result.stems.every(stem => stemTypes.includes(stem?.stemType)
+    && typeof stem.clipId === 'string' && filled(stem.clipId) && isFile(stem.file));
 
 function parseReply(line, accepts) {
   const reply = JSON.parse(line);
@@ -218,7 +254,7 @@ export function createFlowMusicTools(home, gemini, { spawnProcess = spawn, timeo
     if (input.accountId !== undefined) return input.accountId;
     const ordered = byCredits(home, ids);
     const enough = ordered.filter(id => !recent(balanceOf(home, id)) || balanceOf(home, id).credits >= songCredits);
-    return (reads(input) ? ordered : enough)[0] ?? ordered[0];
+    return (spends(input) ? enough : ordered)[0] ?? ordered[0];
   }
 
   // Refused before anything is queued.
@@ -233,7 +269,7 @@ export function createFlowMusicTools(home, gemini, { spawnProcess = spawn, timeo
       throw refusal(404, `Flow Music 指定的账号 ${input.accountId} 不存在、已停用或不是直连账号`);
     }
     const chosen = choose(input);
-    if (!reads(input) && input.accountId === undefined
+    if (spends(input) && input.accountId === undefined
         && usable().every(id => recent(balanceOf(home, id)) && balanceOf(home, id).credits < songCredits)) {
       throw new FlowMusicError('CREDITS_EXHAUSTED', 'notStarted',
         `${usable().map(id => `${id} 还剩 ${balanceOf(home, id).credits} 个积分`).join('；')}，一首要 ${songCredits} 个。`);
@@ -344,6 +380,42 @@ export function createFlowMusicTools(home, gemini, { spawnProcess = spawn, timeo
     });
   }
 
+  async function deliverStems(request, context, action) {
+    const { accountId } = context;
+    return withStage(home, async stage => {
+      const result = await attempt({ ...request, stagingDir: stage }, isStems, context, action, budgetMs);
+      remember(accountId, result);
+      const again = `用 operation=stems 加 conversationId ${result.conversationId} 再取一次。`;
+      const tracks = result.stems.map(stem => {
+        const bytes = stagedBytes(stage, stem.file, maxMediaBytes);
+        if (!bytes) throw new FlowMusicError('DOWNLOAD_FAILED', 'completed', again);
+        const filename = `stem-${stem.stemType}.${stemFormat}`;
+        let path;
+        try { path = context.writeArtifact(filename, bytes); }
+        catch { throw new FlowMusicError('DOWNLOAD_FAILED', 'completed', again); }
+        // No durationMs here: an M4A header is not one of the two this service can read, and the
+        // length Flow Music gives for each stem is the song's own.
+        return { stemType: stem.stemType, clipId: stem.clipId, title: stem.title ?? null,
+          durationSeconds: stem.durationSeconds ?? null,
+          artifact: { path, filename, mimeType: formats[stemFormat], sizeBytes: bytes.length } };
+      });
+      return {
+        ...(result.sourceClipId && { sourceClipId: result.sourceClipId }),
+        ...(result.sourceTitle && { sourceTitle: result.sourceTitle }),
+        ...(typeof result.sourceDurationSeconds === 'number'
+          && { sourceDurationSeconds: result.sourceDurationSeconds }),
+        conversationId: result.conversationId,
+        format: stemFormat,
+        stems: tracks.map(({ artifact, ...rest }) => rest),
+        ...(typeof result.creditsSpent === 'number' && { creditsSpent: result.creditsSpent }),
+        ...(typeof result.creditsBefore === 'number' && { creditsBefore: result.creditsBefore }),
+        ...(typeof result.creditsLeft === 'number' && { creditsLeft: result.creditsLeft }),
+        accountId,
+        artifacts: tracks.map(one => one.artifact),
+      };
+    });
+  }
+
   // Reads every account's balance from Flow Music and gives the listing back. Only for the
   // read-only allowance query, which spends nothing. Reading nothing at all is reported, so the
   // answer can say the figures are from the last time rather than from now.
@@ -367,7 +439,8 @@ export function createFlowMusicTools(home, gemini, { spawnProcess = spawn, timeo
     group: '创作',
     description: '用订阅在 Flow Music（flowmusic.app）的音乐积分生成一首歌或纯音乐，存成无损 WAV（也可要 M4A）；'
       + '和 gemini.music、aistudio.music 的额度分开算，一首 5 个积分。'
-      + 'operation 不填就是生成；get 按歌曲编号只读取回已经生成好的，不发送、不扣积分。',
+      + 'operation 不填就是生成；get 按歌曲编号只读取回已经生成好的，不发送、不扣积分；'
+      + 'stems 把一首已有的歌拆成人声、鼓、贝斯和其余乐器四条音轨（M4A），不扣积分。',
     operations: Object.keys(operations),
     viewOf: operation => ({ shape: operations[operation] }),
     inputSchema: songSchema,
@@ -378,12 +451,21 @@ export function createFlowMusicTools(home, gemini, { spawnProcess = spawn, timeo
     poolAccounts: () => flowMusicStatus(home, id => Boolean(gemini.dedicated(id))),
     poolQuota,
     execute(input, context) {
-      if (reads(input)) {
-        return deliver({ action: 'get', format: input.format,
+      if (input.operation === 'stems') {
+        return deliverStems({ action: 'stems',
+          ...(input.tracks && { tracks: input.tracks }),
+          ...(input.clipId
+            ? { clipId: input.clipId, model: models[input.model ?? 'lyria-4'],
+              ...(input.waitSeconds && { waitSeconds: input.waitSeconds }) }
+            : { conversationId: input.conversationId }) },
+        context, input.clipId ? 'flowmusic-stems' : 'flowmusic-stems-get');
+      }
+      if (input.operation === 'get') {
+        return deliver({ action: 'get', format: input.format ?? 'wav',
           ...(input.clipId ? { clipId: input.clipId } : { conversationId: input.conversationId }) },
         context, 'flowmusic-get');
       }
-      return deliver({ action: 'create', format: input.format,
+      return deliver({ action: 'create', format: input.format ?? 'wav',
         prompt: songPrompt(input), model: models[input.model ?? 'lyria-4'],
         ...(input.waitSeconds && { waitSeconds: input.waitSeconds }) }, context, 'flowmusic');
     },

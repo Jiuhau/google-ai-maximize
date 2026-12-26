@@ -371,6 +371,40 @@ def a_clip(ready=True):
                                  "wav_url": api.MEDIA + "/clip-1.wav"}}}
 
 
+def split_conversation(kinds=None, failure=None, said=""):
+    content = ({"status": "failed", "message": failure} if failure
+               else {"status": "success",
+                     "stems": [{"clip_id": "stem-" + kind, "stem_type": kind}
+                               for kind in (kinds if kinds is not None else api.STEM_TYPES)]})
+    parts = [{"part_kind": "tool-call", "tool_name": api.SPLIT_TOOL, "args": {"clip_id": "clip-1"}},
+             tool_return(api.SPLIT_TOOL, content)]
+    if said:
+        parts.append({"part_kind": "text", "content": said})
+    return {"messages": [a_message("response", *parts)]}
+
+
+def stem_clips(kinds=None):
+    return {"clips": {"stem-" + kind: {
+        "id": "stem-" + kind, "title": "小曲 - " + kind,
+        "duration": {"status": "completed", "value": "19.28"},
+        "audio_url": api.MEDIA + "/stem-" + kind + ".m4a",
+        "operation": {"op_type": api.SPLIT_TOOL, "source_clip_id": "clip-1"},
+    } for kind in (kinds if kinds is not None else api.STEM_TYPES)}}
+
+
+def split_plan(**more):
+    """The four calls a split makes: look the song up, open a conversation, ask, read it back."""
+    def answer_clips(body):
+        return a_clip() if body["clip_ids"] == ["clip-1"] else stem_clips(
+            [one.split("-", 1)[1] for one in body["clip_ids"]])
+
+    return {"/billing/credits": credits_of(100),
+            "/clips": answer_clips,
+            "/conversation/create": {"conversation_id": "conv-2"},
+            "/mono/tool-call": {"job_id": "job-2"},
+            "/mono/conversations/conv-2": split_conversation(), **more}
+
+
 class WorkerTests(unittest.TestCase):
     def setUp(self):
         self.stage = tempfile.TemporaryDirectory()
@@ -554,6 +588,84 @@ class WorkerTests(unittest.TestCase):
                                    {"/clips": {"clips": {}}})
         self.assertEqual(reply["error"]["code"], "CLIP_NOT_FOUND")
 
+    def stems(self, **more):
+        return {"accountId": "personal", "action": "stems", "clipId": "clip-1",
+                "model": "Lyria 4", "stagingDir": self.stage.name, **more}
+
+    def test_a_split_is_asked_for_once_and_costs_nothing(self):
+        reply, told = self.run_worker(self.stems(), split_plan())
+        self.assertTrue(reply["ok"], reply)
+        result = reply["result"]
+        self.assertEqual(result["conversationId"], "conv-2")
+        self.assertEqual(result["sourceClipId"], "clip-1")
+        self.assertEqual(result["sourceTitle"], "小曲")
+        self.assertEqual([stem["stemType"] for stem in result["stems"]], list(api.STEM_TYPES))
+        self.assertTrue(all(stem["format"] == "m4a" for stem in result["stems"]))
+        self.assertEqual(result["creditsSpent"], 0)
+        self.assertEqual(result["creditsLeft"], 100)
+        for stem in result["stems"]:
+            self.assertTrue((Path(self.stage.name) / stem["file"]["name"]).is_file())
+        # The conversation is named before the call that may leave this machine.
+        self.assertEqual(told, ["conv-2"])
+        sent = [call for call in self.log if call[0] == "POST" and call[1] == "/mono/tool-call"]
+        self.assertEqual(len(sent), 1)
+        part = sent[0][2]["part"]
+        self.assertEqual(part["tool_name"], api.SPLIT_TOOL)
+        self.assertEqual(part["args"], {"clip_id": "clip-1"})
+        self.assertEqual(part["part_kind"], "tool-call")
+        # Only the tracks' own audio is fetched, and only as M4A.
+        pulled = [call[1] for call in self.log if call[1].startswith(api.MEDIA)]
+        self.assertTrue(all(one.endswith(".m4a") for one in pulled), pulled)
+
+    def test_a_song_this_account_cannot_see_is_refused_before_the_split_goes(self):
+        reply, told = self.run_worker(self.stems(), split_plan(**{"/clips": {"clips": {}}}))
+        self.assertFalse(reply["ok"])
+        self.assertEqual(reply["error"]["code"], "CLIP_NOT_FOUND")
+        self.assertEqual(reply["error"]["remoteState"], "notStarted")
+        self.assertEqual(told, [])
+        self.assertEqual([call for call in self.log if call[1] == "/mono/tool-call"], [])
+
+    def test_only_the_tracks_that_were_asked_for_are_taken(self):
+        reply, _ = self.run_worker(self.stems(tracks=["bass", "vocals"]), split_plan())
+        self.assertEqual([stem["stemType"] for stem in reply["result"]["stems"]], ["bass", "vocals"])
+        self.assertEqual(len([call for call in self.log if call[1].startswith(api.MEDIA)]), 2)
+
+    def test_a_track_that_was_not_made_is_said_so(self):
+        reply, _ = self.run_worker(self.stems(tracks=["bass"]),
+                                   split_plan(**{"/mono/conversations/conv-2": split_conversation(["vocals"])}))
+        self.assertFalse(reply["ok"])
+        self.assertEqual(reply["error"]["code"], "NO_STEMS")
+        self.assertEqual(reply["error"]["remoteState"], "completed")
+
+    def test_a_split_still_running_when_the_time_is_up_stays_unknown(self):
+        reply, _ = self.run_worker(
+            self.stems(waitSeconds=60),
+            split_plan(**{"/mono/conversations/conv-2": split_conversation([], said="在拆了")}))
+        self.assertFalse(reply["ok"])
+        self.assertEqual(reply["error"]["code"], "SPLIT_TIMEOUT")
+        self.assertEqual(reply["error"]["remoteState"], "unknown")
+        self.assertIn("conv-2", reply["error"]["message"])
+        self.assertIn("不要重发", reply["error"]["message"])
+
+    def test_a_split_that_failed_is_told_apart_from_a_wait(self):
+        reply, _ = self.run_worker(
+            self.stems(),
+            split_plan(**{"/mono/conversations/conv-2": split_conversation(failure="拆不开")}))
+        self.assertFalse(reply["ok"])
+        self.assertEqual(reply["error"]["code"], "SPLIT_FAILED")
+        self.assertEqual(reply["error"]["remoteState"], "completed")
+
+    def test_reading_a_split_back_sends_nothing(self):
+        reply, told = self.run_worker(
+            {"accountId": "personal", "action": "stems", "conversationId": "conv-2",
+             "stagingDir": self.stage.name}, split_plan())
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(len(reply["result"]["stems"]), 4)
+        self.assertNotIn("creditsSpent", reply["result"])
+        self.assertEqual(told, [])
+        self.assertEqual([call for call in self.log
+                          if call[0] == "POST" and call[1] != "/clips"], [])
+
     def test_the_balance_on_its_own_sends_nothing(self):
         plan = {"/billing/credits": credits_of(10520),
                 "/billing/subscription": {"data": {"subscription_tier": "plus"}},
@@ -574,6 +686,9 @@ class WorkerTests(unittest.TestCase):
                          "format": "flac", "stagingDir": self.stage.name},
                         {"accountId": "personal", "action": "get", "format": "wav",
                          "stagingDir": self.stage.name},
+                        {"accountId": "personal", "action": "stems", "stagingDir": self.stage.name},
+                        {"accountId": "personal", "action": "stems", "clipId": "clip-1",
+                         "model": "Lyria 9", "stagingDir": self.stage.name},
                         {"accountId": "personal", "action": "dance"}):
             reply, _ = self.run_worker(request, {})
             self.assertFalse(reply["ok"], request)
