@@ -237,6 +237,15 @@ test('the other model and format reach the worker as the site names them', async
   assert.equal(sent.format, 'm4a');
 });
 
+test('leaving the format out is the same request as writing the one it defaults to', async t => {
+  const f = fixture(t);
+  const first = await f.tasks.submit('flowmusic.song', { prompt: 'a=OK 钢琴', requestId: 'same' });
+  const again = await f.tasks.submit('flowmusic.song', { prompt: 'a=OK 钢琴', requestId: 'same', format: 'wav' });
+  assert.equal(again.id, first.id, '同一个 requestId 不该因为补写默认值就算另一个请求');
+  await f.done(first);
+  assert.equal(f.requests().length, 1);
+});
+
 test('a split gives four tracks, costs nothing, and keeps the song it came from', async t => {
   const f = fixture(t);
   const task = await f.done(await f.split({ clipId: 'clip-OK' }));

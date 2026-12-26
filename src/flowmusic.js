@@ -77,7 +77,9 @@ const songSchema = z.strictObject({
     .describe('create（默认）生成一首；get 只按编号取回已经生成好的，不发送、不扣积分；'
       + 'stems 把一首已有的歌拆成人声、鼓、贝斯和其余乐器四条音轨，不扣积分'),
   ...common,
-  // No default out here: `stems` has no format, and a default would put one in its input.
+  // No default on the field: `stems` has no format, and a default would put one in its input.
+  // The transform at the bottom fills it in for the other two instead, so that leaving it out
+  // and writing `wav` stay the same request, the way they were before splitting existed.
   format: saveAs.optional(),
   prompt: operations.create.prompt.optional(),
   lyrics: operations.create.lyrics,
@@ -103,7 +105,8 @@ const songSchema = z.strictObject({
   if (operation === 'stems' && input.tracks && new Set(input.tracks).size !== input.tracks.length) {
     ctx.addIssue({ code: 'custom', path: ['tracks'], message: '不能重复' });
   }
-});
+}).transform(value => ((value.operation ?? 'create') === 'stems' || value.format !== undefined
+  ? value : { ...value, format: 'wav' }));
 // Only `create` spends credits, so only it is held back when the balance is too low or when the
 // same account is already sending. A split costs nothing (measured 2026-12-26).
 const spends = input => (input.operation ?? 'create') === 'create';

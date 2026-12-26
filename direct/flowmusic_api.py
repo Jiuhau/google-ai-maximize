@@ -326,11 +326,15 @@ def read_split(client, conversation_id):
                 status = content.get("status") or content.get("outcome")
                 if status in ("failed", "error"):
                     failure = str(content.get("message") or status)[:300]
-    seen, kept_stems = set(), []
+    # A conversation can hold more than one split (the site lets a person split again in the same
+    # one). Only the newest answer for each kind is kept, so two splits never give two files of
+    # the same name.
+    seen, newest = set(), {}
     for stem in stems:
         if stem["clipId"] not in seen:
             seen.add(stem["clipId"])
-            kept_stems.append(stem)
+            newest[stem["stemType"]] = stem
+    kept_stems = [stem for stem in stems if newest.get(stem["stemType"]) is stem]
     return {"stems": kept_stems, "running": running, "failure": failure, "said": said[:600]}
 
 

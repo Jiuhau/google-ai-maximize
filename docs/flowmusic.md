@@ -87,7 +87,8 @@ node src/accounts-cli.js flowmusic-off                           # 清空清单�
 - **只有 M4A。** Flow Music 给音轨留的 `.wav` 地址是死链（实测 404），所以音轨一律存成 M4A（48 kHz、AAC），`stems` 干脆不收 `format` 这个字段。实测四条音轨的时长和原曲一模一样。
 - **先查歌再拆。** 服务发送前先只读查一次这首歌；查不到就报 `CLIP_NOT_FOUND` 并且**不发送**。查得到就行，不限于这个账号自己做的歌（别人公开或未列出的也能拆），但账号得看得见它——所以用哪个号生成的就带哪个 `accountId`。
 - 拆出来的每条音轨在 Flow Music 那边也是一个作品（`clipId`），会进这个账号的音乐库。
-- 结果不明（`remoteState: unknown`）时，用错误里的 `conversationId` 配 `operation=stems` 取回，**不要重发**。按 `conversationId` 取是只读的，不会再拆一次。
+- 结果不明（`remoteState: unknown`）时，用错误里的 `conversationId` 配 `operation=stems` 取回，**不要重发**。按 `conversationId` 取是只读的，不会再拆一次。开了两个号的时候，取回要带上**当初拆分用的那个 `accountId`**（结果和错误里都有），否则服务按余额挑号，可能挑到看不见这条对话的那个。
+- 同一条对话里要是拆过两次（服务自己每次新开一条，网页上则可以接着拆），取回只给**最后那次**的四条音轨。
 
 结果：
 

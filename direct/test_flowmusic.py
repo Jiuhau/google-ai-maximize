@@ -630,6 +630,22 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual([stem["stemType"] for stem in reply["result"]["stems"]], ["bass", "vocals"])
         self.assertEqual(len([call for call in self.log if call[1].startswith(api.MEDIA)]), 2)
 
+    def test_a_conversation_split_twice_gives_only_the_newer_four(self):
+        """Two files of one name would overwrite each other, so only the last answer counts."""
+        older = [{"clip_id": "old-" + kind, "stem_type": kind} for kind in api.STEM_TYPES]
+        newer = [{"clip_id": "stem-" + kind, "stem_type": kind} for kind in api.STEM_TYPES]
+        talk = {"messages": [a_message("response",
+                                       tool_return(api.SPLIT_TOOL, {"status": "success", "stems": older}),
+                                       tool_return(api.SPLIT_TOOL, {"status": "success", "stems": newer}))]}
+        reply, _ = self.run_worker(
+            {"accountId": "personal", "action": "stems", "conversationId": "conv-2",
+             "stagingDir": self.stage.name},
+            split_plan(**{"/mono/conversations/conv-2": talk}))
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual([stem["clipId"] for stem in reply["result"]["stems"]],
+                         ["stem-" + kind for kind in api.STEM_TYPES])
+        self.assertEqual(len({stem["file"]["name"] for stem in reply["result"]["stems"]}), 4)
+
     def test_a_track_that_was_not_made_is_said_so(self):
         reply, _ = self.run_worker(self.stems(tracks=["bass"]),
                                    split_plan(**{"/mono/conversations/conv-2": split_conversation(["vocals"])}))

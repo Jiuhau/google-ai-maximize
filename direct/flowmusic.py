@@ -245,14 +245,16 @@ def gather_stems(client, conversation, found, wanted, stage, before):
                           f"拆出来的音轨 {stem['clipId']} 取不回来。", "completed")
         if not clip["ready"]:
             raise Failure("NOT_READY",
-                          f"音轨 {stem['clipId']} 还在生成，用 operation=stems 加 conversationId 再取一次。",
+                          f"音轨 {stem['clipId']} 还在生成，用 operation=stems 加 "
+                          f"conversationId {conversation}（和同一个 accountId）再取一次。",
                           "completed")
         source = source or clip.get("sourceClipId")
         # A stem only exists as M4A; the clip record's `.wav` answers 404 (measured 2026-12-26).
         data = client.download(api.media_url(clip, api.STEM_FORMAT))
         if not data:
             raise Failure("DOWNLOAD_FAILED",
-                          f"音轨 {stem['clipId']} 没有下载下来，用 operation=stems 加 conversationId 再取一次。",
+                          f"音轨 {stem['clipId']} 没有下载下来，用 operation=stems 加 "
+                          f"conversationId {conversation}（和同一个 accountId）再取一次。",
                           "completed")
         out.append({"stemType": stem["stemType"], "clipId": clip["clipId"], "title": clip.get("title"),
                     "durationSeconds": clip.get("durationSeconds"), "format": api.STEM_FORMAT,
@@ -301,8 +303,8 @@ def split(access, request, announce):
             # send it again.
             raise Failure("SPLIT_TIMEOUT",
                           f"已经发出，到时限还没有拆完{'：' + state['said'] if state['said'] else ''}。"
-                          f"对话编号 {conversation}，用 operation=stems 加 conversationId 再取一次，"
-                          f"不要重发。", "unknown")
+                          f"对话编号 {conversation}，用 operation=stems 加 conversationId 和同一个 "
+                          f"accountId 再取一次，不要重发。", "unknown")
         return {**gather_stems(client, conversation, state["stems"], wanted, stage, before),
                 "sourceTitle": source.get("title"),
                 "sourceDurationSeconds": source.get("durationSeconds")}
