@@ -191,7 +191,13 @@ def from_browser(vault):
 
 
 def renew(http, account, sid, session):
-    """Trade the refresh token for a new hour. Returns None when Google or Supabase refused it."""
+    """Trade the refresh token for a new hour.
+
+    Returns None only when Supabase itself refused the refresh token, which is the one case
+    where falling back to the browser is right. A timeout or a 5xx says nothing about the token,
+    and must not send the caller off to overwrite a good session with the browser's older copy:
+    those raise instead, and the request is simply tried again later.
+    """
     key = session.get("apikey")
     if not key:
         return None
@@ -203,7 +209,10 @@ def renew(http, account, sid, session):
                           data=json.dumps({"refresh_token": session["refresh_token"]}).encode(),
                           timeout=30)
     except Exception:
-        return None
+        raise Failure("READ_FAILED", "连不上 Flow Music 的登录服务，没能续期，可以稍后再试。") from None
+    if reply.status_code >= 500 or reply.status_code == 429:
+        raise Failure("READ_FAILED",
+                      f"Flow Music 的登录服务返回 {reply.status_code}，没能续期，可以稍后再试。")
     if reply.status_code != 200:
         return None
     try:

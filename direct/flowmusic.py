@@ -49,6 +49,14 @@ class Access:
         """A token with time left on it. Renews first; the browser is the last resort."""
         if session.fresh(self.saved):
             return self.saved["access_token"]
+        # Another process may have renewed in the meantime. Renewing rotates the refresh token,
+        # so the newest one on disk is the only one Supabase will still take: it is read again
+        # here rather than renewing with a copy that has already been traded in.
+        disk = session.load(self.vault.account, self.sid)
+        if disk:
+            self.saved = disk
+            if session.fresh(disk):
+                return disk["access_token"]
         if self.saved and self.saved.get("apikey"):
             with self._plain() as http:
                 renewed = session.renew(http, self.vault.account, self.sid, self.saved)
@@ -171,12 +179,15 @@ def create(access, request, announce):
                           f"{api.SONG_CREDITS} 个，没有发送。")
         conversation = api.new_conversation(client)
         # A refusal of the token by either call above means Flow Music did not take it: nothing
-        # has left yet, so running this again is safe. After `ask` returns, it has.
+        # has left yet, so running this again is safe. From the line below on it may have, so the
+        # conversation is announced first and every way `ask` can end badly reports `unknown`:
+        # a prompt that did reach Flow Music must never be reported as never sent, or the caller
+        # sends it again and pays twice.
+        announce(conversation)
         api.ask(client, conversation, request["prompt"], request["model"])
         return before, conversation
 
     before, conversation = connected(access, start)
-    announce(conversation)
 
     def finish(client):
         client.state = "unknown"

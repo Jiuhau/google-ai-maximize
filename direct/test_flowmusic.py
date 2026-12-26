@@ -32,6 +32,80 @@ def a_session(expires_at=None, apikey="anon-key"):
             **({"apikey": apikey} if apikey else {})}
 
 
+class Answer:
+    """One HTTP reply, or the lack of one."""
+
+    def __init__(self, status=200, body=None, text=""):
+        self.status_code = status
+        self._body = body
+        self.text = text
+        self.content = text.encode()
+
+    def json(self):
+        if self._body is None:
+            raise ValueError("not JSON")
+        return self._body
+
+
+def a_client(answer, state="notStarted"):
+    """The real client, with a stand-in for the network underneath it."""
+    sent = {}
+
+    class Session:
+        def __init__(self, **options):
+            self.headers = dict(options.get("headers") or {})
+
+        def _call(self, url, **options):
+            sent.update(url=url, headers={**self.headers, **(options.get("headers") or {})})
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        get = post = _call
+
+        def close(self):
+            pass
+
+    with patch("curl_cffi.requests.Session", Session):
+        return api.Client("tok", state), sent
+
+
+class SendingTests(unittest.TestCase):
+    """A prompt that may have reached Flow Music must never be reported as never sent: the caller
+    would send it again, and pay a second time. Only a refused token means it was not taken."""
+
+    def ask(self, answer):
+        client, _ = a_client(answer)
+        with self.assertRaises(Failure) as caught:
+            api.ask(client, "conv-1", "安静的钢琴", "Lyria 4")
+        return caught.exception.error
+
+    def test_a_send_that_breaks_off_leaves_the_outcome_unknown(self):
+        for answer in (ConnectionError("reset"), TimeoutError("timed out"),
+                       Answer(429), Answer(500), Answer(503),
+                       Answer(400, text="bad"), Answer(200, text="not json")):
+            with self.subTest(repr(answer)):
+                self.assertEqual(self.ask(answer)["remoteState"], "unknown")
+
+    def test_only_a_refused_token_says_nothing_was_sent(self):
+        for status in (401, 403):
+            client, _ = a_client(Answer(status))
+            with self.subTest(status):
+                with self.assertRaises(api.Stale):
+                    api.ask(client, "conv-1", "安静的钢琴", "Lyria 4")
+        # And the state the client carries is left as it was, for the reads around the send.
+        client, _ = a_client(Answer(500), "notStarted")
+        with self.assertRaises(Failure):
+            api.ask(client, "conv-1", "安静的钢琴", "Lyria 4")
+        self.assertEqual(client.state, "notStarted")
+
+    def test_no_token_is_sent_to_the_media_host(self):
+        client, sent = a_client(Answer(200, text="RIFF...."))
+        client.download(api.MEDIA + "/clip-1.wav")
+        self.assertIsNone(sent["headers"].get("Authorization"))
+        self.assertIn("Authorization", client.http.headers)
+
+
 class SessionTests(unittest.TestCase):
     def test_reads_the_split_cookies_in_either_form(self):
         saved = {"access_token": TOKEN_BODY, "refresh_token": "r", "expires_at": 2000000000,
@@ -120,6 +194,22 @@ class SessionTests(unittest.TestCase):
         self.assertIsNone(fsession.renew(Http, "personal", "sid", a_session()))
         # Without the site's public key there is nothing to renew with.
         self.assertIsNone(fsession.renew(Http, "personal", "sid", a_session(apikey=None)))
+
+    def test_a_renewal_nobody_answered_is_not_a_refusal(self):
+        """A timeout or a 5xx says nothing about the refresh token. Treating it as a refusal
+        would send the worker to the browser, whose copy was rotated out at the last renewal,
+        and overwrite the good session with it — one bad minute, and the sign-in is gone."""
+        class Broken:
+            @staticmethod
+            def post(*_, **__):
+                raise ConnectionError("reset")
+
+        for http in (Broken, type("Http", (), {"post": staticmethod(lambda *a, **k: Answer(500))}),
+                     type("Http", (), {"post": staticmethod(lambda *a, **k: Answer(429))})):
+            with self.subTest(http):
+                with self.assertRaises(Failure) as caught:
+                    fsession.renew(http, "personal", "sid", a_session())
+                self.assertEqual(caught.exception.error["code"], "READ_FAILED")
 
 
 def a_message(kind, *parts):
@@ -238,6 +328,13 @@ class FakeClient:
         if isinstance(answer, Exception):
             raise answer
         return answer
+
+    def asking(self, path, body, what):
+        was, self.state = self.state, "unknown"
+        try:
+            return self.post(path, body, what, state="unknown")
+        finally:
+            self.state = was
 
     def download(self, url, limit=None):
         self.log.append(("GET", url))
@@ -375,6 +472,15 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("4", reply["error"]["message"])
         self.assertEqual(told, [])
         self.assertEqual([call for call in self.log if call[0] == "POST"], [])
+
+    def test_the_conversation_is_named_before_the_prompt_goes(self):
+        """So that a send that breaks off still leaves something to read the song back by."""
+        plan = {"/billing/credits": credits_of(100),
+                "/conversation/create": {"conversation_id": "conv-1"},
+                "/mono/conversation": api.failed("RATE_LIMITED", "限流", "unknown")}
+        reply, told = self.run_worker(self.create(), plan)
+        self.assertFalse(reply["ok"])
+        self.assertEqual(told, ["conv-1"])
 
     def test_a_token_refused_in_the_middle_does_not_send_a_second_prompt(self):
         answers = iter([credits_of(100), credits_of(95)])

@@ -241,6 +241,27 @@ export function createFlowMusicTools(home, gemini, { spawnProcess = spawn, timeo
     return chosen;
   }
 
+  // Flow Music never waits for the Google account, so two songs can be under way on one account.
+  // The worker reads the balance and sends in the same breath, and two of them reading the same
+  // credits would both believe there is room for one more. Only that stretch is taken one at a
+  // time — from the worker starting to it saying the prompt has gone — so the long wait for the
+  // song, which is where almost all of the time goes, stays free.
+  const sending = new Map();
+
+  async function oneSendAtATime(accountId, run) {
+    const before = sending.get(accountId);
+    let release;
+    const mine = new Promise(resolve => { release = resolve; });
+    sending.set(accountId, before ? before.then(() => mine, () => mine) : mine);
+    if (before) await before.catch(() => {});
+    try {
+      return await run(release);
+    } finally {
+      release();
+      if (sending.get(accountId) === mine) sending.delete(accountId);
+    }
+  }
+
   async function attempt(request, accepts, { signal, accountId, assertEnabled, onProgress }, action, budget) {
     const startedAt = Date.now();
     let started = false;
@@ -249,14 +270,21 @@ export function createFlowMusicTools(home, gemini, { spawnProcess = spawn, timeo
     if (!gemini.dedicated(accountId) || !flowMusicAccounts(home).includes(accountId)) {
       throw Object.assign(new Error('Flow Music 已关闭或换了账号，没有发送。'), { statusCode: 409 });
     }
-    try {
+    const spend = request.action === 'create';
+    const work = sent => {
       started = true;
-      return await runWorker(home, { accountId, ...request }, accepts,
+      return runWorker(home, { accountId, ...request }, accepts,
         AbortSignal.any([AbortSignal.timeout(timeoutMs ?? budget), ...(signal ? [signal] : [])]),
         spawnProcess,
         // Kept with the task: should this process end now, the song can still be read back.
-        event => onProgress?.({ submittedAt: new Date().toISOString(), sentTo: accountId,
-          ...(typeof event.conversationId === 'string' && { conversationId: event.conversationId }) }));
+        event => {
+          sent?.();
+          onProgress?.({ submittedAt: new Date().toISOString(), sentTo: accountId,
+            ...(typeof event.conversationId === 'string' && { conversationId: event.conversationId }) });
+        });
+    };
+    try {
+      return await (spend ? oneSendAtATime(accountId, work) : work());
     } finally {
       if (started) recordTiming(home, { at: new Date(startedAt).toISOString(), accountId, action,
         totalMs: Date.now() - startedAt });
@@ -316,18 +344,21 @@ export function createFlowMusicTools(home, gemini, { spawnProcess = spawn, timeo
     });
   }
 
-  // Reads every account's balance from Flow Music. Only for the read-only allowance query.
-  async function refreshQuota(signal) {
-    await Promise.all(usable().map(async accountId => {
+  // Reads every account's balance from Flow Music and gives the listing back. Only for the
+  // read-only allowance query, which spends nothing. Reading nothing at all is reported, so the
+  // answer can say the figures are from the last time rather than from now.
+  async function poolQuota(signal) {
+    const ids = usable();
+    const tried = await Promise.allSettled(ids.map(async accountId => {
       const saved = balanceOf(home, accountId);
       if (saved && Date.now() - Date.parse(saved.at) < quotaFreshMs) return;
-      try {
-        const result = await runWorker(home, { accountId, action: 'quota' }, isQuota,
-          AbortSignal.any([AbortSignal.timeout(quotaBudgetMs), ...(signal ? [signal] : [])]),
-          spawnProcess);
-        noteBalance(home, accountId, result);
-      } catch { /* The listing says when it was last read. */ }
+      const result = await runWorker(home, { accountId, action: 'quota' }, isQuota,
+        AbortSignal.any([AbortSignal.timeout(quotaBudgetMs), ...(signal ? [signal] : [])]),
+        spawnProcess);
+      noteBalance(home, accountId, result);
     }));
+    if (ids.length && tried.every(one => one.status === 'rejected')) throw tried[0].reason;
+    return flowMusicStatus(home, id => Boolean(gemini.dedicated(id)));
   }
 
   return [{
@@ -345,7 +376,7 @@ export function createFlowMusicTools(home, gemini, { spawnProcess = spawn, timeo
     // Flow Music is its own service with its own allowance: it never waits for the Google account.
     concurrent: () => true,
     poolAccounts: () => flowMusicStatus(home, id => Boolean(gemini.dedicated(id))),
-    refreshQuota,
+    poolQuota,
     execute(input, context) {
       if (reads(input)) {
         return deliver({ action: 'get', format: input.format,

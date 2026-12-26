@@ -103,10 +103,20 @@ class Client:
             raise failed("READ_FAILED", f"连不上 Flow Music（{what}）。", state or self.state) from None
         return self._answer(reply, what)
 
-    def download(self, url, limit=MAX_AUDIO_BYTES):
-        """The finished audio, straight from the site's media host. No token is needed there."""
+    def asking(self, path, body, what):
+        """A POST that may spend. Anything but a refused token means the outcome is not known."""
+        was, self.state = self.state, "unknown"
         try:
-            reply = self.http.get(url, timeout=TIMEOUT, headers={"content-type": None})
+            return self.post(path, body, what, state="unknown")
+        finally:
+            self.state = was
+
+    def download(self, url, limit=MAX_AUDIO_BYTES):
+        """The finished audio, straight from the site's media host. No token is needed there, and
+        none is sent: the media host is not the API, and the token has no business leaving it."""
+        try:
+            reply = self.http.get(url, timeout=TIMEOUT,
+                                  headers={"content-type": None, "Authorization": None})
         except Exception:
             return None
         if reply.status_code != 200 or not reply.content or len(reply.content) > limit:
@@ -174,7 +184,11 @@ def ask(client, conversation_id, text, model):
         "client_send_id": str(uuid.uuid4()),
         "conversation_id": conversation_id,
     }
-    answer = client.post("/mono/conversation", body, "发送", state="notStarted")
+    # Once this request is handed to the network nobody can tell from here whether Flow Music
+    # took it: a timeout, a reset, a 429 or a 500 may all follow a prompt that did arrive. Every
+    # one of them is reported as `unknown`, so the caller never resends and pays twice. Only a
+    # refused token (401/403) still raises Stale, which means the request was not taken.
+    answer = client.asking("/mono/conversation", body, "发送")
     job = answer.get("job_id") if isinstance(answer, dict) else None
     if not isinstance(job, str) or not job:
         raise failed("API_CHANGED", "Flow Music 没有给出任务编号。", "unknown")

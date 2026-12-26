@@ -40,6 +40,8 @@ const script = `
     if (how === 'BROKE') return error('CREDITS_EXHAUSTED', 'notStarted', '只剩 1 个积分');
     if (how === 'EARLY') return error('LOGIN_REQUIRED', 'notStarted', 'x');
     if (how === 'CRASH') process.exit(1);
+    // Stops with the balance read and the prompt not yet sent: the stretch held one at a time.
+    if (how === 'HOLDSEND') while (!fs.existsSync(path.join(home, 'go-' + request.accountId))) await new Promise(r => setTimeout(r, 15));
     // Spaced out on purpose: the reader must not depend on how the worker spells the line.
     if (request.action === 'create') process.stdout.write('{"event": "submitted", "conversationId": "conv-1"}' + '\\n');
     if (how === 'HOLD') while (!fs.existsSync(path.join(home, 'go-' + request.accountId))) await new Promise(r => setTimeout(r, 15));
@@ -312,14 +314,14 @@ test('the allowance listing gives real numbers, read from Flow Music', async t =
   const [tool] = f.tools;
   f.credits('a', 10520);
   f.credits('b', 30525);
-  await tool.refreshQuota();
+  await tool.poolQuota();
   assert.deepEqual(tool.poolAccounts().map(row => [row.id, row.credits, row.tier]),
     [['a', 10520, 'plus'], ['b', 30525, 'plus']]);
   assert.deepEqual(tool.poolAccounts()[0].lastRefills, { 'daily-free': { at: '2026-12-26T04:19:19Z', credits: 30 } });
   assert.match(tool.poolAccounts()[0].observedAt, /^\d{4}-\d{2}-\d{2} /);
   // Read again at once: the figure is still current, so the worker is not run a second time.
   const asked = f.requests().length;
-  await tool.refreshQuota();
+  await tool.poolQuota();
   assert.equal(f.requests().length, asked);
   // An account never read says so rather than showing a made-up number.
   const other = fixture(t, ['a']);
@@ -338,4 +340,19 @@ test('Flow Music never waits for the Google account, and never holds it up', asy
   assert.equal(f.tasks.getTask(held.id).status, 'running');
   f.go('a');
   assert.equal((await f.done(held)).status, 'succeeded');
+});
+
+test('two songs on one account do not read the same credits and both send', async t => {
+  const f = fixture(t, ['a']);
+  // The worker reads the balance and sends in one breath. This one stops before it says it has
+  // sent, so a second request on the same account must wait rather than read the same number.
+  const held = await f.sing('a=HOLDSEND 慢歌');
+  await f.until(() => f.tasks.getTask(held.id).status === 'running');
+  const beside = await f.sing('a=OK 快歌');
+  await delay(80);
+  assert.equal(f.requests().filter(one => one.action === 'create').length, 1,
+    '第一首还没说出已发送，第二首不该同时在读余额');
+  f.go('a');
+  assert.equal((await f.done(held)).status, 'succeeded');
+  assert.equal((await f.done(beside)).status, 'succeeded');
 });

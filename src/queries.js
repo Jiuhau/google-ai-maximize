@@ -9,6 +9,8 @@ import { describeIssues } from './refusals.js';
 import { unfinished } from './task-state.js';
 
 const maxWaitSeconds = 60; // Under the bridge's 75 s for one call and Codex's 90 s.
+// How long the pools that read a real figure are given, all told, inside one allowance query.
+const readQuotaMs = 20_000;
 const poolIds = ['gemini', 'aistudio', 'aimode', 'flowmusic'];
 // The pools that publish a real figure of their own.
 const counted = new Set(['gemini', 'flowmusic']);
@@ -84,29 +86,35 @@ export function createQueries({ getTask, store, gemini }, { pollMs = 500, freshW
     }
   }
 
-  // The pools that keep their own records: what those say, as in the `tools` command. One that can
-  // read a real figure reads it first, so that nobody plans a large job on an old note.
-  async function recordedAccounts(catalog, pool, signal) {
+  // The pools that keep their own records: what those say, as in the `tools` command. A pool that
+  // can read a real figure is asked for a fresh one, which costs no quota — but only while it is
+  // switched on, and only for as long as one call may take: a reading that drags on must not take
+  // the other pools' answers down with it.
+  async function recordedAccounts(catalog, pool, enabled, signal) {
     const tools = catalog.tools.filter(row => row.pool === pool).map(row => store.getTool(row.id));
-    const refresh = tools.map(tool => tool.refreshQuota).find(Boolean);
-    if (refresh) {
-      try { await refresh(signal); } catch { /* The listing says when it was last read. */ }
+    const read = enabled && counted.has(pool) && tools.map(tool => tool?.poolQuota).find(Boolean);
+    let rows;
+    let note;
+    if (read) {
+      const budget = AbortSignal.any([AbortSignal.timeout(readQuotaMs), ...(signal ? [signal] : [])]);
+      try { rows = await read(budget); } catch { note = '这次没读到剩余额度，下面是上一次读到的'; }
     }
-    const status = tools.map(tool => tool.poolAccounts).find(Boolean);
-    return { accounts: (status?.() ?? []).map(({ id, enabled, ...rest }) => ({
-      accountId: id, enabled, resting: Boolean(rest.quotaExhausted || rest.paused), ...rest,
-    })) };
+    rows ??= tools.map(tool => tool?.poolAccounts).find(Boolean)?.() ?? [];
+    return { accounts: rows.map(({ id, enabled: on, ...rest }) => ({
+      accountId: id, enabled: on, resting: Boolean(rest.quotaExhausted || rest.paused || rest.picturesExhausted), ...rest,
+    })), note };
   }
 
   async function quota({ pool, accountId }, signal) {
     const catalog = store.describe();
     const pools = {};
     for (const id of pool ? [pool] : poolIds) {
-      const { accounts, note } = id === 'gemini' ? await geminiAccounts(signal) : await recordedAccounts(catalog, id, signal);
+      const on = catalog.pools.find(item => item.id === id)?.enabled === true;
+      const { accounts, note } = id === 'gemini' ? await geminiAccounts(signal) : await recordedAccounts(catalog, id, on, signal);
       const shown = accountId === undefined ? accounts : accounts.filter(account => account.accountId === accountId);
       const empty = accountId === undefined ? '没有开通账号' : '这个池里没有这个账号';
       pools[id] = {
-        enabled: catalog.pools.find(item => item.id === id)?.enabled === true,
+        enabled: on,
         ...(!counted.has(id) && { remaining: noNumbers }),
         accounts: shown,
         ...((note || !shown.length) && { note: note ?? empty }),
