@@ -1,0 +1,437 @@
+// The Flow pool: videos and pictures made with the subscription's Google Flow credits.
+// Credits are read straight over HTTP (direct/flow_read.py); generating works the page in the
+// account's dedicated browser (direct/flow.py), because Flow wants a token its own script
+// computes. See docs/flow.md.
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
+import { localTime } from './aistudio-accounts.js';
+import { inspectImage } from './aistudio-image.js';
+import { flowAccounts, flowStatus, freshMs, noteBalance, notePictures, picturesUntil, savedBalance, tierOf } from './flow-accounts.js';
+import { environmentKeys, recordTiming } from './gemini/direct.js';
+import { inspectMedia } from './gemini/features/media-bytes.js';
+import { stagedBytes, withStage } from './gemini/direct/media.js';
+import { refusal } from './refusals.js';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const worker = join(root, 'direct', 'flow.py');
+const reader = join(root, 'direct', 'flow_read.py');
+const outputLimit = 8 * 1024 * 1024;
+// The worker's own limits: a minute for the page, 4 for the agent to answer, 15 to generate and
+// 3 to download each piece. This only ends a worker that hangs.
+const budgetMs = 30 * 60_000;
+const readBudgetMs = 3 * 60_000;
+const fileLimit = 1024 ** 3;
+
+export const videoModels = ['omni-1.2-flash', 'veo-3.1-lite'];
+export const imageModels = ['nano-banana-3', 'nano-banana-2.1', 'nano-banana-2-lite'];
+const ratios = ['16:9', '9:16'];
+const imageRatios = ['8:1', '4:1', '21:9', '16:9', '3:2', '4:3', '5:4', '1:8', '1:4', '9:16', '2:3', '3:4', '4:5', '1:1'];
+const resolutions = ['360p', '720p'];
+const imageResolutions = ['1K', '2K'];
+// Lengths over 10 seconds are offered to Ultra plans only (price table, 2026-12-26).
+export const ultraSeconds = 11;
+const maxSeconds = 15;
+const defaultSeconds = 5;
+const defaultCap = 30;
+
+// The length and resolution as they will be asked for. Veo Lite has neither: its page decides,
+// and a setting that cannot take effect is not accepted.
+export function settings(input) {
+  if (input.model === 'veo-3.1-lite') return { model: input.model, count: input.count };
+  return { model: input.model, count: input.count,
+    durationSeconds: input.durationSeconds ?? defaultSeconds, resolution: input.resolution ?? '360p' };
+}
+
+// What Flow's own price table says one video costs (read 2026-12-26; the page has the last word,
+// and this is only used to turn a request down before it is sent).
+const perSecond = { '360p': 1, '720p': 3 };
+export function priceOf(input, tier) {
+  const { model, durationSeconds, resolution, count } = settings(input);
+  const one = model === 'veo-3.1-lite' ? (tier === 'ultra' ? 5 : 10)
+    // Beyond 10 seconds the table charges twice the ten-second price.
+    : perSecond[resolution] * Math.min(durationSeconds, 10) * (durationSeconds > 10 ? 2 : 1);
+  return one * count;
+}
+
+const filled = value => value.trim().length > 0;
+const requestId = z.string().min(1).max(128).refine(filled, '不能为空白')
+  .describe('全局唯一，只有重试同一请求时沿用');
+const accountId = z.string().min(1).optional().describe('指定账号。指定了就只用它，不换号');
+
+const videoSchema = z.strictObject({
+  prompt: z.string().min(1).max(10_000).refine(filled, '不能为空白').describe('视频内容，镜头和声音也写在这里'),
+  model: z.enum(videoModels).default(videoModels[0]),
+  durationSeconds: z.number().int().min(3).max(maxSeconds).optional()
+    .describe(`时长（秒），3 到 ${maxSeconds}，不填 ${defaultSeconds}；${ultraSeconds} 秒起只有 Ultra 账号能用。veo-3.1-lite 不收这一项`),
+  resolution: z.enum(resolutions).optional().describe('分辨率，不填 360p。veo-3.1-lite 不收这一项'),
+  aspectRatio: z.enum(ratios).default('16:9').describe('宽:高'),
+  count: z.number().int().min(1).max(4).default(1).describe('这次生成几段，1 到 4'),
+  maxCredits: z.number().int().min(1).max(2000).default(defaultCap)
+    .describe(`最多花多少点。Flow 自己算出的点数超过它就不批准，不花点；不填是 ${defaultCap}`),
+  accountId,
+  requestId,
+}).superRefine((input, context) => {
+  if (input.model !== 'veo-3.1-lite') return;
+  for (const name of ['durationSeconds', 'resolution']) {
+    if (input[name] !== undefined) {
+      context.addIssue({ code: 'custom', path: [name], message: 'veo-3.1-lite 的时长和分辨率由网页自己定，不能指定' });
+    }
+  }
+});
+
+const imageSchema = z.strictObject({
+  prompt: z.string().min(1).max(10_000).refine(filled, '不能为空白').describe('画面内容'),
+  model: z.enum(imageModels).default(imageModels[0]),
+  aspectRatio: z.enum(imageRatios).default('16:9').describe('宽:高'),
+  resolution: z.enum(imageResolutions).default('1K').describe('分辨率'),
+  thinking: z.enum(['low', 'medium', 'high']).optional().describe('思考等级，不填用页面上的默认档'),
+  accountId,
+  requestId,
+});
+
+const reasons = {
+  LOGIN_REQUIRED: '专用浏览器里的登录已失效，请运行 direct-check.cmd --login 重新登录。',
+  ACCOUNT_BUSY: '该账号的专用浏览器或会话正在被别的程序使用，稍后再试。',
+  BROWSER_UNAVAILABLE: '专用浏览器没能打开。',
+  INVALID_PROFILE: '专用浏览器目录无效，请检查账号配置。',
+  INVALID_PROXY: '代理地址无效，请检查 GAM_PROXY。',
+  INVALID_REQUEST: '请求内容无效。',
+  NOT_INSTALLED: '缺少 Python 环境，请运行 uv sync --frozen --project direct --python 3.13。',
+  CONSENT_REQUIRED: 'Flow 弹出了需要账号本人处理的窗口，服务不代点。',
+  PAGE_CHANGED: 'Flow 页面和预期不一样，可能改版了。',
+  VERIFICATION_REQUIRED: 'Google 要求人机验证，需要本人在专用浏览器里处理。',
+  UNSUPPORTED_SETTING: 'Flow 的设置面板里没有所选的项，或没能切过去。',
+  FLOW_TIER_REQUIRED: '这个参数只有 Ultra 账号能用。',
+  FLOW_CREDITS_EXHAUSTED: 'Flow 点数不够。',
+  FLOW_COST_TOO_HIGH: '这次要花的点数超过了 maxCredits。',
+  FLOW_PARAMS_MISMATCH: 'Flow 复述的参数和请求对不上，没有批准。',
+  FLOW_NO_CONFIRMATION: 'Flow 没有弹出花点确认框。',
+  FLOW_CONFIRM_OFF: 'Flow 这个项目的“生成前先确认”被关掉了。',
+  FLOW_IMAGE_QUOTA_EXHAUSTED: 'Flow 今天的图片额度用完了。',
+  FLOW_REFUSED: 'Flow 不肯生成这个内容。',
+  FLOW_ERROR: 'Flow 报错，没有给出成品。',
+  FLOW_TIMEOUT: '已批准，到时限还没有生成完。',
+  FLOW_UNCONFIRMED: '按了批准，但没能确认结果。',
+  DOWNLOAD_FAILED: '成品已经生成，但没能下载保存。',
+  READ_FAILED: '没能读到 Flow 的点数，可以稍后再试。',
+  BINDING_CHANGED: '专用浏览器里登录的账号和原来登记的不一致。',
+  WORKER_TIMEOUT: '操作网页的进程中断或超时。',
+  WORKER_ERROR: '操作网页的进程出错。',
+};
+const states = {
+  notStarted: '没有发送，不花点。',
+  completed: '已经发送过一次，服务不会自动重发。',
+  unknown: '可能已经花了点，结果没有拿到。服务不会自动重发；成品可能在这个账号 Flow 的项目里。',
+};
+
+export class FlowError extends Error {
+  constructor(code, remoteState, detail, note = '') {
+    const known = Object.hasOwn(reasons, code) ? code : 'WORKER_ERROR';
+    const words = typeof detail === 'string' && detail.trim() ? `页面情况：${detail.trim().slice(0, 300)} ` : '';
+    super(`${known}: ${reasons[known]}${words}${note}${states[remoteState]}`);
+    this.code = known;
+    this.detail = detail;
+    this.remoteState = remoteState;
+    this.statusCode = remoteState === 'unknown' ? 409 : 503;
+  }
+}
+
+// The next midnight in Pacific time, where Google resets its daily allowances.
+function nextPacificDay(now = Date.now()) {
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hourCycle: 'h23',
+    hour: 'numeric', minute: 'numeric', second: 'numeric' }).formatToParts(now);
+  const value = type => Number(parts.find(item => item.type === type).value);
+  return now + (86_400 - (value('hour') * 3600 + value('minute') * 60 + value('second'))) * 1000;
+}
+
+const longVideo = input => (settings(input).durationSeconds ?? 0) >= ultraSeconds;
+
+const isBalance = result => typeof result?.credits === 'number' && typeof result.tier === 'string';
+const isWork = result => Array.isArray(result?.files) && result.files.length > 0 && Array.isArray(result.pieces);
+
+function parseReply(line, accepts) {
+  const reply = JSON.parse(line);
+  if (reply.ok === true && accepts(reply.result)) return reply;
+  if (reply.ok === false && Object.hasOwn(states, reply.error?.remoteState)) return reply;
+  throw new Error();
+}
+
+// One call, one process, speaking the same protocol as direct/aistudio.py.
+function runWorker(home, script, request, accepts, signal, spawnProcess, onSubmitted) {
+  return new Promise((resolveResult, reject) => {
+    let submitted = false;
+    const fail = (code, state = submitted ? 'unknown' : 'notStarted', detail) =>
+      reject(new FlowError(code, state, detail));
+    const python = process.env.GAM_DIRECT_PYTHON || join(root, 'direct', '.venv', 'Scripts', 'python.exe');
+    if (spawnProcess === spawn && !existsSync(python)) return fail('NOT_INSTALLED');
+    if (signal.aborted) return fail('WORKER_TIMEOUT');
+    let child;
+    try {
+      child = spawnProcess(python, ['-I', script], {
+        cwd: root, windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'ignore'],
+        env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => environmentKeys.test(key))),
+          GAM_HOME: resolve(home), PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+      });
+    } catch { return fail('NOT_INSTALLED'); }
+    const chunks = [];
+    let size = 0;
+    let stopped;
+    const stop = code => { stopped ??= code; child.kill(); };
+    const abort = () => stop('WORKER_TIMEOUT');
+    signal.addEventListener('abort', abort, { once: true });
+    child.stdout.on('data', chunk => {
+      size += chunk.length;
+      if (size > outputLimit) return stop('WORKER_ERROR');
+      chunks.push(chunk);
+      if (!submitted && Buffer.concat(chunks).toString('utf8').startsWith('{"event":"submitted"}\n')) {
+        submitted = true;
+        try { onSubmitted?.(); } catch { /* Only costs the note. */ }
+      }
+    });
+    child.stdin.on('error', () => stop('WORKER_ERROR'));
+    child.on('error', () => stop('NOT_INSTALLED'));
+    child.once('close', () => {
+      signal.removeEventListener('abort', abort);
+      if (stopped) return fail(stopped);
+      let reply;
+      try { reply = parseReply(Buffer.concat(chunks).toString('utf8').trimEnd().split('\n').at(-1), accepts); }
+      catch { return fail('WORKER_ERROR'); }
+      if (reply.ok) return resolveResult(reply.result);
+      const { code, remoteState, message } = reply.error;
+      // Once the spend is approved nobody may say it never was: that would allow a second one.
+      fail(code, submitted && remoteState === 'notStarted' ? 'unknown' : remoteState, message);
+    });
+    child.stdin.end(JSON.stringify(request) + '\n', 'utf8');
+  });
+}
+
+export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs } = {}) {
+  // The last reading of each account, so that a listing and a request a moment apart read once.
+  const recent = new Map();
+
+  async function readBalance(id, { signal, force = false } = {}) {
+    const held = recent.get(id);
+    if (!force && held && held.at + freshMs > Date.now()) return held.promise;
+    const promise = runWorker(home, reader, { action: 'balance', accountId: id }, isBalance,
+      AbortSignal.any([AbortSignal.timeout(readBudgetMs), ...(signal ? [signal] : [])]), spawnProcess)
+      .then(balance => {
+        noteBalance(home, id, balance);
+        return balance;
+      });
+    promise.catch(() => { if (recent.get(id)?.promise === promise) recent.delete(id); });
+    recent.set(id, { at: Date.now(), promise });
+    return promise;
+  }
+
+  function unavailable() {
+    const ids = flowAccounts(home);
+    if (!ids.length) return 'Flow 未开通：运行 node src/accounts-cli.js flow-on <账号别名...>';
+    if (!ids.some(id => gemini.dedicated(id))) return `Flow 指定的账号 ${ids.join('、')} 不存在、已停用或不是直连账号`;
+  }
+
+  // Which accounts may take this request, in order, going by the last reading of each.
+  function accounts(input, pictures) {
+    const ids = flowAccounts(home);
+    if (input.accountId !== undefined) return [input.accountId];
+    if (ids.length < 2) return ids;
+    return ids.filter(id => gemini.dedicated(id) && (pictures ? !picturesUntil(home, id) : fits(id, input)));
+  }
+
+  // A length over ten seconds is an Ultra setting; an account whose plan is not known yet is
+  // tried all the same, and the page has the last word.
+  const fits = (id, input) => !longVideo(input) || tierOf(home, id) !== 'pro';
+
+  function bind(input, pictures) {
+    const reason = unavailable();
+    if (reason) throw refusal(404, reason);
+    const ids = flowAccounts(home);
+    if (input.accountId !== undefined && !ids.includes(input.accountId)) {
+      throw refusal(404, `Flow 只开通了账号 ${ids.join('、')}`);
+    }
+    if (input.accountId !== undefined && !gemini.dedicated(input.accountId)) {
+      throw refusal(404, `Flow 指定的账号 ${input.accountId} 不存在、已停用或不是直连账号`);
+    }
+    const [id] = accounts(input, pictures);
+    if (id) return id;
+    if (pictures) {
+      const used = ids.map(one => [one, picturesUntil(home, one)]).filter(([, until]) => until);
+      throw new FlowError('FLOW_IMAGE_QUOTA_EXHAUSTED', 'notStarted', undefined,
+        `${used.map(([one, until]) => `${one} 预计 ${localTime(until)} 恢复`).join('；')}。`);
+    }
+    throw new FlowError('FLOW_TIER_REQUIRED', 'notStarted', undefined,
+      `${settings(input).durationSeconds} 秒的视频只有 Ultra 账号能做，开通的账号里没有。`);
+  }
+
+  // Everything that can be settled before a single credit is at stake.
+  async function guard(input, accountId, signal) {
+    let balance;
+    try {
+      balance = await readBalance(accountId, { signal, force: true });
+    } catch (error) {
+      // Without a number there is no way to tell whether this would overspend.
+      throw error instanceof FlowError ? error : new FlowError('READ_FAILED', 'notStarted');
+    }
+    if (longVideo(input) && balance.tier !== 'ultra') {
+      throw new FlowError('FLOW_TIER_REQUIRED', 'notStarted', undefined,
+        `${accountId} 是 ${balance.tier} 档，做不了 ${settings(input).durationSeconds} 秒的视频，未发送。`);
+    }
+    const wanted = priceOf(input, balance.tier);
+    if (wanted > input.maxCredits) {
+      throw new FlowError('FLOW_COST_TOO_HIGH', 'notStarted', undefined,
+        `按 Flow 的价目表这次约 ${wanted} 点，超过 maxCredits ${input.maxCredits}，未发送。`);
+    }
+    if (balance.credits < wanted) {
+      throw new FlowError('FLOW_CREDITS_EXHAUSTED', 'notStarted', undefined,
+        `${accountId} 还剩 ${balance.credits} 点，这次约要 ${wanted} 点`
+        + `${balance.refreshAt ? `，${localTime(balance.refreshAt * 1000)} 恢复` : ''}，未发送。`);
+    }
+    return { balance, wanted };
+  }
+
+  async function send(request, context, accountId, action) {
+    const startedAt = Date.now();
+    let started = false;
+    try {
+      return await gemini.occupy(accountId, () => {
+        context.assertEnabled?.();
+        // It may have waited for hours: the pool can be off or on other accounts by now.
+        if (!gemini.dedicated(accountId) || !flowAccounts(home).includes(accountId)) {
+          throw Object.assign(new Error('Flow 已关闭或换了账号，没有发送。'), { statusCode: 409 });
+        }
+        started = true;
+        return runWorker(home, worker, { accountId, ...request }, isWork,
+          AbortSignal.any([AbortSignal.timeout(timeoutMs ?? budgetMs), ...(context.signal ? [context.signal] : [])]),
+          spawnProcess,
+          () => context.onProgress?.({ submittedAt: new Date().toISOString(), sentTo: accountId }));
+      });
+    } catch (error) {
+      // Without a worker nothing can have been sent.
+      throw started ? error : Object.assign(error, { remoteState: 'notStarted' });
+    } finally {
+      if (started) recordTiming(home, { at: new Date(startedAt).toISOString(), accountId, action,
+        model: request.model, totalMs: Date.now() - startedAt });
+    }
+  }
+
+  // What the account had before and after, so the result says what this really cost.
+  async function charged(accountId, before, signal) {
+    try {
+      const after = await readBalance(accountId, { signal, force: true });
+      return { creditsBefore: before.credits, creditsAfter: after.credits,
+        creditsCharged: Math.max(0, Math.round((before.credits - after.credits) * 1000) / 1000),
+        ...(after.refreshAt && { creditsRefreshAt: new Date(after.refreshAt * 1000).toISOString() }) };
+    } catch {
+      // The work is done and saved; an unreadable balance only costs the accounting.
+      return { creditsBefore: before.credits, creditsAfter: null, creditsCharged: null };
+    }
+  }
+
+  const common = { pool: 'flow', unavailable,
+    poolAccounts: () => flowStatus(home, id => Boolean(gemini.dedicated(id))),
+    async poolQuota(signal) {
+      const ids = flowAccounts(home).filter(id => gemini.dedicated(id));
+      await Promise.allSettled(ids.map(id => readBalance(id, { signal })));
+      return flowStatus(home, id => Boolean(gemini.dedicated(id)));
+    } };
+
+  const video = {
+    ...common,
+    name: 'flow.video',
+    group: '创作',
+    description: '用订阅在 Google Flow 的点数生成视频，可选模型、时长、分辨率、比例和段数，必有花点确认和上限保护；'
+      + '和 Gemini 网页版、AI Studio 的额度分开算，点数能查到实数。',
+    inputSchema: videoSchema,
+    accounts: input => accounts(input, false),
+    bind: input => bind(input, false),
+    execute(input, context) {
+      const { prompt, aspectRatio, maxCredits } = input;
+      return withStage(home, async stage => {
+        const { balance } = await guard(input, context.accountId, context.signal);
+        const result = await send({ action: 'video', prompt, aspectRatio, maxCredits,
+          ...settings(input), stagingDir: stage }, context, context.accountId, 'flow-video');
+        const artifacts = result.files.map((file, index) => {
+          const bytes = stagedBytes(stage, file, fileLimit);
+          if (!bytes) throw new FlowError('DOWNLOAD_FAILED', 'completed');
+          let path;
+          try { path = context.writeArtifact(file.name, bytes); } catch { throw new FlowError('DOWNLOAD_FAILED', 'completed'); }
+          return { path, filename: file.name, mimeType: 'video/mp4', sizeBytes: bytes.length,
+            ...result.pieces[index], ...measure(bytes) };
+        });
+        return { ...describe(result), accountId: context.accountId, artifacts,
+          ...await charged(context.accountId, balance, context.signal) };
+      });
+    },
+  };
+
+  const image = {
+    ...common,
+    name: 'flow.image',
+    group: '创作',
+    description: 'Flow 里作图：走 Flow 单独的每日图片额度，不花 Flow 点数，可选模型、比例、分辨率和思考等级。'
+      + '和 gemini.image、aistudio.image 是三份不同的额度。',
+    inputSchema: imageSchema,
+    accounts: input => accounts(input, true),
+    bind: input => bind(input, true),
+    execute(input, context) {
+      const { prompt, model, aspectRatio, resolution, thinking } = input;
+      return withStage(home, async stage => {
+        const before = await readBalance(context.accountId, { signal: context.signal, force: true })
+          .catch(() => ({ credits: null }));
+        let result;
+        try {
+          result = await send({ action: 'image', prompt, model, aspectRatio, resolution, count: 1,
+            ...(thinking && { thinking }), stagingDir: stage }, context, context.accountId, 'flow-image');
+        } catch (error) {
+          if (error?.code === 'FLOW_IMAGE_QUOTA_EXHAUSTED') {
+            notePictures(home, context.accountId, error.detail, nextPacificDay());
+          }
+          throw error;
+        }
+        const artifacts = result.files.map((file, index) => {
+          const bytes = stagedBytes(stage, file, fileLimit);
+          const picture = bytes && inspectImage(bytes);
+          if (!picture) throw new FlowError('DOWNLOAD_FAILED', 'completed');
+          let path;
+          try { path = context.writeArtifact(file.name, bytes); } catch { throw new FlowError('DOWNLOAD_FAILED', 'completed'); }
+          return { path, filename: file.name, sizeBytes: bytes.length, ...result.pieces[index], ...picture };
+        });
+        return { ...describe(result), accountId: context.accountId, artifacts,
+          ...(before.credits !== null && await charged(context.accountId, before, context.signal)) };
+      });
+    },
+  };
+
+  return [video, image];
+}
+
+// What the worker saw, without the file bookkeeping.
+function describe({ projectId, count, generationSeconds, creditsQuoted, creditsReceipt, agentSummary, confirmText }) {
+  return { projectId, count, generationSeconds,
+    ...(creditsQuoted !== undefined && { creditsQuoted }),
+    ...(creditsReceipt !== undefined && { creditsReceipt }),
+    ...(agentSummary && { agentSummary }), ...(confirmText && { confirmText }) };
+}
+
+// The file without its pictures and sound: enough to read the size and length of any video.
+function outline(bytes) {
+  const parts = [];
+  for (let at = 0; at < bytes.length;) {
+    let size = bytes.readUInt32BE(at);
+    if (size === 1) size = Number(bytes.readBigUInt64BE(at + 8));
+    if (size < 8 || at + size > bytes.length) throw new Error('Not an MP4 file.');
+    parts.push(bytes.toString('latin1', at + 4, at + 8) === 'mdat' ? Buffer.from('\0\0\0\x09mdat\0', 'latin1') : bytes.subarray(at, at + size));
+    at += size;
+  }
+  return Buffer.concat(parts);
+}
+
+// Paid for and saved: a file that cannot be read through costs only these.
+function measure(bytes) {
+  try {
+    const { durationMs, width, height, hasAudio } = inspectMedia(outline(bytes), 'video');
+    return { format: 'mp4', durationMs, width, height, hasAudio };
+  } catch { return { format: 'mp4', durationMs: null, width: null, height: null, hasAudio: null }; }
+}
