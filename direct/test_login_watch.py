@@ -23,6 +23,18 @@ class SessionWatch(unittest.TestCase):
         self.assertEqual(status(200, body=")]}'\n[]", pool="aimode"), "loginRequired")
         self.assertEqual(status(200, body=")]}'\n[[]]", pool="aimode"), "ok")
 
+    def test_flow_login_link_is_not_an_expiration_signal(self):
+        for body in ("Error", "Verify you are human", "请完成验证", "Welcome"):
+            page = SimpleNamespace(status_code=200, headers={},
+                                   text=body + '<a href="https://accounts.google.com/ServiceLogin">Sign in</a>')
+            self.assertEqual(watch.google_status("flow", page, None), "unknown")
+        redirect = SimpleNamespace(status_code=302, headers={"location": "https://accounts.google.com/ServiceLogin"})
+        self.assertEqual(watch.google_status("flow", redirect, None), "loginRequired")
+        redirect.headers["location"] = "https://accounts.google.com/signin/v2/challenge"
+        self.assertEqual(watch.google_status("flow", redirect, None), "unknown")
+        page.text = '<title>Verify</title>{"oPEP7c":"fake@example.invalid"}'
+        self.assertEqual(watch.google_status("flow", page, watch.digest("fake@example.invalid")), "unknown")
+
     def test_network_and_expired_short_token_do_not_trigger_login(self):
         with patch.object(watch, "Vault") as vault, patch.object(watch, "probe", side_effect=TimeoutError):
             vault.return_value.load.return_value = {"sid": "fake"}

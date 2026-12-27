@@ -63,20 +63,38 @@ def confirmed(parts, receipt, clip):
     seconds = wanted["remix_duration_s"]
     if not all(type(n) in (int, float) and math.isfinite(n) for n in (start, end)) or not 0 <= start < end:
         raise mismatch
+    duration = clip.get("duration")
+    if not isinstance(duration, dict) or duration.get("status", "completed") != "completed":
+        raise mismatch
+    raw = duration.get("value")
+    if type(raw) not in (float, int, str):
+        raise mismatch
+    try:
+        length = float(raw)
+    except (ValueError, OverflowError):
+        raise mismatch from None
+    # Waveform selection and duration are rounded independently. Allow a
+    # tenth of a second at the boundary, never a missing stretch of audio.
+    if not math.isfinite(length) or length <= 0 or start >= length or end > length + .1:
+        raise mismatch
     if mode == "extend":
         if not (max(0, requested["start_s"] - 2) <= start <= seconds < end
-                and abs(end - requested["end_s"]) <= 2 and float(clip["duration"]["value"]) > seconds):
+                and abs(end - requested["end_s"]) <= 2 and length > seconds and abs(length - end) <= .5):
             raise mismatch
-    elif (start, end) != (requested["start_s"], requested["end_s"]):
+    elif abs(length - seconds) > .1 or (start, end) != (requested["start_s"], requested["end_s"]):
         raise mismatch
     return {"operation": mode, "startSeconds": start, "endSeconds": end,
             "sourceDurationSeconds": seconds, "requestedRegion": requested}
 
 
-def verify(client, conversation, parts, clip_id):
+def verify(client, conversation, parts, clip_id, ready_seconds=None):
     body = client.get(f"/mono/conversations/{conversation}?limit=80", "核对编辑回执")
     forms = [part.get("args") for message in body["messages"] for part in message.get("parts") or []
              if part.get("part_kind") == "tool-call" and part.get("tool_name") == "synthetic__compose_form_edited"]
     found = client.post("/clips", {"clip_ids": [clip_id]}, "核对成品区间", state="unknown")
     clip = found["clips"][clip_id]
-    return confirmed(parts, forms[0] if len(forms) == 1 and clip.get("id") == clip_id else None, clip)
+    receipt = forms[0] if len(forms) == 1 and clip.get("id") == clip_id else None
+    result = confirmed(parts, receipt, clip)
+    if ready_seconds is not None:
+        confirmed(parts, receipt, {**clip, "duration": {"value": ready_seconds}})
+    return result

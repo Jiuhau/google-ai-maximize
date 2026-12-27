@@ -285,7 +285,7 @@ def create(access, request, announce):
                   "creditsSpent": spent, "creditsLeft": after["credits"],
                   "lastRefills": after["lastRefills"], **({} if settled else {"creditsSettled": False})}
         if edit:
-            common["edit"] = edits.verify(client, conversation, parts, ready[0]["clipId"])
+            common["edit"] = edits.verify(client, conversation, parts, ready[0]["clipId"], ready[0]["durationSeconds"])
         if remix:
             common.update(sourceClipId=request["clipId"], tokensBefore=before["tokens"],
                           tokensLeft=after["tokens"])

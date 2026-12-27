@@ -49,6 +49,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import aistudio
+from flow_confirmation import confirms_frames, confirms_material, total
 import dedicated_browser as browser
 from aistudio import BUTTON, EDIT, LINK, MENU_ITEM, TEXT, clean, find, has, opened, wait_for
 from submission_risk import ACTIVITY
@@ -111,8 +112,7 @@ ADD_TO_PROMPT = ("添加到提示", "Add to prompt")
 # What hands the piece in the editor to a conversation of the project, as material in the prompt.
 EDIT_IN_CHAT = ("Edit in chat", "在对话中编辑")
 
-COST = re.compile(r"要消耗\s*(\d+)\s*个点数|(\d+)\s*credits?\b", re.I)
-PIECES = re.compile(r"开始生成这\s*(\d+)\s*个|generate\s+(?:these\s+)?(\d+)\b", re.I)
+PIECES = re.compile(r"开始生成这\s*(\d+)\s*个|generate\s+(?:(?:these|this)\s+)?(\d+)\b", re.I)
 RECEIPT = re.compile(r"(\d+)\s*cr\b", re.I)
 DURATION_SHOWN = re.compile(r"\d{2}:\d{2}:\d{2}")
 # "4K 已高清重塑 · 消耗 50 个点数": what it enlarges to, and what the page says that costs.
@@ -695,26 +695,53 @@ def wants(request):
 def says(line, word):
     """Whether the line really names this word, and not the tail of a longer number: "13 秒"
     holds "3 秒", and a 13-second video is not a 3-second one."""
-    return re.search(r"(?<![0-9A-Za-z])" + re.escape(word), line) is not None
+    if word.endswith(" 秒"):
+        return re.search(r"(?<![\d.])" + word.split()[0] + r"\s*(?:秒|s(?:ec(?:ond)?s?)?\b)", line, re.I) is not None
+    return re.search(r"(?<![0-9A-Za-z])" + re.escape(word) + r"(?![0-9A-Za-z])", line, re.I) is not None
 
 
-def cost(line):
-    found = COST.search(line)
-    return int(found.group(1) or found.group(2))
+def approval_dialog(nodes):
+    """Bind the final line to exactly one active set of one-time approval options."""
+    rows = option_rows(nodes)
+    if (not awaiting_choice(nodes) or len(rows) not in (2, 3)
+            or rows[0].name not in APPROVE or rows[-1].name not in REJECT
+            or (len(rows) == 3 and rows[1].name not in ALWAYS)
+            or not rows[0].enabled or any(has(row, "selected") for row in rows)):
+        return None
+    chat = chat_slice(nodes)
+    index = next((i for i, node in enumerate(chat) if node is rows[0]), None)
+    if index is None:
+        return None
+    lines = turn_text(chat[:index])
+    # Some accessibility trees repeat each radio's own label as a child text.
+    if not lines or any(line not in (*APPROVE, *ALWAYS, *REJECT) for line in turn_text(chat[index:])):
+        return None
+    return lines, rows
 
 
-def confirms_frames(summary, mode):
-    """Only a positive, ordered assignment in the agent's own summary counts."""
-    line = re.sub(r"\s+", "", summary)
-    if re.search(r"不|无|没|仅|未|改用|参考|尝试|可能|建议|忽略|跳过|拒绝|取消|[?？]", line):
-        return False
-    roles = re.findall(r"首帧|起始帧|尾帧|结束帧|末帧", line)
-    expected = [("1一", "首帧|起始帧")]
-    if mode == "firstLast":
-        expected.append(("2二", "尾帧|结束帧|末帧"))
-    return len(roles) == len(expected) and all(
-        re.search(rf"第[{digits}]张(?:图片|图|附件)?(?:作为|用作|设为|是|为|做|当作|作)(?:{role})", line)
-        for digits, role in expected)
+def quote(window, nodes, before, unread, upscale=False):
+    dialog = approval_dialog(nodes)
+    if dialog:
+        lines, _ = dialog
+        if lines[-1] not in before:
+            current = [line for line in lines if line not in before]
+            price = total(current, upscale)
+            if price is not None:
+                return dialog, current, price
+    turn_down(window)
+    raise Failure("FLOW_COST_UNCLEAR", "确认选项前没有明确、唯一的本次总价，未批准。请在 Flow 核对报价。", unread)
+
+
+def approve(window, dialog, announce):
+    # window.press resolves its node against a fresh tree. Check that exact
+    # tree before announcing submission or allowing a click.
+    def choose(nodes):
+        current = approval_dialog(nodes)
+        if current != dialog:
+            return None
+        announce()
+        return current[1][0]
+    press(window, choose, "刚核对过报价的批准选项，请检查页面是否变化")
 
 
 def confirm_video(window, request, announce, before, unread="notStarted"):
@@ -749,19 +776,10 @@ def confirm_video(window, request, announce, before, unread="notStarted"):
     # what is left is the agent's answer. The page shows back what was typed, and that names
     # every setting and carries the caller's prompt: read as the agent's own, it would agree
     # with any request, and a prompt that says "1 credit" would set the price.
-    lines = [line for line in turn_text(nodes) if line not in before]
-    # The price is the last thing said before the choice, not the first line to mention a number.
-    question = next((line for line in reversed(lines) if COST.search(line)), None)
-    if not question:
-        raise Failure("PAGE_CHANGED", "Flow 的确认框里没有写要消耗多少点数。", unread)
-    quoted = {cost(line) for line in lines if COST.search(line)}
-    if len(quoted) > 1:
-        turn_down(window)
-        raise Failure("FLOW_COST_UNCLEAR",
-                      "Flow 这一轮说了不止一个点数（" + "、".join(str(one) for one in sorted(quoted))
-                      + "），分不清要花多少，没有批准，未花点。")
-    summary = next((line for line in reversed(lines[:lines.index(question)]) if len(line) > 6), "")
-    credits = cost(question)
+    dialog, lines, credits = quote(window, nodes, before, unread)
+    question = lines[-1]
+    summary = (" ".join(lines[:-1]) if request.get("referenceFiles")
+               else next((line for line in reversed(lines[:-1]) if len(line) > 6), ""))
     pieces = PIECES.search(question)
     count = int(pieces.group(1) or pieces.group(2)) if pieces else None
 
@@ -776,14 +794,9 @@ def confirm_video(window, request, announce, before, unread="notStarted"):
     # for, because then the price moves with it.
     if count != request["count"] and (count is not None or request["count"] > 1):
         missing.append(f"{request['count']} 个输出（它说 {count if count is not None else '没说'}）")
-    if request.get("referenceFiles") and request["model"] == "veo-3.1-lite" and not request.get("frameMode"):
-        if not re.search(r"(?<![0-9.])8\s*(?:秒|s\b)", summary) or "参考" not in summary:
-            turn_down(window)
-            raise Failure("FLOW_PARAMS_MISMATCH", "Veo 普通参考图只支持 8 秒，未核实用途和时长，未花点。请改用 Omni 或在网页指定。")
-    if request.get("frameMode") and (not summary or not confirms_frames(summary, request["frameMode"])
-                                     or summary in request["prompt"]):
+    if request.get("referenceFiles") and not confirms_material(summary, request):
         turn_down(window)
-        raise Failure("FLOW_PARAMS_MISMATCH", "智能体没有明确复述每张图的帧位置，未批准花点。请在 Flow 网页的帧模式指定。")
+        raise Failure("FLOW_PARAMS_MISMATCH", "智能体未明确确认参考图用途、帧位置或时长，未批准花点。请在 Flow 网页指定素材。")
     if missing:
         turn_down(window)
         raise Failure("FLOW_PARAMS_MISMATCH",
@@ -793,8 +806,7 @@ def confirm_video(window, request, announce, before, unread="notStarted"):
         raise Failure("FLOW_COST_TOO_HIGH",
                       f"Flow 说这次要花 {credits} 点，超过本次上限 {request['maxCredits']} 点，没有批准，未花点。")
 
-    announce()
-    press(window, by_name(RADIO, APPROVE), "批准")
+    approve(window, dialog, announce)
     if not wait_for(lambda: not awaiting_choice(window.nodes()), 20):
         raise Failure("FLOW_UNCONFIRMED", "按了批准，但确认框没有关上。", "unknown")
     return credits, summary, question
@@ -1042,15 +1054,15 @@ def enlarge(window, request, announce, stage, downloads):
     press(window, lambda n: next((x for x in menu_items(n) if clean(x.name) == label), None), f"{size} 高清重塑")
     # A question asked after the press is answered the same way as the agent's own.
     if wait_for(lambda: awaiting_choice(window.nodes()), 8):
-        asked = next((line for line in reversed(turn_text(window.nodes())) if COST.search(line)), None)
-        said = cost(asked) if asked else credits
+        dialog, _, said = quote(window, window.nodes(), turn_text(nodes), "unknown", upscale=True)
         if said > request["maxCredits"]:
             turn_down(window)
             raise Failure("FLOW_COST_TOO_HIGH",
                           f"Flow 又说这次要 {said} 点，超过本次上限 {request['maxCredits']} 点，没有批准，未花点。")
-        announce()
-        press(window, by_name(RADIO, APPROVE), "批准")
-        credits = said
+        if said != credits:
+            turn_down(window)
+            raise Failure("FLOW_COST_UNCLEAR", "确认总价和放大菜单价格不同，未批准。请在 Flow 核对。", "unknown")
+        approve(window, dialog, announce)
     saved = wait_for(lambda: quietly(lambda: arrived_file(downloads)), UPSCALE_SECONDS, every=1)
     if not saved:
         raise Failure("FLOW_TIMEOUT", "Flow 到时限还没有做完高清重塑，点可能已经扣了。", "unknown" if credits else "notStarted")

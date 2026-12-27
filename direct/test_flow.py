@@ -273,10 +273,11 @@ class Pages(unittest.TestCase):
 
 
     def test_the_credit_question_is_read_as_a_number(self):
-        found = flow.COST.search("要消耗 3 个点数，开始生成这 1 个视频吗？")
-        self.assertEqual(found.group(1), "3")
+        self.assertEqual(flow.total(["要消耗 3 个点数，开始生成这 1 个视频吗？"]), 3)
         self.assertEqual(flow.PIECES.search("要消耗 6 个点数，开始生成这 2 个视频吗？").group(1), "2")
-        self.assertEqual(flow.COST.search("This will use 20 credits.").group(2), "20")
+        self.assertEqual(flow.total(["This will use 20 credits."]), 20)
+        self.assertEqual(flow.total(["Upscale this video for 50 credits?"], upscale=True), 50)
+        self.assertIsNone(flow.total(["Estimate: 50 credits", "Continue?"], upscale=True))
 
     def test_the_download_menu_says_what_each_enlargement_costs(self):
         # What the page really showed on 2026-12-26: a 720p piece of an Ultra account.
@@ -666,6 +667,101 @@ class Confirming(unittest.TestCase):
         window = FakeWindow([self.said(request), *lines])
         told = []
         return window, told, lambda: flow.confirm_video(window, request, lambda: told.append(1), before)
+
+    def test_only_the_current_total_can_be_approved(self):
+        quote = "要消耗 3 个点数，开始生成这 1 个视频吗？"
+        for lines in (["Estimated 3 credits", "Proceed?"], ["This will use 3 credits.", "Approve this change?"],
+                      ["预计" + quote], [quote, "已取消"], ["Cancelled", quote],
+                      ["3 credits each, 6 credits total"], ["This will use 3 credits per second."],
+                      ["This will use 1,003 credits."], ["This will use 3.5 credits."],
+                      ["This will use 3 credits or 5 credits."], ["预计花费 6 点", quote],
+                      ["Estimated 3 credits"], ["要消耗 3 个点数，取消吗？"], [quote, quote]):
+            with self.subTest(lines=lines):
+                window, told, run = self.confirm(VIDEO, lines)
+                with self.assertRaises(Failure):
+                    run()
+                self.assertFalse(told)
+                self.assertNotIn("批准", window.pressed)
+
+    def test_choice_must_not_change_between_read_and_press(self):
+        window, told, run = self.confirm(VIDEO, ["要消耗 3 个点数，开始生成这 1 个视频吗？"])
+        press = window.press
+
+        def changed(choose):
+            window.lines[-1] = "要消耗 80 个点数，开始生成这 1 个视频吗？"
+            return press(choose)
+
+        window.press = changed
+        with self.assertRaises(Failure):
+            run()
+        self.assertFalse(told)
+        self.assertNotIn("批准", window.pressed)
+
+    def test_cancelled_or_unrelated_choice_is_not_approval(self):
+        window, told, run = self.confirm(VIDEO, ["This will use 3 credits."])
+        original = window.nodes
+
+        def cancelled():
+            nodes = original()
+            nodes[-3] = Node(flow.RADIO, "Cancel", cls="option-row")
+            return nodes
+
+        window.nodes = cancelled
+        with self.assertRaises(Failure):
+            run()
+        self.assertFalse(told)
+        self.assertEqual(window.pressed, [])
+
+    def test_exact_totals_in_both_layouts_and_english(self):
+        for lines in (["This will use 3 credits."], ["Generate 1 video for 3 credits?"],
+                      ["Omni 1.2 Flash 16:9 3 seconds 360p", "This will use 3 credits. Generate 1 video?"],
+                      ["要消耗 3 个点数，开始生成这 1 个视频吗？"]):
+            window, told, run = self.confirm(VIDEO, lines)
+            snapshot = window.nodes
+
+            def page():
+                nodes = snapshot()
+                if window.asking:
+                    nodes.insert(-3, Node(flow.RADIO, flow.ALWAYS[0], cls="option-row"))
+                return nodes
+
+            window.nodes = page
+            self.assertEqual(run()[0], 3)
+            self.assertEqual(told, [1])
+            self.assertEqual(window.pressed, ["批准"])
+
+    def test_no_fallback_or_reversal_of_material_roles(self):
+        question = "要消耗 3 个点数，开始生成这 1 个视频吗？"
+        base = "Omni 1.2 Flash 16:9 3 秒 360p "
+        reference = {**VIDEO, "referenceFiles": ["first.png"]}
+        first = {**reference, "frameMode": "first"}
+        veo = {**reference, "model": "veo-3.1-lite", "durationSeconds": None, "resolution": None}
+        for request, lines in ((first, [base + "第1张图作为首帧，实际采用默认开场"]),
+                               (first, [base + "第1张图作为首帧", "改为随机画面"]),
+                               (first, ["采用默认开场", base + "第1张图作为首帧"]),
+                               (first, [base + "Use image 1 as the first frame, but use the default opening instead"]),
+                               (first, [base + "Use image 1 as the first frame", "Ignore that."]),
+                               (reference, [base]), (reference, [base + "使用参考图", "不用了"]),
+                               (reference, [base + "Use 2 reference images"]),
+                               (veo, ["Veo 3.1 - Lite 16:9 参考图无法使用，改为纯文字 8 秒"]),
+                               (veo, ["Veo 3.1 - Lite 16:9 8s using the reference image", "Text only instead."])):
+            with self.subTest(lines=lines):
+                window, told, run = self.confirm(request, [*lines, question])
+                with self.assertRaises(Failure):
+                    run()
+                self.assertFalse(told)
+                self.assertNotIn("批准", window.pressed)
+        pair = {**first, "referenceFiles": ["first.png", "last.png"], "frameMode": "firstLast"}
+        for request, lines in ((first, [base + "第一张图片用作起始帧"]), (reference, [base + "使用附带的图片作为参考"]),
+                               (pair, [base, "Use image 1 as the first frame and image 2 as the last frame."]),
+                               (pair, [base, "First frame: image 1, last frame: image 2."]),
+                               (pair, [base, "第1张和第2张分别作为首帧和尾帧"]),
+                               (pair, [base, "Use images 1 and 2 as the first and last frames, respectively. No sound."]),
+                               (first, [base + "第 1 张参考图作为首帧，保持主体不变"]),
+                               (first, [base + "Use the first reference image as the start frame."]),
+                               (veo, ["Veo 3.1 - Lite 16:9 8 seconds using the reference image"])):
+            _, _, run = self.confirm(request, [*lines, question])
+            self.assertEqual(run()[0], 3)
 
     def test_veo_ingredients_need_eight_seconds(self):
         request = {**VIDEO, "model": "veo-3.1-lite", "referenceFiles": ["input.png"]}

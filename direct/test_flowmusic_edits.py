@@ -49,6 +49,37 @@ class EditPreparation(unittest.TestCase):
         with self.assertRaises(Failure):
             edits.confirmed(parts, receipt, clip)
 
+    def test_receipt_must_fit_the_finished_audio(self):
+        for mode, options in (("extend", {"add": 10}), ("replace", {"start": 3, "end": 7})):
+            parts = self.plan(mode, **options)
+            receipt = parts[0]["args"]
+            clip = dict(id="fake-new", operation=dict(source_clip_ids=["fake-source"],
+                                                       edit_regions=receipt["region_edits"]))
+            for duration in (None, True, 0, -1, "bad", float("nan"), float("inf"), 6,
+                             16 if mode == "extend" else 12, 40):
+                with self.subTest(mode=mode, duration=duration):
+                    clip["duration"] = {"status": "completed", "value": duration}
+                    with self.assertRaises(Failure) as caught:
+                        edits.confirmed(parts, receipt, clip)
+                    self.assertEqual(caught.exception.error["remoteState"], "unknown")
+            clip["duration"] = {"value": "25.46" if mode == "extend" else "15.5"}
+            self.assertEqual(edits.confirmed(parts, receipt, clip)["operation"], mode)
+            clip["duration"]["status"] = "running"
+            with self.assertRaises(Failure):
+                edits.confirmed(parts, receipt, clip)
+
+    def test_inconsistent_finished_durations_are_not_accepted(self):
+        parts = self.plan("extend", add=10)
+        receipt = parts[0]["args"]
+        self.client.get.return_value = {"messages": [{"parts": [parts[0]]}]}
+        clip = dict(id="fake-new", duration={"value": 25.52},
+                    operation=dict(source_clip_ids=["fake-source"], edit_regions=receipt["region_edits"]))
+        self.client.post.return_value = {"clips": {"fake-new": clip}}
+        with self.assertRaises(Failure) as caught:
+            edits.verify(self.client, "fake-conversation", parts, "fake-new", 16)
+        self.assertEqual(caught.exception.error["remoteState"], "unknown")
+        self.client.asking.assert_not_called()
+
     def test_readback_and_budget(self):
         for tokens in (None, 0, True, 59, 120):
             with self.assertRaises(Failure):
@@ -59,7 +90,8 @@ class EditPreparation(unittest.TestCase):
         edits.check_budget(self.client, "extend", 60.0)
         parts = self.plan("replace", start=3, end=7)
         receipt = parts[0]["args"]
-        clip = dict(id="fake-new", operation=dict(source_clip_ids=["fake-source"], edit_regions=receipt["region_edits"]))
+        clip = dict(id="fake-new", duration={"value": 15.48},
+                    operation=dict(source_clip_ids=["fake-source"], edit_regions=receipt["region_edits"]))
         self.assertEqual(edits.confirmed(parts, receipt, clip)["endSeconds"], 7)
         for form, song in [({**receipt, "region_edits": []}, clip), (receipt, {}),
                            (receipt, dict(id="fake-new", operation={"source_clip_ids": ["other"]})),
