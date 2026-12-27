@@ -644,7 +644,9 @@ def sentence(request):
             parts.append(f"分辨率 {request['resolution']}")
     if request.get("frameMode"):
         roles = "第1张图作为首帧" + ("、第2张图作为尾帧" if request["frameMode"] == "firstLast" else "")
-        parts.append(f"按附件顺序使用帧模式，{roles}，请在报价前逐项复述位置，无法使用就停止")
+        parts.append(f"按附件顺序使用帧模式，{roles}，无法使用就停止。"
+                     "请先用一行纯文本复述模型、比例、时长、分辨率和帧位置，"
+                     "然后直接发起视频生成工具的正式花点确认，费用以系统确认框为准")
     elif request.get("referenceFiles"):
         if request["model"] == "veo-3.1-lite":
             parts.append("每段 8 秒，请在报价前复述时长和参考图用途")

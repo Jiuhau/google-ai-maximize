@@ -797,6 +797,46 @@ class Confirming(unittest.TestCase):
             run()
         self.assertFalse(told)
 
+    def test_frame_prompt_requests_the_system_dialog_only_for_frames(self):
+        instruction = ("请先用一行纯文本复述模型、比例、时长、分辨率和帧位置，"
+                       "然后直接发起视频生成工具的正式花点确认，费用以系统确认框为准")
+        for mode in ("first", "firstLast"):
+            self.assertIn(instruction, flow.sentence({**VIDEO, "frameMode": mode}))
+        for request in (VIDEO, PICTURE, {**VIDEO, "referenceFiles": ["a.png"]}):
+            self.assertNotIn("正式花点确认", flow.sentence(request))
+
+    def test_attachment_frame_summary_still_needs_exact_roles_and_a_formal_quote(self):
+        pair = {**VIDEO, "frameMode": "firstLast", "referenceFiles": ["a.png", "b.png"]}
+        base = "我将使用 Omni 1.2 Flash 模型，以 16:9 比例、3 秒时长、360p 分辨率生成 1 段视频，并将"
+        roles = "第 1 张附件图片作为首帧、第 2 张附件图片作为尾帧。"
+        quote = "要消耗 3 个点数，开始生成这 1 个视频吗？"
+        for phrase in (roles, roles.replace("附件图片", "附件图")):
+            window, told, run = self.confirm(pair, [base + phrase, quote])
+            self.assertEqual(run()[0], 3)
+            self.assertEqual(told, [1])
+            self.assertEqual(window.pressed, ["批准"])
+        self.assertTrue(flow.confirms_frames("第一张附件图作为首帧", "first"))
+        for lines in ([base + "不将" + roles, quote],
+                      [base + "第2张附件图片作为首帧、第1张附件图片作为尾帧。", quote],
+                      [base + roles, "还会加入第3张附件图", quote],
+                      [base + roles, "共使用三张附件图片", quote],
+                      [base + roles, "改为随机开场", quote],
+                      [base + roles, "总价：3 积分（3 credits）", "请确认是否按以上配置开始生成。"],
+                      [base + roles], [base + roles, quote.replace("3", "6")]):
+            with self.subTest(lines=lines):
+                window, told, run = self.confirm(pair, lines)
+                with self.assertRaises(Failure):
+                    run()
+                self.assertFalse(told)
+                self.assertNotIn("批准", window.pressed)
+        window, told, run = self.confirm(pair, [base + roles, quote])
+        window.asking = False
+        with unittest.mock.patch.object(flow, "CONFIRM_SECONDS", .1), self.assertRaises(Failure) as error:
+            run()
+        self.assertEqual(error.exception.error["code"], "FLOW_NO_CONFIRMATION")
+        self.assertFalse(told)
+        self.assertNotIn("批准", window.pressed)
+
     def test_a_plain_question_is_read_and_approved(self):
         window, told, run = self.confirm(
             VIDEO, ["我将用 Omni 1.2 Flash 生成 1 段 16:9 的视频，每段 3 秒，分辨率 360p。",

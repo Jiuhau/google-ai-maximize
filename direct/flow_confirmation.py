@@ -65,6 +65,15 @@ def confirms_frames(summary, mode):
     summary = re.sub(r"参考(?=图)|\breference\s+(?=image|picture|photo)", "", summary, flags=re.I)
     if conflicts(summary) or re.search(_REFERENCE, summary, re.I):
         return False
+    # Flow also calls an uploaded frame “第 1 张附件图片”. Reject extra
+    # numbered uploads before matching the individual frame assignments.
+    if "附件图" in summary:
+        limit = 2 if mode == "firstLast" else 1
+        numbers = re.findall(r"(第)?\s*([\d一二两三四五六七八九十]+)\s*张", summary)
+        allowed = ("1", "一", "2", "二", "两") if limit == 2 else ("1", "一")
+        if sum(bool(prefix) for prefix, _ in numbers) > limit or any(n not in allowed for _, n in numbers):
+            return False
+        summary = re.sub(r"(第\s*[1一2二]\s*张)附件图片?", r"\1图", summary)
     expected = [("1一", "first", _FIRST)]
     if mode == "firstLast":
         summary = re.sub(r"第\s*[1一]\s*张(?:图(?:片)?)?\s*[和与、]\s*第\s*[2二]\s*张(?:图(?:片)?)?"
