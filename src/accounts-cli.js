@@ -1,3 +1,4 @@
+import { localNames } from './account-names.js';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -151,6 +152,7 @@ export async function runAccountsCli(args, {
       const marker = join(home, pool + '.off');
       if (action === 'off') writeFileSync(marker, '');
       if (action === 'on' || action === 'setup') rmSync(marker, { force: true });
+      if (action === 'status' && Array.isArray(value[pool])) value[pool] = value[pool].map(localNames(home).show);
       stdout(JSON.stringify(value, null, 2));
     };
     if (command.action.startsWith('aimode-')) {

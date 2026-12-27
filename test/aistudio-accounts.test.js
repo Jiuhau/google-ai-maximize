@@ -176,9 +176,18 @@ test('both used up in one request: each is asked once and the error names both',
   assert.match(task.error, /^STUDIO_QUOTA_EXHAUSTED: .*账号 b 的结果，之前因 a STUDIO_QUOTA_EXHAUSTED 换过号/);
 });
 
+test('permission denied pauses new requests across accounts', async t => {
+  const f = fixture(t);
+  const task = await f.done(await f.ask('a=DENIED', { accountId: 'a' }));
+  assert.match(task.error, /PERMISSION_DENIED.*暂停/);
+  assert.equal(task.remoteState, 'completed');
+  await assert.rejects(f.ask('写一句', { accountId: 'b' }), /暂停/);
+  assert.equal(f.sent(), 'a');
+});
+
 test('no other failure is sent again with another account', async t => {
   const f = fixture(t);
-  const expected = [['DENIED', 'PERMISSION_DENIED', 'completed'], ['SERVICE', 'STUDIO_ERROR', 'completed'], ['TIMEOUT', 'REPLY_TIMEOUT', 'unknown'],
+  const expected = [['SERVICE', 'STUDIO_ERROR', 'completed'], ['TIMEOUT', 'REPLY_TIMEOUT', 'unknown'],
     ['LOST', 'WORKER_ERROR', 'unknown'], ['BUSY', 'ACCOUNT_BUSY', 'notStarted'], ['TERMS', 'CONSENT_REQUIRED', 'notStarted'],
     ['PARTIAL', 'STUDIO_QUOTA_EXHAUSTED', 'completed']];
   for (const [index, [how, code, state]] of expected.entries()) {

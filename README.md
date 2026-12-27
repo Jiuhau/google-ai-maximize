@@ -30,6 +30,10 @@ Claude Code 对话框还可输入 `! gmax login`。命令遇到非交互环境�
 2. 只差 Flow Music 时只打开它的页面。点「用 Google 登录」，选择上面这个号，亲自确认条款和授权。领取订阅积分需要同意查看 Google One 会员及福利状态。若终端提示暂时读不到 Google 邮箱，先检查网络，再运行 `gmax login`，无需重复输入密码。
 3. 第一次使用或 Google 登录过期时，在专用 Chrome 的 Gemini 标签页登录有 Google AI Pro 或 Ultra 订阅的 Google 账号。密码和验证码只填在 Google 页面上。要用 Flow Music 再切到对应标签页，选择同一个账号授权。
 4. **这个窗口别关，关掉 Chrome 后会自动继续。** 若中途关掉登录终端，本次启动的专用浏览器会一起退出，重新运行 `gmax login` 即可。首次默认的本机账号名是 personal。新增账号可用 `gmax login work`。
+
+多账号时，运行 `gmax login` 可按序号选择。列表显示本机名、打码邮箱（没有时显示未登记）和上次登录检查结果。非交互调用只列清单，不替你选。用 `gmax accounts` 查看原 ID，再用 `gmax alias Example_A 示例甲` 设置或更换中文名（把 Example_A 换成清单里的原 ID）。名称须含汉字，最多 32 字，可搭配英文字母、数字、下划线和非开头的短横线。不要使用个人信息。中文名仅保存在本机账号配置，登录后保留，原 ID、浏览器、凭据和历史任务不变。登录命令 `gmax login 示例甲`、MCP 登录提示词和工具的 `accountId` 均可使用中文名或原 ID。客户端可能保存展示的名字。
+
+运行 `gmax doctor` 一次检查环境、本机服务连接、上次登录和五个池的开关及可用性。只读本机记录和服务心跳，不打开浏览器。当前在线状态没有记录时显示未知。
 5. AI Studio 条款单独显示网页原文。本人同意才输入 `yes`（大小写均可），直接回车跳过。看末尾「现在能用」清单，然后直接说 **「用 Gemini 用一句话介绍月球。」** AI 调用 `gemini_chat`，用 `task_get` 取回答。
 
 没有登录就调用时会看到「还没登录 Google：跟我说「登录」，或在本机运行 gmax login」。有多个账号时命令会带上本机账号名，例如 `gmax login personal`。只有明确要求登录才打开登录窗口。可用 `gmax status` 检查服务。关闭工具用 `gmax tool gemini.chat off`，关闭整个池用 `gmax pool flow off`，换成 `on` 恢复。
@@ -101,14 +105,14 @@ args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
 
 | 工具 | 交付物和限制 |
 | --- | --- |
-| Flow Music 音乐 `flowmusic.song` | `create` 生成、`remix` 改编本账号的整首歌（实测各 5 积分，WAV 或 M4A），`get` 取回、`stems` 拆音轨（均免费） |
+| Flow Music 音乐 `flowmusic.song` | `create` 生成、`remix` 改编本账号的整首歌、`extend` 延长、`replace` 局部替换（实测各 5 积分，WAV 或 M4A），`get` 取回、`stems` 拆音轨（均免费） |
 
 第五个池是 Google Flow：
 
 | 工具 | 交付物和限制 |
 | --- | --- |
-| Flow 视频 `flow.video` | MP4，可选模型、3–15 秒、360p / 720p、比例和段数（11 秒起要 Ultra 账号），可附本机图片做参考；**花点数**，每次生成前读出 Flow 要收多少点，超过调用方给的上限就不批准 |
-| Flow 作图 `flow.image` | 图片文件，可选模型、14 种比例、1K / 2K 和思考等级；**不花点数**，走 Flow 单独的每日图片额度，一次一张 |
+| Flow 视频 `flow.video` | MP4，可选模型、3–15 秒、360p / 720p、比例和段数（11 秒起要 Ultra 账号），可附参考图或指示智能体使用首帧和尾帧（不保证锁帧）；**花点数**，每次生成前读出 Flow 要收多少点，超过调用方给的上限就不批准 |
+| Flow 作图 `flow.image` | 图片文件，可附参考图，可选模型、14 种比例、1K / 2K 和思考等级；**不花点数**，走 Flow 单独的每日图片额度，一次一张 |
 | Flow 放大 `flow.upscale` | 把这个账号已经做好的视频高清重塑到更大的分辨率（1080p、4K 等，看原片大小和账号档位），另存一份不改原作品；点数由 Flow 自己在菜单里写明，到 1080p 通常 0 点，4K 是 50 点且只有 Ultra 有 |
 | Flow 改视频 `flow.edit` | 按文字说明改这个账号已经做好的一段视频；**花点数**，发送前读出 Flow 要收多少点，超过上限就不批准。Flow 给这件作品加一个新版本，老版本留在它自己的历史记录里 |
 | Flow 延长 `flow.extend` | 把这个账号已经做好的一段视频往后延长 3 到 10 秒（Flow 自己给的档）；花点和保护同上，同样是加一个新版本 |

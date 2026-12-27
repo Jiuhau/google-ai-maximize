@@ -1,6 +1,6 @@
 # Stdio MCP 转接
 
-推荐从项目根目录运行 `.\install.cmd`。新开会话即可发现工具，未登录时也能列出。仅在用户明确要登录时调用 `account_login`（HTTP 名为 `account.login`）。桥接支持 `prompts/list` 和 `prompts/get`，读取 `login` 只返回提示文字。AI 随后调用工具才会打开窗口。普通工具报错不会触发登录。客户端可能保存工具结果，返回文字只带遮挡后的邮箱提示，完整邮箱只在本机登录终端显示。单账号提示 `gmax login`，多账号提示 `gmax login personal` 等带本机名字的命令。
+推荐从项目根目录运行 `.\install.cmd`。新开会话即可发现工具，未登录时也能列出。仅在用户明确要登录时调用 `account_login`（HTTP 名为 `account.login`）。桥接支持 `prompts/list` 和 `prompts/get`，读取 `login` 只返回提示文字，可带可选参数 `accountId` 指定本机中文名或原 ID。多账号未指定时先返回打码清单，请本人选定后再调用登录。AI 随后调用工具才会打开窗口。普通工具报错不会触发登录。客户端可能保存工具结果，返回文字只带遮挡后的邮箱提示，完整邮箱只在本机登录终端显示。单账号未设置中文名时提示 `gmax login`，多账号提示 `gmax login personal` 等带本机名字的命令。
 
 | 客户端 | 对话框里输入 |
 | --- | --- |

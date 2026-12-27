@@ -209,19 +209,26 @@ const guides = {
     ids: '音频在 result.artifacts，时长在 result.durationSeconds，扣了多少积分在 result.creditsSpent、还剩多少在 result.creditsLeft。'
       + '返回的 id 是任务号，result.clipId 是 Flow Music 那边这首歌的编号，result.conversationId 是那条对话的编号；'
       + 'get 用它们任一取回，只读、不扣积分。'
-      + 'remix 的原曲编号在 result.sourceClipId，按新对话流水报 tokensSpent 和 creditsSpent；结果不明用 get 取回。'
+      + 'remix、extend 和 replace 的原曲编号在 result.sourceClipId，按新对话流水报 tokensSpent 和 creditsSpent；结果不明用 get 取回。'
       + 'stems 的四条音轨在 result.stems 和 result.artifacts（都是 M4A），拆分本身不扣积分；'
       + '结果不明时用 result.conversationId 配 operation=stems 取回，不要重发。',
     fields: { prompt: '要什么样的音乐或怎样改编原曲。Flow Music 没有时长、曲风的表单，全写在这里，写了不保证',
       lyrics: '歌词，随提示词交给 Flow Music 的制作人，通常照用但不保证逐字；和 instrumental 不能同时填',
       instrumental: '纯音乐，不要人声', title: '想要的歌名，不保证照用',
-      model: '默认 lyria-4，remix 只用 lyria-4；create 也可选 lyria-3.5', format: '存成 wav（默认，Flow Music 的无损原件）或 m4a',
+      model: '默认 lyria-4，remix、extend、replace 只用 lyria-4；create 也可选 lyria-3.5', format: '存成 wav（默认，Flow Music 的无损原件）或 m4a',
       waitSeconds: '最多等多久，60 到 900 秒，默认 420',
+      addSeconds: '从曲尾延长 1–164 秒，实际过渡区间和时长由模型调整，见 result.edit',
+      startSeconds: '替换起点，原曲内的整数秒',
+      endSeconds: '替换终点，原曲内的整数秒，与起点相隔至少 2 秒，不能覆盖整曲',
       tracks: '只要其中几条音轨：vocals、drums、bass、other；不填四条都取',
-      accountId: '账号别名，remix 必填原曲所属账号，其他操作可留空让服务选号', clipId: 'result.clipId，remix 填原曲编号', conversationId: 'result.conversationId（结果不明时错误信息里也有）' },
+      accountId: '账号别名，remix、extend、replace 必填原曲所属账号，其他操作可留空让服务选号', clipId: 'result.clipId，remix、extend、replace 填原曲编号', conversationId: 'result.conversationId（结果不明时错误信息里也有）' },
     examples: { create: { requestId: 'flowmusic-001', prompt: '安静的独奏钢琴小品，大约 20 秒', instrumental: true },
       remix: { requestId: 'flowmusic-004', operation: 'remix', accountId: '<result.accountId>',
         clipId: '<result.clipId>', prompt: '保留旋律，改成轻柔的木琴独奏，生成一个新版本' },
+      extend: { requestId: 'flowmusic-005', operation: 'extend', accountId: '<result.accountId>',
+        clipId: '<result.clipId>', addSeconds: 10, prompt: '延续器乐旋律，轻柔收尾' },
+      replace: { requestId: 'flowmusic-006', operation: 'replace', accountId: '<result.accountId>',
+        clipId: '<result.clipId>', startSeconds: 12, endSeconds: 22, prompt: '把选中段落换成钟琴独奏' },
       get: { requestId: 'flowmusic-002', operation: 'get', clipId: '<result.clipId>' },
       stems: { requestId: 'flowmusic-003', operation: 'stems', clipId: '<result.clipId>', tracks: ['vocals', 'other'] } },
   },
@@ -238,7 +245,9 @@ const guides = {
       aspectRatio: '宽:高，默认 16:9；在智能体的默认设置里设好再发，发送后核对它复述的参数',
       count: '这次生成几段，1 到 4，默认 1；点数按段数乘',
       referenceImages: '参考图，本机 PNG/JPEG/WebP 的绝对路径，最多 3 张，每张 20 MB 以内；会上传到这个账号的 Flow 素材库。'
-        + '不填就和原来一样，一个字都不变',
+        + '不能与首尾帧混用。Veo 普通参考只支持 8 秒',
+      firstFrame: '首帧图绝对路径，同参考图格式和上传规则。智能体复述位置后才批准，不保证锁帧',
+      lastFrame: '尾帧图绝对路径，必须搭配 firstFrame，规则同首帧',
       maxCredits: '最多花多少点，默认 30。Flow 弹出的确认框里写明要消耗多少点，超过上限就按拒绝，不花点',
     },
     examples: { video: { requestId: 'flow-video-001', prompt: '清晨的池塘上漂着一只红色纸船，水声轻柔', durationSeconds: 3, resolution: '360p', maxCredits: 5 } },
@@ -302,6 +311,7 @@ const guides = {
     fields: {
       prompt: '画面内容，最多 1 万字符',
       model: '模型，默认 nano-banana-3',
+      referenceImages: '本机 PNG/JPEG/WebP 绝对路径，最多 3 张，每张 20 MB 以内，会上传到 Flow 素材库',
       aspectRatio: '宽:高，默认 16:9，可选 8:1、4:1、21:9、16:9、3:2、4:3、5:4、1:8、1:4、9:16、2:3、3:4、4:5、1:1',
       resolution: '分辨率，1K 或 2K，默认 1K',
       thinking: '思考等级 low/medium/high，不填用页面上的默认档',

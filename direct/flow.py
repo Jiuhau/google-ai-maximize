@@ -49,8 +49,10 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import aistudio
+from flow_confirmation import confirms_frames, confirms_material, total
 import dedicated_browser as browser
 from aistudio import BUTTON, EDIT, LINK, MENU_ITEM, TEXT, clean, find, has, opened, wait_for
+from submission_risk import ACTIVITY
 from vault import Failure, Vault, valid
 
 HOST = "flow.google.com"
@@ -110,8 +112,7 @@ ADD_TO_PROMPT = ("添加到提示", "Add to prompt")
 # What hands the piece in the editor to a conversation of the project, as material in the prompt.
 EDIT_IN_CHAT = ("Edit in chat", "在对话中编辑")
 
-COST = re.compile(r"要消耗\s*(\d+)\s*个点数|(\d+)\s*credits?\b", re.I)
-PIECES = re.compile(r"开始生成这\s*(\d+)\s*个|generate\s+(?:these\s+)?(\d+)\b", re.I)
+PIECES = re.compile(r"开始生成这\s*(\d+)\s*个|generate\s+(?:(?:these|this)\s+)?(\d+)\b", re.I)
 RECEIPT = re.compile(r"(\d+)\s*cr\b", re.I)
 DURATION_SHOWN = re.compile(r"\d{2}:\d{2}:\d{2}")
 # "4K 已高清重塑 · 消耗 50 个点数": what it enlarges to, and what the page says that costs.
@@ -371,6 +372,10 @@ def image_outputs(nodes):
 
 def failure_notice(nodes, before=frozenset()):
     """A line of the conversation that says this went wrong, if there is one."""
+    # A failure may be a toast outside the conversation, following a generic error.
+    for node in nodes:
+        if node.type == TEXT and ACTIVITY.search(node.name) and node.name.strip() not in before:
+            return "VERIFICATION_REQUIRED", "Google 检测到异常活动。"
     for line in turn_text(nodes):
         if line in before:
             continue
@@ -637,8 +642,13 @@ def sentence(request):
             parts.append(f"每段 {request['durationSeconds']} 秒")
         if request.get("resolution"):
             parts.append(f"分辨率 {request['resolution']}")
-        if request.get("referenceFiles"):
-            parts.append(f"以提示框里附带的 {len(request['referenceFiles'])} 张图片为参考")
+    if request.get("frameMode"):
+        roles = "第1张图作为首帧" + ("、第2张图作为尾帧" if request["frameMode"] == "firstLast" else "")
+        parts.append(f"按附件顺序使用帧模式，{roles}，请在报价前逐项复述位置，无法使用就停止")
+    elif request.get("referenceFiles"):
+        if request["model"] == "veo-3.1-lite":
+            parts.append("每段 8 秒，请在报价前复述时长和参考图用途")
+        parts.append(f"以提示框里附带的 {len(request['referenceFiles'])} 张图片为参考")
     return "，".join(parts) + "。内容：" + request["prompt"].strip()
 
 
@@ -685,12 +695,53 @@ def wants(request):
 def says(line, word):
     """Whether the line really names this word, and not the tail of a longer number: "13 秒"
     holds "3 秒", and a 13-second video is not a 3-second one."""
-    return re.search(r"(?<![0-9A-Za-z])" + re.escape(word), line) is not None
+    if word.endswith(" 秒"):
+        return re.search(r"(?<![\d.])" + word.split()[0] + r"\s*(?:秒|s(?:ec(?:ond)?s?)?\b)", line, re.I) is not None
+    return re.search(r"(?<![0-9A-Za-z])" + re.escape(word) + r"(?![0-9A-Za-z])", line, re.I) is not None
 
 
-def cost(line):
-    found = COST.search(line)
-    return int(found.group(1) or found.group(2))
+def approval_dialog(nodes):
+    """Bind the final line to exactly one active set of one-time approval options."""
+    rows = option_rows(nodes)
+    if (not awaiting_choice(nodes) or len(rows) not in (2, 3)
+            or rows[0].name not in APPROVE or rows[-1].name not in REJECT
+            or (len(rows) == 3 and rows[1].name not in ALWAYS)
+            or not rows[0].enabled or any(has(row, "selected") for row in rows)):
+        return None
+    chat = chat_slice(nodes)
+    index = next((i for i, node in enumerate(chat) if node is rows[0]), None)
+    if index is None:
+        return None
+    lines = turn_text(chat[:index])
+    # Some accessibility trees repeat each radio's own label as a child text.
+    if not lines or any(line not in (*APPROVE, *ALWAYS, *REJECT) for line in turn_text(chat[index:])):
+        return None
+    return lines, rows
+
+
+def quote(window, nodes, before, unread, upscale=False):
+    dialog = approval_dialog(nodes)
+    if dialog:
+        lines, _ = dialog
+        if lines[-1] not in before:
+            current = [line for line in lines if line not in before]
+            price = total(current, upscale)
+            if price is not None:
+                return dialog, current, price
+    turn_down(window)
+    raise Failure("FLOW_COST_UNCLEAR", "确认选项前没有明确、唯一的本次总价，未批准。请在 Flow 核对报价。", unread)
+
+
+def approve(window, dialog, announce):
+    # window.press resolves its node against a fresh tree. Check that exact
+    # tree before announcing submission or allowing a click.
+    def choose(nodes):
+        current = approval_dialog(nodes)
+        if current != dialog:
+            return None
+        announce()
+        return current[1][0]
+    press(window, choose, "刚核对过报价的批准选项，请检查页面是否变化")
 
 
 def confirm_video(window, request, announce, before, unread="notStarted"):
@@ -704,9 +755,11 @@ def confirm_video(window, request, announce, before, unread="notStarted"):
     """
     def ready():
         nodes = window.nodes()
+        seen = failure_notice(nodes, before)
+        if seen and seen[0] == "VERIFICATION_REQUIRED":
+            raise Failure(seen[0], seen[1], unread)
         if awaiting_choice(nodes):
             return nodes
-        seen = failure_notice(nodes, before)
         if seen:
             raise Failure(seen[0], seen[1], "notStarted")
         return None
@@ -723,19 +776,10 @@ def confirm_video(window, request, announce, before, unread="notStarted"):
     # what is left is the agent's answer. The page shows back what was typed, and that names
     # every setting and carries the caller's prompt: read as the agent's own, it would agree
     # with any request, and a prompt that says "1 credit" would set the price.
-    lines = [line for line in turn_text(nodes) if line not in before]
-    # The price is the last thing said before the choice, not the first line to mention a number.
-    question = next((line for line in reversed(lines) if COST.search(line)), None)
-    if not question:
-        raise Failure("PAGE_CHANGED", "Flow 的确认框里没有写要消耗多少点数。", unread)
-    quoted = {cost(line) for line in lines if COST.search(line)}
-    if len(quoted) > 1:
-        turn_down(window)
-        raise Failure("FLOW_COST_UNCLEAR",
-                      "Flow 这一轮说了不止一个点数（" + "、".join(str(one) for one in sorted(quoted))
-                      + "），分不清要花多少，没有批准，未花点。")
-    summary = next((line for line in reversed(lines[:lines.index(question)]) if len(line) > 6), "")
-    credits = cost(question)
+    dialog, lines, credits = quote(window, nodes, before, unread)
+    question = lines[-1]
+    summary = (" ".join(lines[:-1]) if request.get("referenceFiles")
+               else next((line for line in reversed(lines[:-1]) if len(line) > 6), ""))
     pieces = PIECES.search(question)
     count = int(pieces.group(1) or pieces.group(2)) if pieces else None
 
@@ -750,6 +794,9 @@ def confirm_video(window, request, announce, before, unread="notStarted"):
     # for, because then the price moves with it.
     if count != request["count"] and (count is not None or request["count"] > 1):
         missing.append(f"{request['count']} 个输出（它说 {count if count is not None else '没说'}）")
+    if request.get("referenceFiles") and not confirms_material(summary, request):
+        turn_down(window)
+        raise Failure("FLOW_PARAMS_MISMATCH", "智能体未明确确认参考图用途、帧位置或时长，未批准花点。请在 Flow 网页指定素材。")
     if missing:
         turn_down(window)
         raise Failure("FLOW_PARAMS_MISMATCH",
@@ -759,8 +806,7 @@ def confirm_video(window, request, announce, before, unread="notStarted"):
         raise Failure("FLOW_COST_TOO_HIGH",
                       f"Flow 说这次要花 {credits} 点，超过本次上限 {request['maxCredits']} 点，没有批准，未花点。")
 
-    announce()
-    press(window, by_name(RADIO, APPROVE), "批准")
+    approve(window, dialog, announce)
     if not wait_for(lambda: not awaiting_choice(window.nodes()), 20):
         raise Failure("FLOW_UNCONFIRMED", "按了批准，但确认框没有关上。", "unknown")
     return credits, summary, question
@@ -1008,15 +1054,15 @@ def enlarge(window, request, announce, stage, downloads):
     press(window, lambda n: next((x for x in menu_items(n) if clean(x.name) == label), None), f"{size} 高清重塑")
     # A question asked after the press is answered the same way as the agent's own.
     if wait_for(lambda: awaiting_choice(window.nodes()), 8):
-        asked = next((line for line in reversed(turn_text(window.nodes())) if COST.search(line)), None)
-        said = cost(asked) if asked else credits
+        dialog, _, said = quote(window, window.nodes(), turn_text(nodes), "unknown", upscale=True)
         if said > request["maxCredits"]:
             turn_down(window)
             raise Failure("FLOW_COST_TOO_HIGH",
                           f"Flow 又说这次要 {said} 点，超过本次上限 {request['maxCredits']} 点，没有批准，未花点。")
-        announce()
-        press(window, by_name(RADIO, APPROVE), "批准")
-        credits = said
+        if said != credits:
+            turn_down(window)
+            raise Failure("FLOW_COST_UNCLEAR", "确认总价和放大菜单价格不同，未批准。请在 Flow 核对。", "unknown")
+        approve(window, dialog, announce)
     saved = wait_for(lambda: quietly(lambda: arrived_file(downloads)), UPSCALE_SECONDS, every=1)
     if not saved:
         raise Failure("FLOW_TIMEOUT", "Flow 到时限还没有做完高清重塑，点可能已经扣了。", "unknown" if credits else "notStarted")
@@ -1187,15 +1233,24 @@ def handle(request, announce):
             return produce(window, request, announce, stage, downloads)
 
 
+def check_material(nodes, request):
+    if (media_id(nodes) or edit_in_chat_button(nodes) or len(prompt_boxes(nodes)) != 1
+            or len(chips(nodes)) != len(request["referenceFiles"])):
+        raise Failure("FLOW_UPLOAD_FAILED", "无法核对对话框和附图数量，未发送。请检查 Flow 的素材面板和编辑器。")
+
+
 def produce(window, request, announce, stage, downloads):
     video = request["action"] == "video"
     project = open_project(window)
     (set_video_defaults if video else set_image_defaults)(window, request)
     if request.get("referenceFiles"):
         attach_references(window, stage, request["referenceFiles"])
+        check_material(window.nodes(), request)
     said = sentence(request)
     before = NotTheAgent(turn_text(window.nodes()), said, request["prompt"])
     enter_prompt(window, said)
+    if request.get("referenceFiles"):
+        check_material(window.nodes(), request)
     started = time.monotonic()
     if not video:
         announce()  # a picture starts at once: it spends from the daily picture allowance
@@ -1213,7 +1268,13 @@ def produce(window, request, announce, stage, downloads):
     if charged is not None:
         result["creditsReceipt"] = charged
 
-    result.update(collect(window, request, downloads, stage))
+    outputs = collect(window, request, downloads, stage)
+    if not video and request.get("referenceFiles"):
+        # An upload may be present in the library before the new picture arrives.
+        if any(hashlib.sha256((stage / name).read_bytes()).hexdigest() == outputs["files"][0]["sha256"]
+               for name in request["referenceFiles"]):
+            raise Failure("DOWNLOAD_FAILED", "取到的图片和参考图相同，请在 Flow 项目中核对成品，不要重发。", "unknown")
+    result.update(outputs)
     return result
 
 
@@ -1241,6 +1302,14 @@ def check(request):
         bad()
     if not valid(request.get("stagingDir")) or not Path(request["stagingDir"]).is_dir():
         bad()
+    if "referenceFiles" in request and request["action"] not in ("image", "video"):
+        bad()
+    if "frameMode" in request:
+        mode = request["frameMode"]
+        if (request["action"] != "video" or mode not in ("first", "firstLast")
+                or not isinstance(request.get("referenceFiles"), list)
+                or len(request["referenceFiles"]) != (1 if mode == "first" else 2)):
+            bad()
     if request["action"] in ("upscale", "edit", "extend"):
         for name in ("projectId", "mediaId"):
             if not valid(request.get(name)) or not UUID.fullmatch(request[name]):
@@ -1272,7 +1341,7 @@ def check(request):
         bad()
     files = request.get("referenceFiles")
     if files is not None:
-        if request["action"] != "video" or not isinstance(files, list) or not 0 < len(files) <= MAX_REFERENCES:
+        if not isinstance(files, list) or not 0 < len(files) <= MAX_REFERENCES:
             bad()
         for name in files:
             if not valid(name) or Path(name).name != name or not name.lower().endswith(REFERENCE_TYPES) \

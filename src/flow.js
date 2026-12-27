@@ -1,3 +1,4 @@
+import { submissionGate } from './submission-gate.js';
 import { loginMessage, loginTracker, loginTime } from './login-status.js';
 // The Flow pool: videos and pictures made with the subscription's Google Flow credits.
 // Credits are read straight over HTTP (direct/flow_read.py); generating works the page in the
@@ -100,6 +101,11 @@ const requestId = z.string().min(1).max(128).refine(filled, '不能为空白')
   .describe('全局唯一，只有重试同一请求时沿用');
 const accountId = z.string().min(1).optional().describe('指定账号。指定了就只用它，不换号');
 
+const picturePath = z.string().max(250).regex(/^[A-Za-z]:[\\/][^"\r\n]+$/);
+const references = z.array(picturePath).min(1).max(maxReferences).optional()
+  .describe('参考图，本机 PNG/JPEG/WebP 绝对路径，最多 3 张，每张 20 MB 以内，会上传到 Flow 素材库');
+const picturesFor = input => input.referenceImages ?? [input.firstFrame, input.lastFrame].filter(Boolean);
+
 const videoSchema = z.strictObject({
   prompt: z.string().min(1).max(10_000).refine(filled, '不能为空白').describe('视频内容，镜头和声音也写在这里'),
   model: z.enum(videoModels).default(videoModels[0]),
@@ -108,13 +114,20 @@ const videoSchema = z.strictObject({
   resolution: z.enum(resolutions).optional().describe('分辨率，不填 360p。veo-3.1-lite 不收这一项'),
   aspectRatio: z.enum(ratios).default('16:9').describe('宽:高'),
   count: z.number().int().min(1).max(4).default(1).describe('这次生成几段，1 到 4'),
-  referenceImages: z.array(z.string().max(250).regex(/^[A-Za-z]:[\\/][^"\r\n]+$/)).min(1).max(maxReferences).optional()
-    .describe(`参考图，本机 PNG、JPEG 或 WebP 图片的绝对路径，最多 ${maxReferences} 张；会上传到这个账号的 Flow 素材库`),
+  referenceImages: references,
+  firstFrame: picturePath.optional().describe('首帧图绝对路径，上传到 Flow。仅指示智能体并核对复述，不保证锁帧，不与参考图混用'),
+  lastFrame: picturePath.optional().describe('尾帧图绝对路径，同首帧规则，须搭配 firstFrame'),
   maxCredits: z.number().int().min(1).max(2000).default(defaultCap)
     .describe(`最多花多少点。Flow 自己算出的点数超过它就不批准，不花点；不填是 ${defaultCap}`),
   accountId,
   requestId,
 }).superRefine((input, context) => {
+  if (input.lastFrame && !input.firstFrame) {
+    context.addIssue({ code: 'custom', path: ['firstFrame'], message: '尾帧需要搭配首帧，请补上首帧图' });
+  }
+  if (input.referenceImages && (input.firstFrame || input.lastFrame)) {
+    context.addIssue({ code: 'custom', path: ['referenceImages'], message: '普通参考图和首尾帧不能同时使用，请只选一种' });
+  }
   if (input.model !== 'veo-3.1-lite') return;
   for (const name of ['durationSeconds', 'resolution']) {
     if (input[name] !== undefined) {
@@ -124,6 +137,7 @@ const videoSchema = z.strictObject({
 });
 
 const imageSchema = z.strictObject({
+  referenceImages: references,
   prompt: z.string().min(1).max(10_000).refine(filled, '不能为空白').describe('画面内容'),
   model: z.enum(imageModels).default(imageModels[0]),
   aspectRatio: z.enum(imageRatios).default('16:9').describe('宽:高'),
@@ -237,19 +251,21 @@ const longVideo = input => (settings(input).durationSeconds ?? 0) >= ultraSecond
 // other read, so this service's own data directory, a parent-directory step and anything that
 // looks like a key, a cookie or a browser profile are all out.
 export function checkReferences(home, files = []) {
-  for (const file of files) {
+  for (const [index, file] of files.entries()) {
     const source = resolve(file);
     const step = relative(resolve(home), source);
     // As in assets.js: a step that stays inside this service's own data directory is not a step out.
     const outside = Boolean(step) && (step.startsWith('..' + sep) || step === '..' || isAbsolute(step));
-    if (sensitivePath(source)) throw refusal(400, `referenceImages：${file} ${sensitiveFile().message}`);
-    const stat = statSync(source, { throwIfNoEntry: false });
+    if (sensitivePath(source)) throw refusal(400, `referenceImages：第 ${index + 1} 张 ${sensitiveFile().message}`);
+    let stat;
+    try { stat = statSync(source, { throwIfNoEntry: false }); }
+    catch { throw refusal(400, '无法读取参考图，请检查文件权限，再选择本机图片。'); }
     const problem = file.split(/[\\/]/).includes('..') ? '路径里不能有 ..'
       : !outside ? '在本服务的数据目录里，不读'
         : !referenceTypes.includes(extname(source).toLowerCase()) ? '不是 PNG、JPEG 或 WebP 图片'
           : !stat ? '找不到' : !stat.isFile() ? '不是文件' : !stat.size ? '是空文件'
             : stat.size > referenceBytes ? `超过 ${referenceBytes / 1024 / 1024} MB 上限` : undefined;
-    if (problem) throw refusal(400, `referenceImages：${file} ${problem}`);
+    if (problem) throw refusal(400, `referenceImages：第 ${index + 1} 张${problem}，请重新选择本机图片。`);
   }
 }
 
@@ -263,7 +279,7 @@ async function stageReferences(home, stage, files = []) {
   for (const [index, file] of files.entries()) {
     const asset = await readNamedFile(home, file, name => (referenceTypes.includes(extname(name).toLowerCase()) ? referenceBytes : 0));
     const { kind } = material(asset);
-    if (kind !== 'image') throw refusal(400, `referenceImages：${file} 不是图片`);
+    if (kind !== 'image') throw refusal(400, `referenceImages：第 ${index + 1} 张不是图片，请换用 PNG、JPEG 或 WebP`);
     names.push(`ref-${once}-${index + 1}${extname(asset.filename).toLowerCase()}`);
     writeFileSync(join(stage, names.at(-1)), asset.bytes, { flag: 'wx', mode: 0o600 });
   }
@@ -323,24 +339,26 @@ function spawnWorker(home, script, request, accepts, signal, spawnProcess, onSub
       if (reply.ok) return resolveResult(reply.result);
       const { code, remoteState, message } = reply.error;
       // Once the spend is approved nobody may say it never was: that would allow a second one.
-      fail(code, submitted && remoteState === 'notStarted' ? 'unknown' : remoteState, message);
+      fail(code === 'PUBLIC_ERROR_UNUSUAL_ACTIVITY' ? 'VERIFICATION_REQUIRED' : code,
+        submitted && remoteState === 'notStarted' ? 'unknown' : remoteState, message);
     });
     child.stdin.end(JSON.stringify(request) + '\n', 'utf8');
   });
 }
 
 export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs } = {}) {
+  const gate = submissionGate(home, 'flow');
   const logins = loginTracker(home);
   const runWorker = (home, script, request, ...rest) =>
-    logins.track(request.accountId, spawnWorker(home, script, request, ...rest));
+    logins.track(request.accountId, spawnWorker(home, script, request, ...rest), request.action !== 'balance');
   // The last reading of each account, so that a listing and a request a moment apart read once.
   const recent = new Map();
 
   async function readBalance(id, { signal, force = false, noBrowser } = {}) {
     const held = recent.get(id);
     if (!force && held && held.at >= loginTime(home, id) && held.at + freshMs > Date.now()) return held.promise;
-    const promise = runWorker(home, reader, { action: 'balance', accountId: id, ...(noBrowser && { noBrowser }) }, isBalance,
-      AbortSignal.any([AbortSignal.timeout(readBudgetMs), ...(signal ? [signal] : [])]), spawnProcess)
+    const promise = gate.observe(() => runWorker(home, reader, { action: 'balance', accountId: id, ...(noBrowser && { noBrowser }) }, isBalance,
+      AbortSignal.any([AbortSignal.timeout(readBudgetMs), ...(signal ? [signal] : [])]), spawnProcess))
       .then(balance => {
         noteBalance(home, id, balance);
         return balance;
@@ -375,6 +393,7 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
   const fits = (id, input) => !longVideo(input) || tierOf(home, id) !== 'pro';
 
   function bind(input, pictures) {
+    gate.check();
     const reason = unavailable();
     if (reason) throw refusal(404, reason);
     const ids = flowAccounts(home);
@@ -427,21 +446,26 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
   async function send(request, context, accountId, action, prepare) {
     const startedAt = Date.now();
     let started = false;
+    function checkAccount() {
+      context.assertEnabled?.();
+      // It may have waited for hours: the pool can be off or on other accounts by now.
+      if (!gemini.dedicated(accountId) || !flowAccounts(home).includes(accountId)) {
+        throw Object.assign(new Error('Flow 已关闭或换了账号，没有发送。'), { statusCode: 409 });
+      }
+    }
     try {
-      return await gemini.occupy(accountId, async () => {
-        context.assertEnabled?.();
-        // It may have waited for hours: the pool can be off or on other accounts by now.
-        if (!gemini.dedicated(accountId) || !flowAccounts(home).includes(accountId)) {
-          throw Object.assign(new Error('Flow 已关闭或换了账号，没有发送。'), { statusCode: 409 });
-        }
-        const before = await prepare?.();
+      return await gemini.occupy(accountId, () => gate.run(context.signal, async before => {
+        checkAccount();
         started = true;
         const result = await runWorker(home, worker, { accountId, ...request }, isWork,
           AbortSignal.any([AbortSignal.timeout(timeoutMs ?? budgetMs), ...(context.signal ? [context.signal] : [])]),
           spawnProcess,
           () => context.onProgress?.({ submittedAt: new Date().toISOString(), sentTo: accountId }));
         return { ...result, ...(before && await charged(accountId, before, context.signal)) };
-      });
+      }, () => {
+        checkAccount();
+        return prepare?.();
+      }));
     } catch (error) {
       // Without a worker nothing can have been sent.
       throw started ? error : Object.assign(error, { remoteState: 'notStarted' });
@@ -465,14 +489,14 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
   }
 
   const common = { pool: 'flow', unavailable,
-    poolAccounts: () => logins.report(flowStatus(home, id => Boolean(gemini.dedicated(id)))),
+    poolAccounts: () => gate.report(logins.report(flowStatus(home, id => Boolean(gemini.dedicated(id))))),
     // Reading nothing at all is reported, so the answer can say its figures are from the last
     // time rather than from now.
     async poolQuota(signal, only, noBrowser) {
       const ids = flowAccounts(home).filter(id => (!only || id === only) && gemini.dedicated(id));
       const tried = await Promise.allSettled(ids.map(id => readBalance(id, { signal, noBrowser, force: noBrowser })));
       if (ids.length && tried.every(one => one.status === 'rejected')) throw tried[0].reason;
-      return logins.report(flowStatus(home, id => Boolean(gemini.dedicated(id))));
+      return gate.report(logins.report(flowStatus(home, id => Boolean(gemini.dedicated(id)))));
     } };
 
   const video = {
@@ -485,15 +509,16 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
     accounts: input => accounts(input, false),
     bind(input) {
       const id = bind(input, false);
-      checkReferences(home, input.referenceImages);
+      checkReferences(home, picturesFor(input));
       return id;
     },
     execute(input, context) {
-      const { prompt, aspectRatio, maxCredits, referenceImages } = input;
+      const { prompt, aspectRatio, maxCredits } = input;
       return withStage(home, async stage => {
-        const referenceFiles = await stageReferences(home, stage, referenceImages);
+        const referenceFiles = await stageReferences(home, stage, picturesFor(input));
         const result = await send({ action: 'video', prompt, aspectRatio, maxCredits,
-          ...settings(input), ...(referenceFiles.length && { referenceFiles }), stagingDir: stage },
+          ...settings(input), ...(input.firstFrame && { frameMode: input.lastFrame ? 'firstLast' : 'first' }),
+          ...(referenceFiles.length && { referenceFiles }), stagingDir: stage },
         context, context.accountId, 'flow-video',
         async () => (await guard(input, context.accountId, context.signal)).balance);
         const artifacts = result.files.map((file, index) => {
@@ -504,7 +529,8 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
           return { path, filename: file.name, mimeType: 'video/mp4', sizeBytes: bytes.length,
             ...result.pieces[index], ...measure(bytes) };
         });
-        return { ...describe(result), accountId: context.accountId, artifacts, ...spending(result) };
+        return { ...describe(result), accountId: context.accountId, artifacts, ...spending(result),
+          ...(input.firstFrame && { frameMode: 'agent', frameNote: '智能体已复述帧位置，未锁定画面，请检查成片首尾。' }) };
       });
     },
   };
@@ -517,17 +543,25 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
       + '和 gemini.image、aistudio.image 是三份不同的额度。',
     inputSchema: imageSchema,
     accounts: input => accounts(input, true),
-    bind: input => bind(input, true),
+    bind(input) {
+      const id = bind(input, true);
+      checkReferences(home, input.referenceImages);
+      return id;
+    },
     execute(input, context) {
       const { prompt, model, aspectRatio, resolution, thinking } = input;
       return withStage(home, async stage => {
+        const referenceFiles = await stageReferences(home, stage, input.referenceImages);
         let result;
         try {
           result = await send({ action: 'image', prompt, model, aspectRatio, resolution, count: 1,
-            ...(thinking && { thinking }), stagingDir: stage }, context, context.accountId, 'flow-image',
+            ...(referenceFiles.length && { referenceFiles }), ...(thinking && { thinking }), stagingDir: stage }, context, context.accountId, 'flow-image',
           // A picture costs no credits. The figures are still read on both sides, so the result
           // can show it really cost nothing rather than say so.
-          () => readBalance(context.accountId, { signal: context.signal, force: true }).catch(() => null));
+          () => readBalance(context.accountId, { signal: context.signal, force: true }).catch(error => {
+            if (error.code === 'VERIFICATION_REQUIRED') throw error;
+            return null;
+          }));
         } catch (error) {
           if (error?.code === 'FLOW_IMAGE_QUOTA_EXHAUSTED') {
             notePictures(home, context.accountId, error.detail, nextPacificDay());
@@ -553,6 +587,7 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
     || (savedBalance(home, id)?.models?.upsample4k ?? tierOf(home, id) !== 'pro');
 
   function bindUpscale(input) {
+    gate.check();
     const reason = unavailable();
     if (reason) throw refusal(404, reason);
     const ids = flowAccounts(home);
@@ -622,6 +657,7 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
   // Which account may take this: only the one that holds the piece, and for a long new piece
   // only an Ultra plan. A plan not read yet is tried all the same; the page has the last word.
   function bindChange(input) {
+    gate.check();
     const reason = unavailable();
     if (reason) throw refusal(404, reason);
     const ids = flowAccounts(home);

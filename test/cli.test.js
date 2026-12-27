@@ -74,6 +74,13 @@ test('CLI maps commands, reads stdin and handles failures safely', async t => {
   const url = `http://127.0.0.1:${server.address().port}`;
   await writeFile(connectionFile, JSON.stringify({ url, token }));
 
+  await writeFile(path.join(home, 'accounts.json'), JSON.stringify({ accounts: [
+    { id: 'fake-a', displayName: '示例甲', enabled: true, transport: 'gemini-webapi', identity: '1'.repeat(64) },
+  ] }));
+  await writeFile(path.join(home, 'login-alerts.json'), JSON.stringify([
+    { pool: 'flow', accountId: 'fake-a', state: 'unknown', checkedAt: new Date().toISOString() },
+  ]));
+
   const cases = [
     [['tools'], 'GET', '/tools'],
     [['pool', 'p', 'on'], 'PUT', '/pools/p', { enabled: true }],
@@ -103,6 +110,11 @@ test('CLI maps commands, reads stdin and handles failures safely', async t => {
     if (argv[0] === 'status') {
       assert.equal(parsed.mcpUrl, url + '/mcp');
       assert.equal(parsed.connectionFile, connectionFile);
+      assert.equal(parsed.accounts[0].displayName, '示例甲');
+      assert.equal(parsed.loginNotices[0].accountId, parsed.accounts[0].id);
+      assert.equal(parsed.loginNotices[0].displayName, '示例甲');
+      assert.equal(parsed.loginNotices[0].pool, 'flow');
+      assert.equal(parsed.loginNotices[0].state, 'unknown');
     }
   }
 

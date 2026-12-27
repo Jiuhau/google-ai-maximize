@@ -226,9 +226,19 @@ class Requests(unittest.TestCase):
                           [r"C:\Users\someone\ref-1.png"], ["../ref-1.png"], ["ref-1.exe"], "ref-1.png"):
                 with self.assertRaises(Failure):
                     flow.check({**VIDEO, "stagingDir": folder, "referenceFiles": files})
-            # A picture is one thing a video takes; the picture tool does not take them.
-            with self.assertRaises(Failure):
-                flow.check({**PICTURE, "stagingDir": folder, "referenceFiles": ["ref-1.png"]})
+            image = {**PICTURE, "stagingDir": folder, "referenceFiles": ["ref-1.png"]}
+            flow.check(image)
+            self.assertIn("1 张图片为参考", flow.sentence(image))
+            flow.check({**image, **VIDEO, "frameMode": "first"})
+            for request in ({**image, "frameMode": "first"}, {**image, **VIDEO, "frameMode": "firstLast"},
+                            {**image, **VIDEO, "frameMode": "last"}):
+                with self.assertRaises(Failure):
+                    flow.check(request)
+            chip = Node(flow.GROUP, "", cls="chip-container")
+            flow.check_material([*library(), chip], image)
+            for page in (library(), [*library(), chip, chip], [*editor(), chip]):
+                with self.assertRaises(Failure):
+                    flow.check_material(page, image)
 
     def test_the_sentence_names_everything_that_was_asked_for(self):
         said = flow.sentence(VIDEO)
@@ -245,11 +255,29 @@ class Requests(unittest.TestCase):
 
 
 class Pages(unittest.TestCase):
+    def test_activity_response_does_not_ask_for_another_login(self):
+        client = unittest.mock.Mock()
+        client.http.request.return_value = unittest.mock.Mock(
+            status_code=403, headers={}, text="PUBLIC_ERROR_UNUSUAL_ACTIVITY")
+        with self.assertRaises(Failure) as caught:
+            flow_read.Client._send(client, "GET", "https://example.invalid/")
+        self.assertEqual(caught.exception.error["code"], "VERIFICATION_REQUIRED")
+        client.http.request.assert_called_once()
+
+    def test_activity_notices_are_not_content_failures_or_prompt_echoes(self):
+        for words in ("PUBLIC_ERROR_UNUSUAL_ACTIVITY", "Unusual activity", "检测到异常活动", "不寻常的活动"):
+            page = [root(), text(words), Node(flow.GROUP, "", cls="feed-scroller"), text("生成失败")]
+            self.assertEqual(flow.failure_notice(page)[0], "VERIFICATION_REQUIRED")
+            self.assertIsNone(flow.failure_notice([root(), text(words)], {words}))
+        self.assertEqual(flow.failure_notice([root(), text("违反内容政策")])[0], "FLOW_REFUSED")
+
+
     def test_the_credit_question_is_read_as_a_number(self):
-        found = flow.COST.search("要消耗 3 个点数，开始生成这 1 个视频吗？")
-        self.assertEqual(found.group(1), "3")
+        self.assertEqual(flow.total(["要消耗 3 个点数，开始生成这 1 个视频吗？"]), 3)
         self.assertEqual(flow.PIECES.search("要消耗 6 个点数，开始生成这 2 个视频吗？").group(1), "2")
-        self.assertEqual(flow.COST.search("This will use 20 credits.").group(2), "20")
+        self.assertEqual(flow.total(["This will use 20 credits."]), 20)
+        self.assertEqual(flow.total(["Upscale this video for 50 credits?"], upscale=True), 50)
+        self.assertIsNone(flow.total(["Estimate: 50 credits", "Continue?"], upscale=True))
 
     def test_the_download_menu_says_what_each_enlargement_costs(self):
         # What the page really showed on 2026-12-26: a 720p piece of an Ultra account.
@@ -639,6 +667,135 @@ class Confirming(unittest.TestCase):
         window = FakeWindow([self.said(request), *lines])
         told = []
         return window, told, lambda: flow.confirm_video(window, request, lambda: told.append(1), before)
+
+    def test_only_the_current_total_can_be_approved(self):
+        quote = "要消耗 3 个点数，开始生成这 1 个视频吗？"
+        for lines in (["Estimated 3 credits", "Proceed?"], ["This will use 3 credits.", "Approve this change?"],
+                      ["预计" + quote], [quote, "已取消"], ["Cancelled", quote],
+                      ["3 credits each, 6 credits total"], ["This will use 3 credits per second."],
+                      ["This will use 1,003 credits."], ["This will use 3.5 credits."],
+                      ["This will use 3 credits or 5 credits."], ["预计花费 6 点", quote],
+                      ["Estimated 3 credits"], ["要消耗 3 个点数，取消吗？"], [quote, quote]):
+            with self.subTest(lines=lines):
+                window, told, run = self.confirm(VIDEO, lines)
+                with self.assertRaises(Failure):
+                    run()
+                self.assertFalse(told)
+                self.assertNotIn("批准", window.pressed)
+
+    def test_choice_must_not_change_between_read_and_press(self):
+        window, told, run = self.confirm(VIDEO, ["要消耗 3 个点数，开始生成这 1 个视频吗？"])
+        press = window.press
+
+        def changed(choose):
+            window.lines[-1] = "要消耗 80 个点数，开始生成这 1 个视频吗？"
+            return press(choose)
+
+        window.press = changed
+        with self.assertRaises(Failure):
+            run()
+        self.assertFalse(told)
+        self.assertNotIn("批准", window.pressed)
+
+    def test_cancelled_or_unrelated_choice_is_not_approval(self):
+        window, told, run = self.confirm(VIDEO, ["This will use 3 credits."])
+        original = window.nodes
+
+        def cancelled():
+            nodes = original()
+            nodes[-3] = Node(flow.RADIO, "Cancel", cls="option-row")
+            return nodes
+
+        window.nodes = cancelled
+        with self.assertRaises(Failure):
+            run()
+        self.assertFalse(told)
+        self.assertEqual(window.pressed, [])
+
+    def test_exact_totals_in_both_layouts_and_english(self):
+        for lines in (["This will use 3 credits."], ["Generate 1 video for 3 credits?"],
+                      ["Omni 1.2 Flash 16:9 3 seconds 360p", "This will use 3 credits. Generate 1 video?"],
+                      ["要消耗 3 个点数，开始生成这 1 个视频吗？"]):
+            window, told, run = self.confirm(VIDEO, lines)
+            snapshot = window.nodes
+
+            def page():
+                nodes = snapshot()
+                if window.asking:
+                    nodes.insert(-3, Node(flow.RADIO, flow.ALWAYS[0], cls="option-row"))
+                return nodes
+
+            window.nodes = page
+            self.assertEqual(run()[0], 3)
+            self.assertEqual(told, [1])
+            self.assertEqual(window.pressed, ["批准"])
+
+    def test_no_fallback_or_reversal_of_material_roles(self):
+        question = "要消耗 3 个点数，开始生成这 1 个视频吗？"
+        base = "Omni 1.2 Flash 16:9 3 秒 360p "
+        reference = {**VIDEO, "referenceFiles": ["first.png"]}
+        first = {**reference, "frameMode": "first"}
+        veo = {**reference, "model": "veo-3.1-lite", "durationSeconds": None, "resolution": None}
+        for request, lines in ((first, [base + "第1张图作为首帧，实际采用默认开场"]),
+                               (first, [base + "第1张图作为首帧", "改为随机画面"]),
+                               (first, ["采用默认开场", base + "第1张图作为首帧"]),
+                               (first, [base + "Use image 1 as the first frame, but use the default opening instead"]),
+                               (first, [base + "Use image 1 as the first frame", "Ignore that."]),
+                               (reference, [base]), (reference, [base + "使用参考图", "不用了"]),
+                               (reference, [base + "Use 2 reference images"]),
+                               (veo, ["Veo 3.1 - Lite 16:9 参考图无法使用，改为纯文字 8 秒"]),
+                               (veo, ["Veo 3.1 - Lite 16:9 8s using the reference image", "Text only instead."])):
+            with self.subTest(lines=lines):
+                window, told, run = self.confirm(request, [*lines, question])
+                with self.assertRaises(Failure):
+                    run()
+                self.assertFalse(told)
+                self.assertNotIn("批准", window.pressed)
+        pair = {**first, "referenceFiles": ["first.png", "last.png"], "frameMode": "firstLast"}
+        for request, lines in ((first, [base + "第一张图片用作起始帧"]), (reference, [base + "使用附带的图片作为参考"]),
+                               (pair, [base, "Use image 1 as the first frame and image 2 as the last frame."]),
+                               (pair, [base, "First frame: image 1, last frame: image 2."]),
+                               (pair, [base, "第1张和第2张分别作为首帧和尾帧"]),
+                               (pair, [base, "Use images 1 and 2 as the first and last frames, respectively. No sound."]),
+                               (first, [base + "第 1 张参考图作为首帧，保持主体不变"]),
+                               (first, [base + "Use the first reference image as the start frame."]),
+                               (veo, ["Veo 3.1 - Lite 16:9 8 seconds using the reference image"])):
+            _, _, run = self.confirm(request, [*lines, question])
+            self.assertEqual(run()[0], 3)
+
+    def test_veo_ingredients_need_eight_seconds(self):
+        request = {**VIDEO, "model": "veo-3.1-lite", "referenceFiles": ["input.png"]}
+        del request["durationSeconds"], request["resolution"]
+        self.assertIn("8 秒", flow.sentence(request))
+        question = "要消耗 3 个点数，开始生成这 1 个视频吗？"
+        for duration in ("4 秒", "18 秒", ""):
+            _, told, run = self.confirm(request, ["Veo 3.1 - Lite 16:9 参考图 " + duration, question])
+            with self.assertRaises(Failure):
+                run()
+            self.assertFalse(told)
+        _, _, run = self.confirm(request, ["Veo 3.1 - Lite 16:9 参考图 8 秒", question])
+        self.assertEqual(run()[0], 3)
+
+    def test_frames_need_positive_ordered_confirmation(self):
+        request = {**VIDEO, "frameMode": "firstLast", "referenceFiles": ["first.png", "last.png"]}
+        base = "Omni 1.2 Flash 16:9 3 秒 360p "
+        roles = "第1张图作为首帧，第2张图作为尾帧"
+        question = "要消耗 3 个点数，开始生成这 1 个视频吗？"
+        self.assertIn("第2张图作为尾帧", flow.sentence(request))
+        self.assertTrue(flow.confirms_frames("第一张图片用作首帧", "first"))
+        for line in ("", base, base + "第二张图作为首帧，第一张图作为尾帧", base + "不能" + roles,
+                     base + roles + "，只作参考", base + "第1张图作为首帧"):
+            window, told, run = self.confirm(request, [line, question])
+            with self.assertRaises(Failure):
+                run()
+            self.assertFalse(told)
+            self.assertNotIn("批准", window.pressed)
+        _, _, run = self.confirm(request, [base + roles, question])
+        self.assertEqual(run()[0], 3)
+        _, told, run = self.confirm({**request, "maxCredits": 2}, [base + roles, question])
+        with self.assertRaises(Failure):
+            run()
+        self.assertFalse(told)
 
     def test_a_plain_question_is_read_and_approved(self):
         window, told, run = self.confirm(

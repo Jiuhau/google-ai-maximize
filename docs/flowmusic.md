@@ -34,17 +34,17 @@ node src/accounts-cli.js flowmusic-off                           # 清空清单�
 
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
-| `operation` | 否 | `create`（默认）生成一首；`get` [按编号取回](#取回已经生成好的get)，不发送、不扣积分；`remix` [改编整首歌](#改编整首歌remix)；`stems` [拆音轨](#拆音轨stems)，不扣积分 |
-| `prompt` | `create`、`remix` 必填 | 改编要求或要什么样的音乐：风格、乐器、情绪、速度、语言，最多 5000 字符 |
+| `operation` | 否 | `create`（默认）生成一首；`extend` 延长曲尾、`replace` 局部替换；`get` [按编号取回](#取回已经生成好的get)，不发送、不扣积分；`remix` [改编整首歌](#改编整首歌remix)；`stems` [拆音轨](#拆音轨stems)，不扣积分 |
+| `prompt` | `create`、`remix`、`extend`、`replace` 必填 | 生成、改编、延长或替换要求：风格、乐器、情绪、速度、语言，最多 5000 字符 |
 | `lyrics` | 否 | 歌词，最多 5000 字符。和 `instrumental` 不能同时填 |
 | `instrumental` | 否 | 纯音乐，不要人声 |
 | `title` | 否 | 想要的歌名 |
 | `model` | 否 | `lyria-4`（默认）或 `lyria-3.5`，对应网页上的 Lyria 4 / Lyria 3.5。改编只用 Lyria 4 |
 | `format` | 否 | `wav`（默认，Flow Music 保存的无损原件）或 `m4a`。`stems` 不收这个字段，音轨只有 M4A |
 | `waitSeconds` | 否 | 最多等多久，60–900 秒，默认 420 |
-| `clipId` / `conversationId` | `get`、`stems` 必填其一 | 上次结果里的编号。改编只填原曲的 `clipId` |
+| `clipId` / `conversationId` | `get`、`stems` 必填其一 | 上次结果里的编号。`remix`、`extend`、`replace` 必填原曲的 `clipId` |
 | `tracks` | 否 | 只在 `stems` 用：只要哪几条音轨 |
-| `accountId` | `remix` 必填 | 指定账号。指定了就只用它 |
+| `accountId` | `remix`、`extend`、`replace` 必填 | 指定账号。指定了就只用它 |
 | `requestId` | 是 | 每个新请求换一个；只有重试同一请求时沿用 |
 
 **网页上没有的参数，这里也没有。** Flow Music 的聊天界面没有时长、曲风、BPM 的表单，一切都是跟它的「制作人」说话。所以时长、速度这类要求请写进 `prompt`，**写了不保证**；`lyrics` 和 `title` 同样是随提示词交过去的，通常照用，但不保证逐字。服务只在调用方的原话后面接上三句固定说明（歌名、纯音乐与否、"现在就生成一首，不要反问"），不改调用方写的字；`remix` 只接最后那一句。
@@ -66,13 +66,21 @@ node src/accounts-cli.js flowmusic-off                           # 清空清单�
 '{"requestId":"flowmusic-001","prompt":"安静的独奏钢琴小品，大约 20 秒","instrumental":true}' | node src/main.js run flowmusic.song - --wait
 ```
 
+## 延长与局部替换
+
+`operation=extend` 从曲尾延长，传 `addSeconds`（整数秒，工具接收 1–164）。`operation=replace` 只替换一段，传原曲内的 `startSeconds`、`endSeconds`（整数秒，至少相隔 2 秒，不能覆盖整曲）。两种操作都要填 `accountId`、`clipId`、`prompt` 和新的 `requestId`，只用 Lyria 4。可选 `format` 和 `waitSeconds`。
+
+只处理本账号已完成、允许改编的原曲。无法排除购买积分或余额未达到实测的 60 token 时不发送。实测每种操作各一次，各扣 60 token（5 积分）。这不是固定报价。看新对话的用量流水和前后余额，尚未对上会给 `creditsSettled=false`。结果不明只用原账号、`progress.conversationId` 和 `operation=get` 取回，不要重发。
+
+结果的 `edit.requestedRegion` 是传给网站的秒数区间。延长会把曲尾 2 秒放进过渡区，模型还会调整。工具允许过渡区比请求最多再提前 2 秒开始、终点偏移最多 2 秒。局部替换要求原样命中所选区间，成品与原曲总时长相差不能超过 0.1 秒。两种编辑都核对成品时长，区间终点最多允许 0.1 秒的舍入偏差，延长后的余音最多保留 0.5 秒。核对不通过时保留原对话供取回，不重发。成品实际改动范围看 `edit.startSeconds` 和 `edit.endSeconds`。例如原曲约 43.85 秒，要求加 10 秒，实际从 39.9 秒开始衔接，总长 54.32 秒。局部替换实测 12–22 秒，成品时长不变。
+
 ## 改编整首歌（remix）
 
 ```powershell
 '{"requestId":"flowmusic-004","operation":"remix","accountId":"<result.accountId>","clipId":"<result.clipId>","prompt":"保留旋律，改成轻柔的木琴独奏，生成一个新版本"}' | node src/main.js run flowmusic.song - --wait
 ```
 
-- 填原曲所属的 `accountId`、原曲的 `clipId`、改编要求 `prompt` 和新的 `requestId`。可选 `format`、`waitSeconds` 和 `model=lyria-4`。只支持网页 Remix 的整首模式。局部替换、延长和裁剪的扣点还没实测。
+- 填原曲所属的 `accountId`、原曲的 `clipId`、改编要求 `prompt` 和新的 `requestId`。可选 `format`、`waitSeconds` 和 `model=lyria-4`。整曲用 `remix`。延长及局部替换见上文。
 - 发送前查账号、原曲归属、改编资格和余额。原曲必须已完成，至少剩 5 积分（60 token）。每次新开对话，把原曲和提示词一起交给制作人。风格和时长按提示词尽量满足。
 - `sourceClipId` 是原曲，`clipId` 是新版本。音频在 `artifacts`。结果不明时用同一账号和这次的 `conversationId` 走 `get`。
 - 改编要求也会接上「现在就生成一首，不要反问」那句固定说明，和 `create` 一样；制作人仍然只反问不生成时，报 `NO_SONG` 并带上它的原话。

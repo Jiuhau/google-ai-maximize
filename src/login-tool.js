@@ -6,12 +6,13 @@ import { promisify } from 'node:util';
 import { z } from 'zod';
 import { directAlias, accountReader, directOperations } from './gemini/access/accounts.js';
 import { definitions } from './gemini/contracts.js';
-import { loginMessage, loginCommand } from './login-status.js';
+import { directory, validName } from './account-names.js';
+import { localLoginState, loginMessage, loginCommand } from './login-status.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const reply = (text, isError = false) => ({ content: [{ type: 'text', text }], ...(isError && { isError }) });
-const schema = z.strictObject({
-  accountId: directAlias.optional().describe('账号在本机的名字。首次可省略，多个账号时优先 personal，用户指定时按指定名字登录。'),
+export const loginSchema = z.strictObject({
+  accountId: z.union([directAlias, z.string().refine(validName)]).optional().describe('账号在本机的名字。首次可省略，多账号时请先让用户选定中文名或原 ID。'),
 });
 
 // MCP results can be retained by the client. Keep the full address in the local console.
@@ -19,15 +20,41 @@ const schema = z.strictObject({
 function emailHint(home, id) {
   try {
     let path = join(home, 'direct');
+    if (lstatSync(path).isSymbolicLink()) return;
     for (const part of ['browser-profiles', id, 'data', 'Default', 'Preferences']) {
       path = join(path, part);
       if (lstatSync(path).isSymbolicLink()) return;
     }
+    const file = lstatSync(path);
+    if (!file.isFile() || file.nlink !== 1 || file.size > 4 * 1024 * 1024) return;
     const info = JSON.parse(readFileSync(path, 'utf8')).account_info;
     if (!Array.isArray(info) || info.length !== 1) return;
     const match = /^([\w.+-])[\w.+-]{0,127}@([\w.-])[\w.-]{0,127}$/.exec(info[0]?.email);
     if (match) return match[1] + '***@' + match[2] + '***';
   } catch { /* First login or profile currently being written. */ }
+}
+
+export function loginSelection(home, input, expected) {
+  const parsed = loginSchema.safeParse(input);
+  if (!parsed.success) throw Error('请只提供本机中文名或有效账号 ID，密码只填在 Google 页面上。');
+  const { accounts, reason } = accountReader(home, definitions)();
+  if (reason && reason !== 'No accounts configured') throw Error('账号清单无法读取，请检查账号配置、重名和读取权限后再登录。');
+  if (expected && !accounts.some(a => a.id === expected.id && a.identity === expected.identity
+      && a.displayName === expected.displayName && a.transport === 'gemini-webapi')) {
+    throw Error('账号清单已更改，未打开窗口。请重新运行 gmax login 选择。');
+  }
+  const names = directory(accounts);
+  const rows = accounts.filter(a => a.transport === 'gemini-webapi');
+  if (!parsed.data.accountId && rows.length > 1) {
+    const choices = rows.map((row, i) => (i + 1) + '. ' + names.name(row.id) + '  '
+      + (emailHint(home, row.id) ?? '邮箱未登记') + '  ' + localLoginState(home, row));
+    return { rows, menu: ['请选择要登录的本机账号，或运行 gmax login 本机账号名。', ...choices].join('\n') };
+  }
+  const id = names.resolve(parsed.data.accountId ?? rows[0]?.id ?? 'personal');
+  if (!directAlias.safeParse(id).success || accounts.some(a => a.id === id && a.transport !== 'gemini-webapi')) {
+    throw Error('这个名字没有对应的直连账号，请用 gmax accounts 核对账号名。');
+  }
+  return { id, name: names.name(id) };
 }
 
 async function launch(home, id) {
@@ -42,33 +69,25 @@ async function launch(home, id) {
 }
 
 export function loginTool(home, { rehearse = false, open = launch } = {}) {
-  const read = accountReader(home, definitions);
   return {
     name: 'account.login',
     description: '只在用户明确说要登录或重新登录 Google 时调用。打开本机登录窗口，不接收密码、验证码或登录凭据。请勿因其他工具报错而自动调用。',
-    inputSchema: schema,
+    inputSchema: loginSchema,
     async call(input) {
-      const args = schema.safeParse(input);
-      if (!args.success) return reply('请只提供账号在本机的名字，可用英文字母、数字、短横线和下划线，密码只填在 Google 页面上。', true);
-      const { accounts, reason } = read();
-      if (reason && reason !== 'No accounts configured') return reply('账号清单无法读取，请检查数据目录里的 accounts.json 和读取权限后再登录。', true);
-      const ids = accounts.filter(a => a.transport === 'gemini-webapi').map(a => a.id);
-      if (!args.data.accountId && ids.length > 1 && !ids.includes('personal')) {
-        return reply('有多个账号，请告诉我要登录哪一个（' + ids.join('、') + '）。', true);
-      }
-      const id = args.data.accountId ?? (ids.length === 1 ? ids[0] : 'personal');
-      if (accounts.some(a => a.id === id && a.transport !== 'gemini-webapi')) {
-        return reply('这个名字已被其他账号使用，请换一个本机名字再登录。', true);
-      }
-      if (rehearse) return reply('演练模式，未打开登录窗口。本机账号名为 ' + id + '。');
+      let selection;
+      try { selection = loginSelection(home, input); }
+      catch (error) { return reply(error.message, true); }
+      const { menu, id, name } = selection;
+      if (menu) return reply(menu, true);
+      if (rehearse) return reply('演练模式，未打开登录窗口。本机账号名为 ' + name + '。');
       try {
         if (open === launch && !existsSync(join(root, 'direct', '.venv', 'Scripts', 'python.exe'))) {
           return reply('登录组件还没装好，请在项目目录运行 .\\install.cmd。', true);
         }
         const email = emailHint(home, id);
         await open(home, id);
-        const who = email ? '上次使用 ' + email + '（本机叫 ' + id + '），完整邮箱见终端首行。'
-          : '本机账号名为 ' + id + '。';
+        const who = email ? '上次使用 ' + email + '（本机叫 ' + name + '），完整邮箱见终端首行。'
+          : '本机账号名为 ' + name + '。';
         return reply('已打开 Google AI Maximize 登录窗口。' + who
           + '先等自动检查。没有弹出 Chrome 就看终端结果。弹出时只做「你要做的」里列的步骤，完成后关掉专用 Chrome。密码只填在 Google 页面上。');
       } catch {

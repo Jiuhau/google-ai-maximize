@@ -73,12 +73,16 @@ def frame(*lines):
     say("")
 
 
+def display_name(vault):
+    return getattr(vault, "display_name", None) or vault.account
+
+
 def account_line(vault, address):
     if address:
-        return f"{address}（本机叫 {vault.account}）"
+        return f"{address}（本机叫 {display_name(vault)}）"
     if not vault.path.exists():
         return "用你想接入的、有 Google AI Pro 或 Ultra 订阅的 Google 账号"
-    return f"请使用本机名为 {vault.account} 的原 Google 账号"
+    return f"请使用本机名为 {display_name(vault)} 的原 Google 账号"
 
 
 def instructions(vault, address, title, music, music_only, *, switch=False):
@@ -98,8 +102,10 @@ def instructions(vault, address, title, music, music_only, *, switch=False):
 
 
 def retry_command(vault):
+    if display_name(vault) != vault.account:
+        return f"gmax login {display_name(vault)}"
     ids = pools.accounts(Path(default_home()))
-    return "gmax login" if list(ids) == [vault.account] or not ids and vault.account == "personal" else f"gmax login {vault.account}"
+    return "gmax login" if list(ids) == [vault.account] or not ids and vault.account == "personal" else f"gmax login {display_name(vault)}"
 
 
 class Attempt:
@@ -303,7 +309,7 @@ def enroll(vault, registered, enabled):
             previous = pools.profile_email(vault)
             action = "google"
             if vault.path.exists() and (vault.profile / "data").is_dir():
-                frame(account_line(vault, previous) if previous else f"本机账号：{vault.account}", "正在检查现有登录，暂时不用操作……")
+                frame(account_line(vault, previous) if previous else f"本机账号：{display_name(vault)}", "正在检查现有登录，暂时不用操作……")
                 try:
                     action = check(silent=True)
                 except Failure as exc:
@@ -375,14 +381,15 @@ def login():
             ctypes.windll.kernel32.SetConsoleTitleW("Google AI Maximize 登录")
         registered = pools.accounts(home)
         account = args.alias or args.account or ("personal" if args.personal else None)
-        if not account and "personal" in registered:
-            account = "personal"
         if not account and len(registered) > 1:
             say("已登记的账号：" + "、".join(Vault(name).account for name in registered))
             say("请指定要登录的账号，例如 gmax login " + next(iter(registered)))
             return False
         vault = Vault(account or next(iter(registered), "personal"))
+        vault.display_name = os.environ.pop("GAM_LOGIN_NAME", None)
         row = registered.get(vault.account)
+        if vault.display_name and vault.display_name != (row or {}).get("displayName", vault.account):
+            raise Failure("INVALID_REQUEST", "本机账号名已更改，请重新运行 gmax login 选择。")
         enabled = pools.enabled(home, vault.account, row)
         return enroll(vault, row, enabled)
 

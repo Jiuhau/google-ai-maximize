@@ -1,3 +1,4 @@
+import { loginSchema } from './login-tool.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {
@@ -13,6 +14,17 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod/v4';
 
+export function loginPrompt(params) {
+  const parsed = loginSchema.safeParse(params.arguments ?? {});
+  if (params.name !== 'login' || !parsed.success) {
+    throw new McpError(ErrorCode.InvalidParams, 'login 只收可选的本机账号名 accountId，请勿附带密码或验证码。');
+  }
+  const account = parsed.data.accountId ? '，accountId 为「' + parsed.data.accountId + '」' : '';
+  return { messages: [{ role: 'user', content: { type: 'text',
+    text: '我要登录 Google AI Maximize，请现在调用 google_ai_maximize 的 account_login（account.login）一次' + account + '，告诉我如何在本机完成登录。不要询问或接收密码和验证码。',
+  } }] };
+}
+
 export function createMcpHandler({ listTools, submit, getTask, queries }) {
   return async function handleMcp(req, res, body) {
     if (req.method !== 'POST') {
@@ -27,7 +39,11 @@ export function createMcpHandler({ listTools, submit, getTask, queries }) {
 
     const server = new Server(
       { name: 'google-ai-maximize', version: '0.1.0' },
-      { capabilities: { tools: {}, resources: {}, prompts: {} } },
+      { instructions: '仅在用户明确要求登录时调用 account_login，多个账号先询问选择。密码、验证码只在 Google 页面输入。'
+        + '指定账号可用本机中文名或原 ID。日常按工具参数调用，大任务先用 quota_status 查额度。'
+        + '先提交一次取得任务 id，再用 task_get 和 waitSeconds 等待取件。同一请求沿用 requestId，不要换编号重发。超时或结果未知只查询，不换号重发。'
+        + '遇验证、条款或付费提示请停下并交给本人处理。',
+        capabilities: { tools: {}, resources: {}, prompts: {} } },
     );
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
@@ -35,16 +51,10 @@ export function createMcpHandler({ listTools, submit, getTask, queries }) {
     });
 
     server.setRequestHandler(ListPromptsRequestSchema, () => ({
-      prompts: [{ name: 'login', description: '在本机打开 Google 登录窗口' }],
+      prompts: [{ name: 'login', description: '在本机打开 Google 登录窗口',
+        arguments: [{ name: 'accountId', description: '本机中文名或原 ID', required: false }] }],
     }));
-    server.setRequestHandler(GetPromptRequestSchema, ({ params }) => {
-      if (params.name !== 'login' || Object.keys(params.arguments ?? {}).length) {
-        throw new McpError(ErrorCode.InvalidParams, '请直接使用 login，不要附带密码或其他参数。');
-      }
-      return { messages: [{ role: 'user', content: { type: 'text',
-        text: '我要登录 Google AI Maximize，请现在调用 google_ai_maximize 的 account_login（account.login）一次，告诉我如何在本机完成登录。不要询问或接收密码和验证码。',
-      } }] };
-    });
+    server.setRequestHandler(GetPromptRequestSchema, ({ params }) => loginPrompt(params));
 
     server.setRequestHandler(ListToolsRequestSchema, async () => {
       const listed = await listTools();
@@ -66,7 +76,7 @@ export function createMcpHandler({ listTools, submit, getTask, queries }) {
       };
     });
 
-    server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+    server.setRequestHandler(CallToolRequestSchema, async ({ params }, { requestId }) => {
       if (params.task) {
         throw new McpError(ErrorCode.InvalidParams, 'MCP task augmentation is unavailable');
       }
@@ -75,7 +85,7 @@ export function createMcpHandler({ listTools, submit, getTask, queries }) {
       if (query) {
         const gone = new AbortController();
         res.once('close', () => gone.abort());
-        return query.call(params.arguments ?? {}, gone.signal);
+        return query.call(params.arguments ?? {}, gone.signal, requestId);
       }
       try {
         // Admission must resolve retries before consulting the live catalog.

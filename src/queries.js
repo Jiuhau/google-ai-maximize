@@ -2,6 +2,8 @@
 // task and send nothing to Google that generates. Like reading tasks:///<id> and the `tools` command,
 // they are not under the pool and tool switches, which decide what may be submitted.
 // See docs/runtime.md.
+import { taskContent } from './task-images.js';
+import { localNames } from './account-names.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
@@ -26,7 +28,7 @@ const taskSchema = z.strictObject({
 const quotaSchema = z.strictObject({
   noBrowser: z.boolean().optional().describe('只用现有会话读取最新额度，不启动专用浏览器。会话失效时返回原因。'),
   pool: z.enum(poolIds).optional().describe('只看一个池：gemini（Gemini 网页版）、aistudio、aimode、flowmusic、flow。不填看全部'),
-  accountId: z.string().min(1).max(128).optional().describe('只看一个账号'),
+  accountId: z.string().min(1).max(128).optional().describe('只看一个账号，可填本机中文名或原 ID'),
 });
 
 const content = value => ({ content: [{ type: 'text', text: JSON.stringify(value) }] });
@@ -45,7 +47,7 @@ function geminiAccount({ id, enabled, quotaState, supportedOperations, reason, w
   };
 }
 
-export function createQueries({ getTask, store, gemini }, { pollMs = 500, freshWaitMs = 8000 } = {}) {
+export function createQueries({ home, getTask, store, gemini, logins }, { pollMs = 500, freshWaitMs = 8000 } = {}) {
   const lifetime = new AbortController();
 
   // False once there is no point in waiting any longer.
@@ -58,7 +60,7 @@ export function createQueries({ getTask, store, gemini }, { pollMs = 500, freshW
     }
   }
 
-  async function task({ id, waitSeconds = 0 }, signal) {
+  async function task({ id, waitSeconds = 0 }, signal, requestId) {
     let found = await getTask(id);
     if (found == null) {
       return { isError: true, ...content(`没有找到任务 ${id}。任务编号是工具调用返回的 id（不是 requestId，也不是 videoId 这类对象编号）。`) };
@@ -68,7 +70,7 @@ export function createQueries({ getTask, store, gemini }, { pollMs = 500, freshW
         && await pause(Math.min(pollMs, deadline - performance.now()), signal)) {
       found = await getTask(id) ?? found;
     }
-    return content(found);
+    return taskContent(home, found, requestId);
   }
 
   // The same listing the `tools` command shows, probes and cache included. An answer still being
@@ -108,20 +110,31 @@ export function createQueries({ getTask, store, gemini }, { pollMs = 500, freshW
   }
 
   async function quota({ pool, accountId, noBrowser }, signal) {
+    let names;
+    try {
+      names = localNames(home);
+      if (accountId) accountId = names.resolve(accountId);
+    } catch (error) { throw new McpError(ErrorCode.InvalidParams, error.message); }
     const catalog = store.describe();
     const pools = {};
+    const notices = logins?.list(accountId) ?? [];
     for (const id of pool ? [pool] : poolIds) {
       const on = catalog.pools.find(item => item.id === id)?.enabled === true;
       const { accounts, note } = id === 'gemini' ? await geminiAccounts(signal, accountId, noBrowser) : await recordedAccounts(catalog, id, on, signal, accountId, noBrowser);
       const shown = accountId === undefined ? accounts : accounts.filter(account => account.accountId === accountId);
       for (const account of shown) {
+        const alert = notices.find(row => row.pool === id && row.accountId === account.accountId);
+        if (on && alert && account.enabled) account.loginNotice = names.show(alert);
         if (account.reason?.startsWith('LOGIN_REQUIRED: ')) account.reason = account.reason.slice('LOGIN_REQUIRED: '.length);
       }
+      const missing = notices.filter(row => row.pool === id && row.state === 'loginRequired'
+        && !shown.some(account => account.accountId === row.accountId));
       const empty = accountId === undefined ? '没有开通账号' : '这个池里没有这个账号';
       pools[id] = {
         enabled: on,
         ...(!counted.has(id) && { remaining: noNumbers }),
-        accounts: shown,
+        accounts: shown.map(names.show),
+        ...(on && missing.length && { loginNotices: missing.map(names.show) }),
         ...((note || !shown.length) && { note: note ?? empty }),
       };
     }
@@ -133,12 +146,12 @@ export function createQueries({ getTask, store, gemini }, { pollMs = 500, freshW
     description,
     inputSchema,
     annotations: { readOnlyHint: true },
-    async call(input, signal) {
+    async call(input, signal, requestId) {
       const parsed = inputSchema.safeParse(input);
       if (!parsed.success) {
         throw new McpError(ErrorCode.InvalidParams, 'Invalid tool input: ' + describeIssues(parsed.error.issues, input));
       }
-      return answer(parsed.data, AbortSignal.any([lifetime.signal, ...(signal ? [signal] : [])]));
+      return answer(parsed.data, AbortSignal.any([lifetime.signal, ...(signal ? [signal] : [])]), requestId);
     },
   });
 
@@ -146,7 +159,7 @@ export function createQueries({ getTask, store, gemini }, { pollMs = 500, freshW
     // Added to the description of every tool that answers with a task.
     resultHint: '返回任务编号后，用查任务的工具 task.get 取结果。',
     tools: [
-      tool('task.get', '按任务编号查状态、结果、错误和产物，内容和资源 tasks:///<id> 相同，五个池的任务都能查。'
+      tool('task.get', '按任务编号查五个池的状态、结果、错误和产物，小图附预览。'
         + '可以用 waitSeconds 等任务结束；只读，不会发送、重发或取消。', taskSchema, task),
       tool('quota.status', '看剩余额度，只读，不发生成请求。Gemini 网页版给出每个账号 5 小时和每周的剩余百分比、重置时间、观测时间和能不能用；'
         + 'Flow Music 给出每个账号现在剩多少积分、档位和最近几次发放；'

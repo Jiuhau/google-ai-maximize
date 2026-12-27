@@ -419,6 +419,35 @@ test('reference pictures are read by the local-file rules and staged for the wor
   assert.notEqual(f.sent()[1].referenceFiles[0], name);
 });
 
+test('image references and video frames use staged files and reject ambiguous input', async t => {
+  const f = fixture(t);
+  const folder = mkdtempSync(join(tmpdir(), 'gam-flow-frames-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const firstFrame = join(folder, 'first.png');
+  const lastFrame = join(folder, 'last.png');
+  writeFileSync(firstFrame, png(4, 4));
+  writeFileSync(lastFrame, png(9, 6));
+  const referenceImages = [firstFrame, lastFrame];
+  await assert.rejects(f.make('船', { lastFrame }), /首帧/);
+  await assert.rejects(f.make('船', { referenceImages, firstFrame }), /不能同时/);
+  await assert.rejects(f.make('船', { referenceImages: [...referenceImages, ...referenceImages] }, 'flow.image'), /referenceImages/);
+  await assert.rejects(f.make('船', { referenceImages: [join(folder, 'cookies.png')] }, 'flow.image'), /敏感/);
+  await assert.rejects(f.make('船', { firstFrame: join(folder, 'cookies.png') }), /敏感/);
+  assert.equal(f.sent().length, 0);
+  const image = await f.done(await f.make('画船', { referenceImages }, 'flow.image'));
+  assert.equal(image.status, 'succeeded');
+  const video = await f.done(await f.make('船', { firstFrame, lastFrame }));
+  assert.equal(video.result.frameMode, 'agent');
+  assert.match(video.result.frameNote, /未锁定/);
+  await f.done(await f.make('船', { firstFrame, model: 'veo-3.1-lite' }));
+  assert.deepEqual(f.sent().map(r => r.frameMode), [undefined, 'firstLast', 'first']);
+  for (const sent of f.sent()) {
+    assert.ok(!('firstFrame' in sent || 'lastFrame' in sent || 'referenceImages' in sent));
+    assert.ok(sent.referenceFiles.every(name => /^ref-[a-f0-9]{10}-[12]\.png$/.test(name)));
+  }
+  assert.deepEqual(f.staged()[1].map(([, bytes]) => bytes), [png(4, 4).length, png(9, 6).length]);
+});
+
 test('a picture this service may not read is refused before anything is queued', async t => {
   const f = fixture(t);
   const folder = mkdtempSync(join(tmpdir(), 'gam-flow-refs-'));
