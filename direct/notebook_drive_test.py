@@ -91,6 +91,48 @@ class Drive(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.writes, [(RPC.REFRESH_SOURCE, [None, [core.SOURCE], [2]])])
         self.assertEqual(self.events[-1]["sourceId"], core.SOURCE)
 
+    async def test_nested_reply_and_internal_identity(self):
+        self.responses[RPC.CHECK_SOURCE_FRESHNESS] = [[None, False, [core.SOURCE]]]
+        self.after = [[None, True, [core.SOURCE]]]
+        identity = "ab" * 32
+        execute = drive.execute
+
+        async def after_worker_validation(client, request, progress, boundary):
+            internal = dict(request, expectedIdentity=identity)
+            drive.validate(internal)
+            result = await execute(client, internal, progress, boundary)
+            self.assertNotIn("expectedIdentity", boundary.expected)
+            return result
+
+        with patch.object(drive, "execute", after_worker_validation):
+            result = await self.invoke("driveSync", **SYNC)
+        self.assertIs(result["result"]["synced"], True)
+        self.assertEqual(len(self.writes), 1)
+        output = json.dumps([result, self.events, self.writes])
+        self.assertNotIn(identity, output)
+        self.assertNotIn("expectedIdentity", output)
+
+    async def test_ambiguous_freshness_never_authorizes_refresh(self):
+        stale = [None, False, [core.SOURCE]]
+        for payload in ([[None, False, ["other"]]], [stale, stale], [stale, [None, True, ["other"]]],
+                        [[None, False]], [[None, False, []]], [[None, False, [core.SOURCE, "other"]]],
+                        [[None, False, core.SOURCE]], [[None, 0, [core.SOURCE]]],
+                        [[1, False, [core.SOURCE]]], [stale + [None]]):
+            with self.subTest(payload=payload):
+                self.responses[RPC.CHECK_SOURCE_FRESHNESS] = payload
+                result = await self.invoke("driveCheck", **SYNC)
+                self.assertEqual(result["result"]["sources"][0]["driveState"], "unknown")
+                result = await self.invoke("driveSync", **SYNC)
+                self.assertEqual(result["error"]["remoteState"], "notStarted")
+                self.assertFalse(self.writes or self.events)
+
+    async def test_wrong_id_cannot_confirm_refresh(self):
+        self.after = [[None, True, ["other"]]]
+        with patch.object(drive.asyncio, "sleep", side_effect=TimeoutError):
+            result = await self.invoke("driveSync", **SYNC)
+        self.assertEqual(result["error"]["remoteState"], "unknown")
+        self.assertEqual(len(self.writes), 1)
+
     async def test_drift_and_health_never_write(self):
         for health, state in [(None, "unknown"), (1, "inaccessible"), (2, "syncing"),
                               (4, "deleted"), (5, "gen_ai_access_denied"), (99, "unknown")]:

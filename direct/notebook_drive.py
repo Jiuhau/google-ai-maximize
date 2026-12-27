@@ -27,7 +27,7 @@ _STALE = object()
 def validate(request):
     identifier(request.get("notebookId"))
     action = request.get("action")
-    allowed = {"action", "notebookId", "accountId", "noBrowser"}
+    allowed = {"action", "notebookId", "accountId", "noBrowser", "expectedIdentity"}
     if action == "sourceDrive":
         allowed.update(("driveId", "title", "mimeType"))
         identifier(request.get("driveId"))
@@ -100,8 +100,23 @@ async def _check(api, book, row):
     state = _state(row)
     if state:
         return state
+    # The 0.8.7 web decoder discards the echoed ID and ignores extra rows.
+    # Bind the raw reply before decoding, including on post-refresh reads.
+    decode = web_sources.interpret_source_freshness
+    fresh = None
+
+    def checked(payload):
+        nonlocal fresh
+        if isinstance(payload, list) and payload:
+            if (len(payload) != 1 or not isinstance(payload[0], list) or len(payload[0]) != 3
+                    or payload[0][0] is not None or payload[0][2] != [row.id]):
+                raise DecodingError("Ambiguous Drive freshness response")
+        fresh = decode(payload)
+        return fresh
+
     try:
-        fresh = await api.check_freshness(book, row.id)
+        with patch.object(web_sources, "interpret_source_freshness", checked):
+            await api.check_freshness(book, row.id)
     except DecodingError:
         return "unknown"
     return "fresh" if fresh is True else "stale" if fresh is False else "unknown"
@@ -137,6 +152,7 @@ async def _confirm(api, book, source, document, kind, *, sync):
 
 
 async def execute(client, request, progress, boundary):
+    request = {key: value for key, value in request.items() if key != "expectedIdentity"}
     api, book, action = client.sources, request["notebookId"], request["action"]
     rows = await _rows(api, book)
     if action == "sourceDrive":
