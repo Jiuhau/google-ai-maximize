@@ -132,10 +132,17 @@ const guides = {
   'notebook.sources': {
     time: '来源处理可能晚于添加请求结束。',
     ids: '添加后检查 status，未就绪用 list 查看，保留 sourceId。',
-    fields: { ...notebookFields, title: '来源标题', text: '最多十万字', url: '公开 HTTPS 网页', file: '本机 UTF-8 文本或 PDF 的绝对路径，最多 10 MiB' },
+    fields: { ...notebookFields, title: '来源标题', text: '最多十万字', url: '公开 HTTPS 网页', file: '本机 UTF-8 文本或 PDF 的绝对路径，最多 10 MiB',
+      items: '每项含 operation 和对应字段，支持 addText、addUrl、addFile，按内容或网址去重',
+      driveId: '单个 Google 文件编号，不填网址', mimeType: 'Google 原生文件类型', sourceId: '已添加的 Drive 来源编号' },
     examples: { list: notebook, addText: { ...notebook, requestId: 'book-002', title: '第一章', text: '潮汐与引力有关。' },
       addUrl: { ...notebook, requestId: 'book-003', url: 'https://example.org/' },
-      addFile: { ...notebook, requestId: 'book-004', file: 'C:/example/notes.txt' } },
+      addFile: { ...notebook, requestId: 'book-004', file: 'C:/example/notes.txt' },
+      batch: { ...notebook, requestId: 'book-batch', items: [{ operation: 'addText', title: '笔记', text: '潮汐与引力有关。' },
+        { operation: 'addUrl', url: 'https://example.org/' }] },
+      addDrive: { ...notebook, requestId: 'book-drive', driveId: 'example-file', title: '笔记', mimeType: 'application/vnd.google-apps.document' },
+      checkDrive: { ...notebook, sourceId: 'example-source' },
+      syncDrive: { ...notebook, requestId: 'book-sync', sourceId: 'example-source' } },
   },
   'notebook.ask': {
     time: '等待回答和引用。',
@@ -145,10 +152,13 @@ const guides = {
   },
   'notebook.studio': {
     time: '后台最多等待 900 秒，拿到作品编号后即释放账号。',
-    ids: '生成未完成时从 progress 或 list 取 artifactId，用原账号执行 get。只查本地任务请用任务编号。',
-    fields: { ...notebookFields, artifactId: '成品编号', download: '默认 true，false 只查状态', language: 'Notebook 支持的语言代码，默认 zh_Hans',
-      instructions: '生成要求', waitSeconds: '后台等待秒数，audio 和 slides 默认 600，get 默认 0。显式传 0 不等待' },
-    examples: { audio: { ...notebook, requestId: 'book-006' }, slides: { ...notebook, requestId: 'book-007' },
+    ids: '生成超时查看原任务，后台最多续取 2 小时。过期用原账号和 progress 或 list 中的 artifactId 执行 get。',
+    fields: { ...notebookFields, artifactId: '成品编号', download: '默认 true，false 只返回状态和编号，仍会执行请求的生成', language: 'Notebook 支持的语言代码，默认 zh_Hans',
+      format: '只用于幻灯片，默认 pdf，PowerPoint 选 pptx', instructions: '生成要求', waitSeconds: '后台等待秒数，生成默认 600，get 默认 0。显式传 0 不等待' },
+    examples: { audio: { ...notebook, requestId: 'book-006' }, slides: { ...notebook, requestId: 'book-007', format: 'pptx' },
+      report: { ...notebook, requestId: 'book-report', instructions: '整理成学习报告' },
+      video: { ...notebook, requestId: 'book-video', download: false }, mindMap: { ...notebook, requestId: 'book-map' },
+      infographic: { ...notebook, requestId: 'book-graphic' },
       list: notebook, get: { ...notebook, artifactId: 'example-product' } },
   },
   'test.echo': {
@@ -513,6 +523,7 @@ export function unknownTool(name) {
 }
 
 function typeText(json) {
+  if (json.oneOf?.every(option => option.type === 'object')) return '对象';
   if (json.const !== undefined) return '只能是 ' + json.const;
   if (json.enum) return '只能是 ' + json.enum.join(' / ');
   if (json.type === 'integer' || json.type === 'number') {

@@ -65,15 +65,44 @@ export async function withNotebookStage(home, file, work) {
   }
 }
 
-export async function collect(stage, result, writeArtifact) {
+const products = {
+  audio: { 'overview.m4a': 'audio/mp4', 'overview.wav': 'audio/wav' },
+  report: { 'report.md': 'text/markdown' },
+  video: { 'overview.mp4': 'video/mp4' },
+  mindMap: { 'mind-map.json': 'application/json' },
+  infographic: { 'infographic.png': 'image/png', 'infographic.jpg': 'image/jpeg' },
+};
+const slides = {
+  pdf: { 'slides.pdf': 'application/pdf' },
+  pptx: { 'slides.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation' },
+};
+
+function checkTree(bytes) {
+  const root = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  function visit(node, depth) {
+    if (depth > 64 || typeof node?.name !== 'string' || !node.name.trim()
+        || Object.keys(node).some(key => key !== 'name' && key !== 'children')) throw Error();
+    if (node.children !== undefined) {
+      if (!Array.isArray(node.children)) throw Error();
+      for (const child of node.children) visit(child, depth + 1);
+    }
+  }
+  if (!root?.children?.length) throw Error();
+  visit(root, 0);
+}
+
+export async function collect(stage, result, writeArtifact, format = 'pdf') {
   try {
     const { name, sizeBytes, mimeType, sha256 } = result.file;
-    const names = result.kind === 'audio' ? ['overview.m4a', 'overview.wav'] : ['slides.pdf'];
-    if (!names.includes(name) || !Number.isSafeInteger(sizeBytes) || sizeBytes < 1 || sizeBytes > maxOutput) throw Error();
+    const allowed = result.kind === 'slides' ? slides[format] : products[result.kind];
+    if (typeof name !== 'string' || !Object.hasOwn(allowed, name) || allowed[name] !== mimeType
+        || !Number.isSafeInteger(sizeBytes) || sizeBytes < 1 || sizeBytes > maxOutput) throw Error();
+    if (name === 'report.md' && sizeBytes > 16 * 1024 * 1024
+        || name === 'mind-map.json' && sizeBytes > 32 * 1024 * 1024) throw Error();
     const bytes = await boundedRead(join(stage, name), sizeBytes);
-    const allowed = result.kind === 'audio' ? ['audio/mp4', 'audio/wav'] : ['application/pdf'];
-    if (bytes.length !== sizeBytes || !allowed.includes(mimeType) || identify(name, bytes, maxOutput) !== mimeType
-        || sha256 && createHash('sha256').update(bytes).digest('hex') !== sha256) throw Error();
+    if (bytes.length !== sizeBytes || sha256 !== undefined && createHash('sha256').update(bytes).digest('hex') !== sha256) throw Error();
+    if (name === 'mind-map.json') checkTree(bytes);
+    else if (identify(name, bytes, maxOutput) !== mimeType) throw Error();
     if (name === 'overview.wav') wav(bytes);
     const path = writeArtifact(name, bytes);
     return [{ path, filename: name, mimeType, sizeBytes }];

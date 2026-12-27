@@ -122,9 +122,9 @@
 | 工具 | 操作 | 离线覆盖 |
 | --- | --- | --- |
 | `notebook.manage` | list、create、get | 账号选择、笔记本列表和详情 |
-| `notebook.sources` | list、addText、addUrl、addFile | 来源状态、网址和文件限制、临时副本 |
+| `notebook.sources` | list、addText、addUrl、addFile、batch、addDrive、checkDrive、syncDrive | 来源状态、网址和文件限制、临时副本、批量逐项调用与绑定、Drive 来源编号和跳过同步 |
 | `notebook.ask` | 提问、当前会话追问 | 来源、引用定位、任务去重和历史 |
-| `notebook.studio` | audio、slides、list、get | 进度、中断、只读取件、M4A、WAV 和 PDF 校验 |
+| `notebook.studio` | audio、slides、report、video、mindMap、infographic、list、get | 进度、中断、只读取件、跳过下载、M4A、WAV、PDF、PPTX、Markdown、MP4、JSON 和图片校验 |
 
 ## 还没补上的空白
 
