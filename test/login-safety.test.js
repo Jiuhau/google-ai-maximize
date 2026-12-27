@@ -224,3 +224,142 @@ test('task image previews stay under the encoded envelope limit and inside their
   assert.equal(lookup(file), 1);
   q.close();
 });
+
+test('an unwritable final record leaves restart protection without extending it on every restart', async t => {
+  const home = fixture(t);
+  let time = 1000;
+  let writable = true;
+  const clock = { now: () => time, rename(from, to) {
+    if (!writable) throw Error('simulated write failure');
+    fs.renameSync(from, to);
+  } };
+  for (const pool of ['flow', 'aistudio']) {
+    const gate = submissionGate(home, pool, clock);
+    const start = time;
+    const error = Object.assign(Error('refused'), { code: 'VERIFICATION_REQUIRED', remoteState: 'unknown' });
+    const work = () => {
+      writable = false;
+      throw error;
+    };
+    await assert.rejects(pool === 'flow' ? gate.observe(work) : gate.run(null, work), /暂停记录写入失败/);
+    assert.equal(error.remoteState, 'unknown');
+    assert.throws(gate.check, /暂停/);
+    writable = true;
+    time += 10000;
+    const restarted = submissionGate(home, pool, clock);
+    assert.throws(restarted.check, /未能保存.*暂停到/);
+    const deadline = Date.parse(restarted.report([{}])[0].pausedUntil);
+    assert.equal(deadline, start + 95 * 60000);
+    time = deadline - 1;
+    assert.throws(submissionGate(home, pool, clock).check, /暂停/);
+    time++;
+    const recovered = submissionGate(home, pool, clock);
+    recovered.check();
+    writable = false;
+    await assert.rejects(recovered.run(null, assert.fail), /未发送/);
+    writable = true;
+    await recovered.run(null, () => 'ok');
+    submissionGate(home, pool, clock).check();
+  }
+});
+
+test('concurrent work keeps its marker until the last completion and does not block live diagnostics', async t => {
+  const home = fixture(t);
+  const gate = submissionGate(home, 'flow');
+  const first = Promise.withResolvers();
+  const running = gate.observe(() => first.promise);
+  await gate.observe(() => 'ok');
+  const stored = () => JSON.parse(fs.readFileSync(join(home, 'flow-submissions.json'), 'utf8'));
+  assert.ok(stored().pendingUntil);
+  submissionGate(home, 'flow', { inspectOnly: true }).check();
+  first.resolve('finished');
+  assert.equal(await running, 'finished');
+  assert.equal(stored().pendingUntil, undefined);
+  submissionGate(home, 'flow').check();
+  let time = 1000;
+  const timed = submissionGate(home, 'aistudio', { now: () => time });
+  const reject = () => { throw Object.assign(Error(), { code: 'VERIFICATION_REQUIRED' }); };
+  await assert.rejects(timed.observe(reject), /暂停/);
+  const deadline = timed.report([{}])[0].pausedUntil;
+  time += 5000;
+  await assert.rejects(timed.observe(reject), /暂停/);
+  assert.equal(timed.report([{}])[0].pausedUntil, deadline);
+});
+
+for (const scenario of ['single', 'mixed', 'before', 'after']) {
+  test('balance verification pauses all Flow submissions: ' + scenario, async t => {
+    const home = fixture(t);
+    setFlowAccounts(home, ['Example_A', 'personal']);
+    let reads = 0, sends = 0;
+    const spawnProcess = () => {
+      const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough() });
+      child.stdin.once('data', chunk => queueMicrotask(() => {
+        const request = JSON.parse(chunk);
+        let reply;
+        if (request.action === 'balance') {
+          reads++;
+          const reject = scenario === 'after' ? reads === 2 : request.accountId === 'Example_A';
+          reply = reject ? { ok: false, error: { code: 'VERIFICATION_REQUIRED', remoteState: 'notStarted' } }
+            : { ok: true, result: { credits: 10, tier: 'pro' } };
+        } else {
+          sends++;
+          const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC', 'base64');
+          fs.writeFileSync(join(request.stagingDir, 'example.png'), bytes);
+          reply = { ok: true, result: { pieces: [{}], files: [{ name: 'example.png', sizeBytes: bytes.length,
+            sha256: createHash('sha256').update(bytes).digest('hex') }] } };
+        }
+        child.stdout.end(JSON.stringify(reply));
+        child.emit('close', 0);
+      }));
+      return child;
+    };
+    const tool = createFlowTools(home, { dedicated: () => true, occupy: (_, work) => work() }, { spawnProcess })
+      .find(item => item.name === 'flow.image');
+    const execute = () => tool.execute({ prompt: 'demo' }, { accountId: 'Example_A', writeArtifact: name => name });
+    if (scenario === 'mixed') {
+      const rows = await tool.poolQuota(undefined, undefined, true);
+      assert.equal(rows.find(row => row.id === 'personal').credits, 10);
+      assert.ok(rows.every(row => row.paused));
+    } else if (scenario === 'after') {
+      const result = await execute();
+      assert.equal(result.artifacts[0].filename, 'example.png');
+      assert.equal(result.creditsAfter, null);
+    } else {
+      await assert.rejects(scenario === 'before' ? execute() : tool.poolQuota(undefined, 'Example_A', true),
+        error => error.remoteState === 'notStarted' && error.message.split('整个池暂停').length === 2);
+    }
+    assert.equal(sends, scenario === 'after' ? 1 : 0);
+    assert.throws(() => tool.bind({ accountId: 'personal' }), /暂停/);
+    assert.throws(submissionGate(home, 'flow').check, /暂停/);
+    const report = await diagnose(home, { env: {}, python: join(home, 'fake.exe'), ping: assert.fail });
+    assert.ok(report.some(line => /Flow · .*暂停到/.test(line)));
+    const until = tool.poolAccounts()[0].pausedUntil;
+    await tool.poolQuota(undefined, 'personal', true);
+    assert.equal(tool.poolAccounts()[0].pausedUntil, until);
+  });
+}
+
+test('bounded image container checks discard damaged payloads with intact edges', t => {
+  const home = fixture(t);
+  const id = randomUUID();
+  const dir = join(home, 'artifacts', id);
+  fs.mkdirSync(dir, { recursive: true });
+  // Synthetic 2x2 solid colour fixtures.
+  const samples = {
+    gif: 'R0lGODdhAgACAIEAAH94UAAAAAAAAAAAACwAAAAAAgACAAAIBgABCAQQEAA7',
+    jpeg: '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAACAAIDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAT/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAwX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCUBMM//9k=',
+    webp: 'UklGRjAAAABXRUJQVlA4ICQAAABwAQCdASoCAAIAAUAmJYgCdAFAAAD+4Ll/G/1a+TJSKv75oAA=',
+  };
+  for (const [format, data] of Object.entries(samples)) {
+    const bytes = Buffer.from(data, 'base64');
+    const filename = 'example.' + format;
+    const file = { filename, path: join(dir, filename), sizeBytes: bytes.length, mimeType: 'image/' + format };
+    const task = { id, tool: 'flow.image', status: 'succeeded', result: { artifacts: [file] } };
+    fs.writeFileSync(file.path, bytes);
+    assert.equal(taskContent(home, task, 1).content.length, 2, format);
+    bytes.fill(0, format === 'jpeg' ? bytes.indexOf(Buffer.from('ffc4', 'hex')) : 13, bytes.length - 2);
+    fs.writeFileSync(file.path, bytes);
+    const { content } = taskContent(home, task, 1);
+    assert.deepEqual(content, [{ type: 'text', text: JSON.stringify(task) }], format);
+  }
+});

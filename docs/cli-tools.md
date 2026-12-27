@@ -93,7 +93,7 @@ run 直接给出结果；返回的 id 是任务号，可用 get <任务号> 再�
 
 ## gemini.research
 
-制定、确认和执行深度调研计划，查询或导出报告。耗时：2–10 分钟，个别超过半小时，最多等 60 分钟。run 会自动确认计划并等到报告完成；到点还没完成时任务是 interrupted（不是完成）。
+运行深度调研、追问、查看进度或取回报告。耗时：2–10 分钟，个别超过半小时，最多等 60 分钟。run 会自动确认计划并等到报告完成；到点还没完成时任务是 interrupted（不是完成）。
 
 get、status、followUp 的 researchId 填 result.researchId（还在跑时看 progress.researchId），不是任务号。报告在 result.reportText。
 
@@ -200,7 +200,7 @@ followUp 的 conversationId、expectedTurnId 取上次的 result.conversationId�
 
 ## gemini.video
 
-生成、编辑视频或原生 GIF。耗时：75–105 秒，最多等 10 分钟。
+生成视频或按视频编号取回成片。耗时：75–105 秒，最多等 10 分钟。
 
 参考图先用 node src/assets-cli.js import <账号> <文件> 导入，拿到 ref。get 的 videoId 填结果的 result.videoId（任务 interrupted 时看 progress.videoId，服务也会在后台继续取回），只回读，不重新生成。
 
@@ -324,7 +324,7 @@ get 的 canvasId 填结果的 result.canvasId。正文在 result.content，文�
 
 ## gemini.slides
 
-创建、修改和导出演示文稿。耗时：约 25 秒，页数多时更久。交付画布源码，不是 PPTX 或 PDF。
+创建演示文稿或按演示文稿编号取回。耗时：约 25 秒，页数多时更久。交付画布源码，不是 PPTX 或 PDF。
 
 get 的 presentationId 填结果的 result.presentationId。
 
