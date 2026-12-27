@@ -144,10 +144,10 @@ const guides = {
     examples: { ask: { ...notebook, requestId: 'book-005', question: '第一章讲了什么？' } },
   },
   'notebook.studio': {
-    time: '默认提交即返回进度，可等待最多 900 秒。',
+    time: '后台最多等待 900 秒，拿到作品编号后即释放账号。',
     ids: '生成未完成时从 progress 或 list 取 artifactId，用原账号执行 get。只查本地任务请用任务编号。',
     fields: { ...notebookFields, artifactId: '成品编号', download: '默认 true，false 只查状态', language: 'Notebook 支持的语言代码，默认 zh_Hans',
-      instructions: '生成要求', waitSeconds: '等待成品的秒数，默认 0' },
+      instructions: '生成要求', waitSeconds: '后台等待秒数，audio 和 slides 默认 600，get 默认 0。显式传 0 不等待' },
     examples: { audio: { ...notebook, requestId: 'book-006' }, slides: { ...notebook, requestId: 'book-007' },
       list: notebook, get: { ...notebook, artifactId: 'example-product' } },
   },

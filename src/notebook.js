@@ -63,7 +63,7 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
     if (params.sourceIds) params.sourceIds = [...new Set(params.sourceIds)];
     if (action === 'notebookList') params.limit ??= 20;
     if (downloads.has(action)) {
-      params.waitSeconds ??= 0;
+      params.waitSeconds ??= action === 'studioGet' ? 0 : 600;
       if (action === 'studioGet') params.download ??= true;
       else params.language = languageCode(params.language ?? 'zh_Hans');
     }

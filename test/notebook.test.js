@@ -197,6 +197,17 @@ test('only a vetted local source is staged and no source path crosses the worker
   assert.equal(f.requests.length, 1);
 });
 
+test('Studio waits in the background only for new work unless explicitly overridden', async t => {
+  const f = fixture(t, () => pending);
+  for (const operation of ['audio', 'slides']) {
+    for (const options of [{}, { waitSeconds: 0 }, { waitSeconds: 900 }]) {
+      const requestId = operation + '-' + (options.waitSeconds ?? 'default');
+      await f.run('studio', { ...slides, operation, requestId, ...options });
+      assert.equal(f.requests.at(-1).waitSeconds, options.waitSeconds ?? 600);
+    }
+  }
+});
+
 test('partial progress merges; get recovers without resubmission and a restart retains the same task', async t => {
   const f = fixture(t, (req, send) => {
     if (req.action === 'studioGet') return ok(product);
@@ -212,9 +223,10 @@ test('partial progress merges; get recovers without resubmission and a restart r
   assert.equal(task.progress.notebookId, book.notebookId);
   assert.match(task.error, /get/);
   assert.equal(f.requests[0].language, 'zh_Hans');
-  assert.equal(f.requests[0].waitSeconds, 0);
+  assert.equal(f.requests[0].waitSeconds, 600);
   assert.equal((await f.run('studio', { ...get, download: false })).status, 'succeeded');
   assert.equal(f.requests[1].stagingDir, undefined);
+  assert.equal(f.requests[1].waitSeconds, 0);
   f.tasks.close();
   const restarted = createTasks(f.store, f.home, f.gemini, f.access);
   assert.equal((await restarted.submit('notebook.studio', slides)).id, task.id);

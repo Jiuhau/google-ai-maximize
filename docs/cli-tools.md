@@ -895,7 +895,7 @@ citations 为空表示没有返回引用。conversationId 仅可指定此笔记�
 
 ## notebook.studio
 
-audio 生成音频，slides 生成 PDF 幻灯片，list 列出成品，get 按 artifactId 只读取件（download 默认 true）。未完成时用原账号和 progress 中的编号执行 get，不要重发生成。耗时：默认提交即返回进度，可等待最多 900 秒。
+audio 生成音频，slides 生成 PDF 幻灯片，list 列出成品，get 按 artifactId 只读取件（download 默认 true）。提交即返回任务号，生成默认在后台等 600 秒，get 默认不等待。未完成时用原账号和 progress 中的编号执行 get，不要重发生成。耗时：后台最多等待 900 秒，拿到作品编号后即释放账号。
 
 生成未完成时从 progress 或 list 取 artifactId，用原账号执行 get。只查本地任务请用任务编号。
 
@@ -914,7 +914,7 @@ audio 生成音频，slides 生成 PDF 幻灯片，list 列出成品，get 按 a
 | `sourceIds` | 数组（每项文本，1–1000 项） | 本笔记本的来源编号，自动去重。省略时请先确认所有来源已就绪 |
 | `language` | 文本 | Notebook 支持的语言代码，默认 zh_Hans |
 | `instructions` | 文本 | 生成要求 |
-| `waitSeconds` | 整数，0–900 | 等待成品的秒数，默认 0 |
+| `waitSeconds` | 整数，0–900 | 后台等待秒数，audio 和 slides 默认 600，get 默认 0。显式传 0 不等待 |
 | `artifactId` | 文本 | 成品编号 |
 | `download` | true / false | 默认 true，false 只查状态 |
 

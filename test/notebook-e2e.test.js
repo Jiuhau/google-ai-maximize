@@ -42,7 +42,7 @@ test('Notebook tasks through the isolated worker and SDK to simulated HTTP', { s
     rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   });
 
-  async function run(tool, input, receipt) {
+  async function finish(tool, input) {
     events.length = 0;
     const name = 'notebook.' + tool;
     const { id } = await tasks.submit(name, input);
@@ -51,14 +51,19 @@ test('Notebook tasks through the isolated worker and SDK to simulated HTTP', { s
       await delay(30);
       row = tasks.getTask(id);
     } while (['queued', 'running'].includes(row.status));
+    assert.equal((await tasks.submit(name, input)).id, id);
+    assert.doesNotMatch(JSON.stringify(row), /googleusercontent|fake-sid/);
+    return row;
+  }
+
+  async function run(tool, input, receipt) {
+    const row = await finish(tool, input);
     assert.equal(row.status, 'succeeded', row.error);
     assert.equal(row.result.accountId, input.accountId === '示例甲' ? 'fake-a' : 'fake-b');
     assert.equal(events[0].event, 'submitted');
     assert.equal(events[1][receipt], row.result[receipt]);
     assert.ok(row.result[receipt]);
     assert.equal(events.at(-1).ok, true);
-    assert.equal((await tasks.submit(name, input)).id, id);
-    assert.doesNotMatch(JSON.stringify(row), /googleusercontent|fake-sid/);
     return row.result;
   }
 
@@ -78,10 +83,20 @@ test('Notebook tasks through the isolated worker and SDK to simulated HTTP', { s
   assert.equal(answer.citations[0].sourceId, source);
   for (const [operation, artifactId, mime] of [['audio', 'talk', 'audio/mp4'], ['slides', 'deck', 'application/pdf']]) {
     const result = await run('studio', { ...book, operation, requestId: operation, sourceIds: [source, source],
-      instructions: '概述', language: 'zh-CN', waitSeconds: 5 }, 'artifactId');
+      instructions: '概述', language: 'zh-CN' }, 'artifactId');
     assert.deepEqual(events[2], { event: 'submitted', notebookId: book.notebookId, artifactId, ready: true });
     const [file] = result.artifacts;
     assert.equal(file.mimeType, mime);
     assert.equal(readFileSync(file.path).length, file.sizeBytes);
   }
+  const pending = await finish('studio', { ...book, operation: 'audio', requestId: 'no-wait',
+    instructions: '概述', waitSeconds: 0 });
+  assert.equal(pending.status, 'interrupted');
+  assert.match(pending.error, /NOT_READY/);
+  assert.equal(pending.progress.artifactId, 'talk');
+  const fetched = await finish('studio', { ...book, operation: 'get', requestId: 'read-only',
+    artifactId: pending.progress.artifactId, download: false });
+  assert.equal(fetched.status, 'succeeded', fetched.error);
+  assert.equal(fetched.result.status, 'ready');
+  assert.equal(events.length, 1);
 });
