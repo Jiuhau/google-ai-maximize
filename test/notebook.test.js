@@ -181,7 +181,7 @@ test('only a vetted local source is staged and no source path crosses the worker
   writeFileSync(file, '资料');
   assert.equal((await upload(file)).result.status, 'processing');
   assert.equal(content, '资料');
-  assert.equal(f.requests[0].filename, 'source.md');
+  assert.equal(f.requests[0].filename, 'source.txt');
   assert.equal(f.requests[0].file, undefined);
   assert.ok(!existsSync(f.requests[0].stagingDir));
   for (const [name, bytes] of [['credentials.txt', '例'], ['invalid.pdf', '例'], ['big.txt', Buffer.alloc(10485761)],

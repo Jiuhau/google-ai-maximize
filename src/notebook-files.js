@@ -2,7 +2,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { BlockList, isIP } from 'node:net';
-import { extname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { boundedRead, directory, identify, readNamedFile } from './gemini/assets.js';
 import { kinds, extensionOf } from './gemini/attachments.js';
 import { wav } from './gemini/features/media-bytes.js';
@@ -48,8 +48,8 @@ export async function withNotebookStage(home, file, work) {
           const ext = extensionOf(name);
           return ext === 'pdf' || kinds[ext] === 'text' && ext !== 'html' ? maxInput : 0;
         });
-        identify(extensionOf(source.filename) === 'pdf' ? 'source.pdf' : 'source.txt', source.bytes);
-        filename = 'source' + extname(source.filename).toLowerCase();
+        filename = extensionOf(source.filename) === 'pdf' ? 'source.pdf' : 'source.txt';
+        identify(filename, source.bytes);
         await writeFile(join(stagingDir, filename), source.bytes, { flag: 'wx', mode: 0o600 });
       }
     } catch (error) {
