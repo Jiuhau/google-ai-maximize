@@ -6,6 +6,8 @@ import {
   ListResourcesRequestSchema,
   ListResourceTemplatesRequestSchema,
   ListToolsRequestSchema,
+  ListPromptsRequestSchema,
+  GetPromptRequestSchema,
   McpError,
   ReadResourceRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
@@ -25,11 +27,23 @@ export function createMcpHandler({ listTools, submit, getTask, queries }) {
 
     const server = new Server(
       { name: 'google-ai-maximize', version: '0.1.0' },
-      { capabilities: { tools: {}, resources: {} } },
+      { capabilities: { tools: {}, resources: {}, prompts: {} } },
     );
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
+    });
+
+    server.setRequestHandler(ListPromptsRequestSchema, () => ({
+      prompts: [{ name: 'login', description: '在本机打开 Google 登录窗口' }],
+    }));
+    server.setRequestHandler(GetPromptRequestSchema, ({ params }) => {
+      if (params.name !== 'login' || Object.keys(params.arguments ?? {}).length) {
+        throw new McpError(ErrorCode.InvalidParams, '请直接使用 login，不要附带密码或其他参数。');
+      }
+      return { messages: [{ role: 'user', content: { type: 'text',
+        text: '我要登录 Google AI Maximize，请现在调用 google_ai_maximize 的 account_login（account.login）一次，告诉我如何在本机完成登录。不要询问或接收密码和验证码。',
+      } }] };
     });
 
     server.setRequestHandler(ListToolsRequestSchema, async () => {

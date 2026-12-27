@@ -770,6 +770,14 @@ class Confirming(unittest.TestCase):
 
 
 class Reading(unittest.TestCase):
+    def test_no_browser_read_with_no_session_never_opens_chrome(self):
+        from unittest.mock import patch
+        with patch.object(flow_read.session, "enrolled", return_value="fixture"), patch.object(
+                flow_read.session, "load", return_value=None), patch.object(
+                flow_read.session, "refresh") as refresh, self.assertRaises(Failure):
+            flow_read.read({"accountId": "example", "noBrowser": True})
+        refresh.assert_not_called()
+
     def envelope(self, method, payload):
         return ")]}'\n\n123\n" + json.dumps([["wrb.fr", method, json.dumps(payload)]]) + "\n4\n[[\"e\"]]\n"
 

@@ -232,6 +232,14 @@ def read(request):
         if request.get("models") is not False:
             result["models"] = capabilities(client)
         return result
+    if request.get("noBrowser") is True:
+        saved = session.load(vault, session.enrolled(vault))
+        if not saved:
+            raise session.login_required()
+        try:
+            return work(Client(saved))
+        except Stale as stale:
+            raise stale.failure from None
     return with_session(vault, work)
 
 

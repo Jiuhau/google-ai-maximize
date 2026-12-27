@@ -130,7 +130,7 @@ const reasons = {
   INVALID_PROFILE: '专用浏览器目录无效，请检查账号配置。',
   INVALID_PROXY: '代理地址无效，请检查 GAM_PROXY。',
   INVALID_REQUEST: '请求内容无效。',
-  NOT_INSTALLED: '缺少 Python 环境，请运行 uv sync --frozen --project direct --python 3.13。',
+  NOT_INSTALLED: '缺少 Python 环境，请在项目目录运行 .\\install.cmd。',
   CONSENT_REQUIRED: 'AI Studio 有需要账号本人同意的内容。请本人在终端运行 node src/accounts-cli.js aistudio-setup <账号别名> 开通。',
   MODEL_UNAVAILABLE: '这个账号的页面上用不了这个模型。',
   UNSUPPORTED_SETTING: '这个模型不支持所选的设置。',

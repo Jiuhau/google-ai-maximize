@@ -27,7 +27,7 @@ def accounts(home):
 
 
 def enabled(home, account, registered):
-    if not registered or not registered.get("enabled"):
+    if registered and not registered.get("enabled"):
         return []
     off = set()
     db = home / "tasks.sqlite"
@@ -37,9 +37,9 @@ def enabled(home, account, registered):
                 "SELECT id FROM preferences WHERE kind='pool' AND enabled=0")}
     pools = []
     for name in LABELS:
-        if name in off:
+        if name in off or (home / (name + ".off")).exists():
             continue
-        if name != "gemini":
+        if name != "gemini" and registered and name not in registered.get("automatic", {}).get("pendingPools", []):
             data = config(home, name)
             if account not in data.get("accountIds", [data.get("accountId")]):
                 continue

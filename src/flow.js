@@ -178,7 +178,7 @@ const reasons = {
   INVALID_PROFILE: '专用浏览器目录无效，请检查账号配置。',
   INVALID_PROXY: '代理地址无效，请检查 GAM_PROXY。',
   INVALID_REQUEST: '请求内容无效。',
-  NOT_INSTALLED: '缺少 Python 环境，请运行 uv sync --frozen --project direct --python 3.13。',
+  NOT_INSTALLED: '缺少 Python 环境，请在项目目录运行 .\\install.cmd。',
   CONSENT_REQUIRED: 'Flow 弹出了需要账号本人处理的窗口，服务不代点。',
   PAGE_CHANGED: 'Flow 页面和预期不一样，可能改版了。',
   VERIFICATION_REQUIRED: 'Google 要求人机验证，需要本人在专用浏览器里处理。',
@@ -336,10 +336,10 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
   // The last reading of each account, so that a listing and a request a moment apart read once.
   const recent = new Map();
 
-  async function readBalance(id, { signal, force = false } = {}) {
+  async function readBalance(id, { signal, force = false, noBrowser } = {}) {
     const held = recent.get(id);
     if (!force && held && held.at >= loginTime(home, id) && held.at + freshMs > Date.now()) return held.promise;
-    const promise = runWorker(home, reader, { action: 'balance', accountId: id }, isBalance,
+    const promise = runWorker(home, reader, { action: 'balance', accountId: id, ...(noBrowser && { noBrowser }) }, isBalance,
       AbortSignal.any([AbortSignal.timeout(readBudgetMs), ...(signal ? [signal] : [])]), spawnProcess)
       .then(balance => {
         noteBalance(home, id, balance);
@@ -468,9 +468,9 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
     poolAccounts: () => logins.report(flowStatus(home, id => Boolean(gemini.dedicated(id)))),
     // Reading nothing at all is reported, so the answer can say its figures are from the last
     // time rather than from now.
-    async poolQuota(signal, only) {
+    async poolQuota(signal, only, noBrowser) {
       const ids = flowAccounts(home).filter(id => (!only || id === only) && gemini.dedicated(id));
-      const tried = await Promise.allSettled(ids.map(id => readBalance(id, { signal })));
+      const tried = await Promise.allSettled(ids.map(id => readBalance(id, { signal, noBrowser, force: noBrowser })));
       if (ids.length && tried.every(one => one.status === 'rejected')) throw tried[0].reason;
       return logins.report(flowStatus(home, id => Boolean(gemini.dedicated(id))));
     } };

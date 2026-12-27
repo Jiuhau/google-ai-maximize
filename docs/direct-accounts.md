@@ -1,25 +1,28 @@
-# Dedicated Gemini SDK accounts
+# 账号和旧命令参考
 
-The local account pool supports the independent `gemini-webapi` transport. The account alias identifies the application's dedicated local login. Use letters, numbers, underscores or hyphens, up to 128 characters. Windows reserved device names are excluded.
+新用户运行 `gmax login` 即可。账号名只在本机区分 Google 账号。新账号默认启用，服务按当时的登录、能力、额度和扣费检查接受请求。无需停止服务、试发消息或登记记录编号。首个账号默认叫 personal。用 `gmax login work` 新增一个名叫 work 的账号。
 
-Run these commands from the project root, using the intended local GAM_HOME. First, sign in through the dedicated browser using the SDK setup instructions. Keep credentials out of command arguments, the account JSON and Git.
+## 常用开关
+
+- `gmax pool gemini off` 关闭整个 Gemini 池，`gmax tool gemini.chat off` 单独关闭对话。换成 on 重开，池开关不改变单项偏好。
+- `gmax tools --available` 检查当前能调用的任务工具。MCP 清单也包含还没完成登录或授权的工具。
+- `node src/accounts-cli.js list` 查看登记。以下维护命令从项目根目录运行。旧账号文件的操作记录、池顺序和停用状态保留。旧版本无法区分从未登记和主动撤销，已有局部登记的账号沿用原范围。
+- 另行调整账号范围时，`flow-on`、`flowmusic-on`、`aimode-on` 后写完整账号列表，例 `node src/accounts-cli.js flow-on personal work`。对应的 `flow-off`、`flowmusic-off`、`aimode-off`、`aistudio-off` 关闭该池的账号接入。登录跳过 AI Studio 后可运行 `node src/accounts-cli.js aistudio-setup personal`，这一维护命令还会处理上传声明及测试生成。
+
+## 仅限兼容旧配置
+
+以下是原来的手动维护命令，日常安装和登录都跳过这一节。修改账号信息前先停服务。`direct-add` 只适用于历史上已保存会话但从未登记的账号。旧 `accept` 和 `revoke` 保留为逐账号逐操作的登记和撤销命令，`accept` 仍需旧记录。普通开关直接用上面的 `gmax`。旧的 `.\direct-check.cmd --verify` 会发送最多两轮消息并消耗额度。
 
     node src/accounts-cli.js direct-check alpha
     node src/accounts-cli.js direct-add alpha
     node src/accounts-cli.js check alpha
     node src/accounts-cli.js list
 
-The first command performs a read-only SDK probe even before the alias is registered. A successful probe must include authenticated, fresh identity evidence. Registration stores the opaque binding in the same pool as existing browser accounts, with the account disabled and no accepted operations. Missing quota or an unknown paid fallback switch does not prevent registration. `LOGIN_REQUIRED` means the dedicated SDK login is missing or invalid. Run `.\login.cmd alpha` in a local interactive terminal. The service can stay running. Example for the default alias: 账号 personal 的 Google 登录失效了，请在本机终端运行 .\login.cmd personal 重新登录（会打开一个专用 Chrome 窗口）。
-
     node src/accounts-cli.js accept alpha gemini.chat new --record local-validation
     node src/accounts-cli.js accept alpha gemini.chat continue --record local-validation
     node src/accounts-cli.js enable alpha
     node src/accounts-cli.js disable alpha
     node src/accounts-cli.js revoke alpha gemini.chat new
-
-For initial personal verification, stop the local service and run `node direct/verify.mjs alpha` in a trusted interactive terminal after configuring its dedicated SDK login. This command checks both windows and explicit disabled paid fallback, asks for one explicit confirmation, and performs at most two fixed synthetic chat turns. It records fresh read-only quota evidence before each send and after each reply, with timestamps, both remaining windows, reset times when supplied, billing state, and response-match flags. Failed attempts preserve available evidence. A decrease is an observation only; independent debit is unproven. Unchanged, reset or failed samples cannot establish a debit. A depleted first-round window stops the second turn. A prior attempted verification blocks repetition for the binding. It never registers or enables the account. Acceptance requires a real independent validation record, explicit confirmation, and fresh eligibility before and after confirmation. Account management commands outside the personal verification do not generate messages. Stop the service before account management commands that require the shared exclusive home lock.
-
-Chat new/continue, research run/followUp/status/get (see [deep research](direct-research.md)), search and analyze/followUp (see [search and analysis](direct-find.md)), image, canvas and slides (see [direct media](direct-media.md)), music and video (see [direct music and video](direct-av.md)), learning (see [learning](direct-learning.md)) and podcast, schedule and agent (see [direct tasks](direct-tasks.md)) are implemented for this transport. Each operation is accepted separately, for example `accept alpha gemini.search search --record <reference>`. Research status/get and canvas/slides get remain available with an exhausted quota because they submit nothing. Automated generation requires a matching bound identity, explicit operation acceptance, an enabled account, fresh positive five-hour and weekly quota evidence, a supported model and explicit evidence that paid fallback is disabled. Missing quota is unknown; a paid fallback switch is reported separately from the balance. If SDK quota is unavailable, the account remains registered and can be probed without consumption. There is no automatic generation in that state.
 
 Creating a scheduled task needs Google Tasks connected to Gemini on that account. `node src/accounts-cli.js tasks-connect alpha` guides the owner through that optional consent in the dedicated browser and verifies it without sending anything to Gemini (see [first-use preparation](accounts.md#首次使用前的准备)). `node src/accounts-cli.js tasks-reset alpha` forgets a recorded `TASKS_NOT_CONNECTED`; the service may keep running.
 

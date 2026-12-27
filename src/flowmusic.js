@@ -130,7 +130,7 @@ const reasons = {
   INVALID_PROXY: '代理地址无效，请检查 GAM_PROXY。',
   INVALID_REQUEST: '请求内容无效。',
   INVALID_HOME: '数据目录无效。',
-  NOT_INSTALLED: '缺少 Python 环境，请运行 uv sync --frozen --project direct --python 3.13。',
+  NOT_INSTALLED: '缺少 Python 环境，请在项目目录运行 .\\install.cmd。',
   CREDITS_EXHAUSTED: 'Flow Music 的积分不够，没有发送。',
   GENERATION_FAILED: 'Flow Music 说这次没有做出歌曲。',
   NO_SONG: 'Flow Music 回了话，但没有生成歌曲。',
@@ -447,12 +447,12 @@ export function createFlowMusicTools(home, gemini, { spawnProcess = spawn, timeo
   // Reads every account's balance from Flow Music and gives the listing back. Only for the
   // read-only allowance query, which spends nothing. Reading nothing at all is reported, so the
   // answer can say the figures are from the last time rather than from now.
-  async function poolQuota(signal, only) {
+  async function poolQuota(signal, only, noBrowser) {
     const ids = usable().filter(id => !only || id === only);
     const tried = await Promise.allSettled(ids.map(async accountId => {
       const saved = balanceOf(home, accountId);
-      if (saved && Date.parse(saved.at) >= loginTime(home, accountId) && Date.now() - Date.parse(saved.at) < quotaFreshMs) return;
-      const result = await runWorker(home, { accountId, action: 'quota' }, isQuota,
+      if (!noBrowser && saved && Date.parse(saved.at) >= loginTime(home, accountId) && Date.now() - Date.parse(saved.at) < quotaFreshMs) return;
+      const result = await runWorker(home, { accountId, action: 'quota', ...(noBrowser && { noBrowser }) }, isQuota,
         AbortSignal.any([AbortSignal.timeout(quotaBudgetMs), ...(signal ? [signal] : [])]),
         spawnProcess);
       noteBalance(home, accountId, result);

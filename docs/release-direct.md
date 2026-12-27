@@ -1,6 +1,12 @@
 # 正式开通直连服务
 
-把直连服务从工作树里的手动进程换成登录自启的正式服务，并让各 AI 客户端连上。`<仓库>` 指主目录检出（`main`），命令在 PowerShell 里执行。
+在普通 PowerShell 运行下面一行，安装和更新使用同一条命令。它会执行公开仓库 main 上的脚本，请先确认来源可信。
+
+```powershell
+irm https://raw.githubusercontent.com/Jiuhau/google-ai-maximize/main/install.ps1 | iex
+```
+
+已有源码请直接在主目录运行 `.\install.cmd`，不要在临时工作树登记自启。同名任务指向其他目录时会停止安装，原任务不变。`<仓库>` 指主目录检出（`main`），命令在 PowerShell 里执行。
 
 ## 运行形态
 
@@ -11,12 +17,42 @@
 | Python 环境 | `<仓库>\direct\.venv`（`uv sync --frozen --project direct --python 3.13`），服务固定从这里启动 worker |
 | 数据目录 | `%LOCALAPPDATA%\Google AI Maximize Direct`（账号、登录、任务、授权都在这里，换代码位置不用重登） |
 | 启动方式 | 计划任务 `GoogleAIMaximize`，本人登录时启动，不提权，`conhost --headless` 无窗口 |
-| 代理 | 守护脚本去掉继承的 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`，只给 Google 请求设 `GAM_PROXY`（默认 `http://127.0.0.1:7897`） |
+| 代理 | 守护脚本去掉继承的 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`，只给 Google 请求设 `GAM_PROXY`（新安装默认直连。旧版已有账号的机器保留原来的本机代理默认值，可用用户环境变量 `GAM_PROXY` 指定） |
 | 崩溃重启 | `scripts\autostart\supervise.mjs` 守护：跑满 1 分钟后退出的 1 秒后重启，连续秒退的间隔加倍，最长 5 分钟。守护脚本自身异常退出时计划任务再重启 3 次 |
 | 日志 | 数据目录 `logs\serve.log`，超过 5 MB 时在下次启动服务前轮换到 `serve.previous.log` |
 | 端口 | 每次随机，地址和令牌写在数据目录 `connection.json` |
 
-## 开通步骤
+## 安装器做了什么
+
+1. 在线入口优先用 Git 克隆 main 或按快进方式更新，缺 Git 时用 main 的 ZIP。默认位置 `%LOCALAPPDATA%\Programs\GoogleAI-Maximize`，可通过 `GAM_INSTALL_DIR` 指定。下载后和本地安装一样调用 `.\install.cmd`。
+2. 检查前置软件。缺哪项就按提示执行相应命令，然后打开新终端重试。安装器不替用户批准其他软件的安装。
+
+   ```powershell
+   winget install -e --id OpenJS.NodeJS.LTS
+   winget install -e --id Python.Python.3.13
+   winget install -e --id astral-sh.uv
+   winget install -e --id Google.Chrome
+   ```
+
+3. 更新前检查排队和运行中的任务，有任务就等结束后再更新。安装器调用 `npm ci` 和 `uv sync --frozen --project direct --python 3.13`。升级旧直连账号时先在数据目录备份 `accounts.before-login-<时间>.json`，只改账号清单，保留原登记、停用状态、池和工具偏好。不会重登或搬走浏览器资料。
+4. 注册普通权限的登录自启任务 `GoogleAIMaximize`，已存在且指向本目录就沿用。启动后检查 `gmax status` 对应的本机服务。给 Claude Code 和 Codex 执行下列登记（实际传入绝对路径）。已有同名项就跳过，其他客户端按安装器打印的 JSON 配置。
+
+   ```powershell
+   claude mcp add --scope user google_ai_maximize -- node "<仓库>\src\stdio.js"
+   codex mcp add google_ai_maximize -- node "<仓库>\src\stdio.js"
+   ```
+
+5. 把项目 `bin` 目录加入当前用户的 PATH。重开终端后可在任意目录运行 `gmax status`、`gmax login`。用原始命令手动维护时，`node src/main.js status` 和 `.\login.cmd` 仍然可用。
+
+## 第一次使用
+
+重新打开 AI 客户端，在 `/mcp` 检查工具。全新安装有 29 项，包括 12 个 Gemini、6 个 AI Studio、5 个 Flow、AI Mode、Flow Music、登录、两个查询和本地回显。播客关闭。在 Claude Code 输入 `/mcp__google_ai_maximize__login`，或在 Codex、Claude Code 说「登录」。密码和验证码只在专用浏览器的 Google 页面输入。关掉整个专用窗口后自动登记和启用，不要求记录编号。Flow Music 的首次同意由本人操作，AI Studio 展示条款原文后输入 yes 才同意，直接回车跳过。建提醒另需本人关联 Google Tasks。见[登录步骤](../README.md#登录和开通)和[手动命令参考](direct-accounts.md)。
+
+## 只读核对
+
+用 `gmax status` 核对服务。用 `quota_status` 查看额度，传 `accountId` 可限定账号，加 `noBrowser: true` 只读现有会话、强制查新读数且不打开专用浏览器。会话过期时可能无法获得新读数。需要验证任务回读时可调用 `test_echo` 再用 `task_get` 读取，不消耗生成额度。重新登录和管理开关无需重启服务。
+
+## 手动重启
 
 先确认没有正在运行的任务（停服务会把进行中的生成记成结果不明）。
 
@@ -33,60 +69,6 @@ Start-ScheduledTask -TaskName GoogleAIMaximize
 Start-Sleep 5
 $since; & $ours | Select-Object ProcessId,CreationDate
 ```
-
-1. 停掉手动起的服务。用下面的命令找，相对路径 `src\main.js serve` 和仓库根目录绝对路径的两种都要停：
-
-   ```powershell
-   Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object CommandLine -match 'main\.js.*serve' | Select-Object ProcessId,CreationDate,CommandLine
-   ```
-
-2. 在 `<仓库>` 的 `main` 上装依赖：
-
-   ```powershell
-   cd <仓库>
-   npm ci
-   uv sync --frozen --project direct --python 3.13
-   ```
-
-3. 登录账号（服务运行时也可以），再停服务逐个登记要开放的操作（见 [README](../README.md#登录和开通)），然后只读核对：
-
-   ```powershell
-   node src\accounts-cli.js check <账号别名>
-   ```
-
-   `paidFallbackState` 要是 `disabled`、`quotaState` 是 `available`。播客[暂时关闭](direct-tasks.md#播客)，可以不登记。
-
-4. 注册自启并启动（先加 `-WhatIf` 看一遍也可以）：
-
-   ```powershell
-   .\scripts\autostart\register.ps1 -Start
-   node src\main.js tools
-   ```
-
-   `tools` 里启用的账号应有可用操作，再用 `pool gemini on`、`tool <名称> on` 打开要用的工具。
-
-5. 接入 AI 客户端：按 [README 的 MCP 配置](../README.md#用-mcp)登记 `src\stdio.js`。用统一脚本管理多个客户端的，可把各客户端都指向 `src\stdio.js`，具体做法自行安排。
-6. 按「冒烟清单」逐端验证。
-
-建提醒是可选项，不影响开通：账号要先关联 Google Tasks，由账号本人决定，命令是 `node src\accounts-cli.js tasks-connect <账号>`（授权范围见[账号说明](accounts.md#首次使用前的准备)）。
-
-## 旧服务
-
-旧服务是从仓库根目录手动起的 `src\main.js serve`，用当时的默认数据目录 `%LOCALAPPDATA%\Google AI Maximize`（现在的默认规则见 [README](../README.md#数据目录)），只有回显工具，没有自启入口。开通第 1 步停掉即可，数据目录保留。
-
-## 冒烟清单
-
-不冒烟播客（已暂时关闭）。
-
-服务侧一次（不发消息）：`node src\main.js tools`，启用的账号 `quotaState` 为 `available`。额外扣费状态未知或已开启时账号整体不可用，开通第 3 步的 `check` 已逐号确认过。
-
-每个客户端各开一个新会话：
-
-1. 工具清单里有 `test_echo` 和 12 个 `gemini_*`（播客关闭期间没有 `gemini_podcast`）；[开通了 AI Studio 池](aistudio.md)的还有 `aistudio_generate`、`aistudio_video`、`aistudio_speech`、`aistudio_music`、`aistudio_transcribe` 和 `aistudio_image`（在 `tools` 里关掉的不出现）。[开通了 AI Mode 池](aimode.md)的还有 `aimode_search`。
-2. 调 `test_echo` `{"text":"ping"}`，读结果为 `succeeded`。不耗额度。
-3. 调一次 `gemini_chat` `{"operation":"new","prompt":"只回复 OK","requestId":"smoke-<客户端>-1"}`，读结果为 `succeeded`。这是唯一的真实请求。结果不明时不要换 `requestId` 重发，先用 `get` 回读。
-
-全部做完再看一次 `tools` 的各账号两个窗口的余量，并在 Gemini 网页确认“额外用量”仍为关闭。
 
 ## 回退
 

@@ -24,6 +24,7 @@ const taskSchema = z.strictObject({
     .describe(`任务没结束时最多等这么多秒再返回，不填不等，最多 ${maxWaitSeconds}`),
 });
 const quotaSchema = z.strictObject({
+  noBrowser: z.boolean().optional().describe('只用现有会话读取最新额度，不启动专用浏览器。会话失效时返回原因。'),
   pool: z.enum(poolIds).optional().describe('只看一个池：gemini（Gemini 网页版）、aistudio、aimode、flowmusic、flow。不填看全部'),
   accountId: z.string().min(1).max(128).optional().describe('只看一个账号'),
 });
@@ -72,8 +73,9 @@ export function createQueries({ getTask, store, gemini }, { pollMs = 500, freshW
 
   // The same listing the `tools` command shows, probes and cache included. An answer still being
   // refreshed is waited for a little: before a large job an old number is of no use.
-  async function geminiAccounts(signal, accountId) {
+  async function geminiAccounts(signal, accountId, noBrowser) {
     try {
+      if (noBrowser) return { accounts: (await gemini.readQuota(accountId, signal)).map(geminiAccount) };
       const until = performance.now() + freshWaitMs;
       let { accounts } = await gemini.describe(accountId);
       while (accounts.some(account => account.refreshing) && performance.now() < until
@@ -90,14 +92,14 @@ export function createQueries({ getTask, store, gemini }, { pollMs = 500, freshW
   // can read a real figure is asked for a fresh one, which costs no quota — but only while it is
   // switched on, and only for as long as one call may take: a reading that drags on must not take
   // the other pools' answers down with it.
-  async function recordedAccounts(catalog, pool, enabled, signal, accountId) {
+  async function recordedAccounts(catalog, pool, enabled, signal, accountId, noBrowser) {
     const tools = catalog.tools.filter(row => row.pool === pool).map(row => store.getTool(row.id));
     const read = enabled && counted.has(pool) && tools.map(tool => tool?.poolQuota).find(Boolean);
     let rows;
     let note;
     if (read) {
       const budget = AbortSignal.any([AbortSignal.timeout(readQuotaMs), ...(signal ? [signal] : [])]);
-      try { rows = await read(budget, accountId); } catch { note = '这次没读到剩余额度，下面是上一次读到的'; }
+      try { rows = await read(budget, accountId, noBrowser); } catch { note = '这次没读到剩余额度，下面是上一次读到的'; }
     }
     rows ??= tools.map(tool => tool?.poolAccounts).find(Boolean)?.() ?? [];
     return { accounts: rows.map(({ id, enabled: on, ...rest }) => ({
@@ -105,13 +107,16 @@ export function createQueries({ getTask, store, gemini }, { pollMs = 500, freshW
     })), note };
   }
 
-  async function quota({ pool, accountId }, signal) {
+  async function quota({ pool, accountId, noBrowser }, signal) {
     const catalog = store.describe();
     const pools = {};
     for (const id of pool ? [pool] : poolIds) {
       const on = catalog.pools.find(item => item.id === id)?.enabled === true;
-      const { accounts, note } = id === 'gemini' ? await geminiAccounts(signal, accountId) : await recordedAccounts(catalog, id, on, signal, accountId);
+      const { accounts, note } = id === 'gemini' ? await geminiAccounts(signal, accountId, noBrowser) : await recordedAccounts(catalog, id, on, signal, accountId, noBrowser);
       const shown = accountId === undefined ? accounts : accounts.filter(account => account.accountId === accountId);
+      for (const account of shown) {
+        if (account.reason?.startsWith('LOGIN_REQUIRED: ')) account.reason = account.reason.slice('LOGIN_REQUIRED: '.length);
+      }
       const empty = accountId === undefined ? '没有开通账号' : '这个池里没有这个账号';
       pools[id] = {
         enabled: on,

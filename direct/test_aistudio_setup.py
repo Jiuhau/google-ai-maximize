@@ -90,7 +90,7 @@ class Account(ToolWindow):
 
 
 class SetupTests(WorkerCase):
-    def run_setup(self, account, *answers):
+    def run_setup(self, account, *answers, terms_only=False):
         """Returns what setup returned or the code of its failure; `self.asked` holds the questions."""
         self.asked, self.said, answers = [], [], list(answers)
 
@@ -112,10 +112,16 @@ class SetupTests(WorkerCase):
             return answer(account) if callable(answer) else answer
         with patch.object(studio, "opened", opened), patch.object(studio.browser, "require_closed"):
             try:
-                return setup.setup("personal", ask, self.said.append)
+                return setup.setup("personal", ask, self.said.append, terms_only=terms_only)
             except Failure as error:
                 self.message = error.error["message"]
                 return error.error["code"]
+
+    def test_login_only_shows_terms_and_never_generates_or_uploads(self):
+        with patch.object(setup, "allow_uploads", side_effect=AssertionError), patch.object(
+                setup, "verify", side_effect=AssertionError):
+            self.assertEqual(self.run_setup(Account(), True, terms_only=True), (None, False))
+        self.assertEqual(len(self.asked), 1)
 
     def test_a_new_account_is_asked_twice_and_then_works(self):
         account = Account()

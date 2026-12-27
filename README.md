@@ -1,64 +1,41 @@
 # Google AI Maximize
 
-在 Windows 本机把自己订阅的 Gemini Apps 账号变成 AI 客户端和命令行能调的工具：对话、联网搜索、深度调研、文件分析、图片、视频、音乐、画布、幻灯片、学习资料、多步任务和提醒。服务管理账号、额度、开关和任务记录，MCP、命令行、HTTP 共用同一份。
+在 Windows 的普通 PowerShell 里粘贴这一行即可安装，再运行一次即可更新。
 
-- 用订阅账号直连（Gemini Apps 的网页接口），不用付费 API，不走匿名网关。额外扣费没有明确关闭、或额度读不到时不发送（AI Studio 和 AI Mode 两个池例外，见下）。
-- **新安装默认只有本地回显 `test.echo` 可用**（MCP 里另有两个只读查询 `task.get`、`quota.status`）。每个账号的每个操作由本人验收登记后才开放，公开代码不带任何账号。
-- 仅供本机个人使用。直连依赖第三方库 Gemini-API（AGPL-3.0，单独安装），Google 改版后可能失效。
+```powershell
+irm https://raw.githubusercontent.com/Jiuhau/google-ai-maximize/main/install.ps1 | iex
+```
+
+也可以直接告诉 AI **「帮我安装 GitHub 上 Jiuhau/google-ai-maximize 的 MCP，装好以后告诉我怎么登录。」** 已经下载源码时，在项目根目录运行 `.\install.cmd`。
+
+让 AI 使用你自己的 Google 订阅来聊天、搜索、分析文件、做调研和生成图片、视频、音乐。仅供 Windows 本机个人使用。Gemini 网页直连依赖单独安装的 Gemini-API（AGPL-3.0），网页变动可能影响可用性。
 
 ## 安装
 
-需要 Windows、Node.js 24.14+、Python 3.13、[uv](https://docs.astral.sh/uv/)，以及 Chrome 或 Edge。在项目目录打开 PowerShell：
+安装器检查 Node.js 24.14+、Python 3.13、uv、Chrome。缺软件时会列出相应的 winget 命令。默认下载到 `%LOCALAPPDATA%\Programs\GoogleAI-Maximize`，有 Git 就克隆 main，否则下载 ZIP。安装依赖后设置 Windows 登录自启，启动本机服务，给找到的 Claude Code、Codex 登记 MCP，在当前用户的 PATH 加入 `gmax`。已有同名登记会保留，其他客户端可复制安装器打印的配置。自定义安装目录可先设置 `GAM_INSTALL_DIR`。
 
-```powershell
-npm ci
-uv sync --frozen --project direct --python 3.13
-```
-
-想先不登录试一下：`npm start` 起服务，另开一个窗口执行
-
-```powershell
-$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-'{"text":"你好"}' | node src/main.js run test.echo -
-```
-
-看到 `result.text` 是“你好”就说明服务和命令行通了。按 Ctrl+C 停止服务。
+重新打开 AI 客户端，在 `/mcp` 看 `google_ai_maximize`。新安装默认显示 **29 个工具**，包括 `gemini_chat`、`flow_image`、`account_login`、`quota_status`。播客默认关闭。关掉的池和工具不会出现。清单表示能请求哪些功能，具体可用范围取决于账号、订阅、授权和剩余额度。
 
 ## 登录和开通
 
-在项目根目录打开 PowerShell，运行 **`.\login.cmd personal`**。服务可以开着，登录后无需重启。`personal` 是你给这个 Google 账号取的本地别名。只有一个直连账号时可以省略，多个账号时省略会列出别名。首次使用默认取名 `personal`。旧命令 `.\direct-check.cmd --login [别名]` 也能用。
+| 方式 | 在哪里输入 | 输入内容 |
+| --- | --- | --- |
+| 跟 AI 说 | Claude Code、Codex 等客户端的对话框 | 登录 |
+| 斜杠命令 | Claude Code 对话框 | `/mcp__google_ai_maximize__login` 或 `/google_ai_maximize:login` |
+| 终端命令 | 新开的 PowerShell 或 CMD | `gmax login`，在项目根目录也可用 `.\login.cmd` |
 
-1. 看终端列出的账号和已启用的池。在专用 Chrome 的 Gemini 标签页登录 Google，密码和验证码只填在 Google 页面上。这个窗口和平时的 Chrome 分开。
-2. 启用了 Flow Music 时，在同一窗口切到 flowmusic.app，选择「用 Google 登录」。首次使用要本人确认条款和授权。
-3. 等页面显示登录成功，关闭整个专用窗口。保留终端即可，程序会自动校验并按池列出结果。登录不花生成额度，也不会开通新池。需要复查时用 `.\direct-check.cmd --check personal`，上次失败会显示原因。
+Claude Code 对话框还可输入 `! gmax login`。命令遇到非交互环境会请本机服务另开普通权限的终端。Codex 请直接输入「登录」，或开终端执行 `gmax login`。Codex 的 `/mcp login` 用于服务器授权，不能代替这里的 Google 网页登录。[各客户端说明](docs/stdio.md)
 
-**首次登记和验收**才需要下面这些操作。先停服务再运行，日常重新登录只用上面的登录命令。
+1. 首次登录的账号在本机叫 `personal`。在弹出的专用 Chrome 里打开 Gemini 标签页，登录 Google。**密码和验证码只填在 Google 自己的页面上。** 邮箱只在本机终端显示。需要另一个账号时可指定新名字，例如 `gmax login work`。
+2. 要用 Flow Music，可在同一个窗口切到 flowmusic.app，点「用 Google 登录」，选同一个账号，首次条款和授权由你亲自决定。不用可以跳过。
+3. 看到登录成功后关闭整个专用浏览器窗口，保留终端。程序自动检查登录、登记账号、开启可用功能并列出各自使用的额度。遇到 AI Studio 条款会显示网页原文。本人同意才输入 `yes`（大小写均可），直接回车跳过。登录不上传测试文件，也不发送测试消息。
+4. 看到「登录完成」后直接说 **「用 Gemini 用一句话介绍月球。」** AI 调用 `gemini_chat`，用 `task_get` 取回答。想先确认额度就说「帮我查 Google 各池的剩余额度」，无需生成。登录保存在本机，通常无需重复登录。
 
-```powershell
-.\direct-check.cmd --verify   # 本人确认后最多发两轮固定提示，得到记录编号
-node src/accounts-cli.js direct-add personal
-node src/accounts-cli.js accept personal gemini.chat new --record "<记录编号>"
-node src/accounts-cli.js accept personal gemini.chat continue --record "<记录编号>"
-node src/accounts-cli.js enable personal
-npm start
-```
+没有登录就调用时会看到「还没登录 Google：跟我说「登录」，或在本机运行 .\login.cmd」。只有明确要求登录才打开登录窗口。可用 `gmax status` 检查服务。关闭工具用 `gmax tool gemini.chat off`，关闭整个池用 `gmax pool flow off`，换成 `on` 恢复。
 
-服务起来后，在另一个窗口打开号池和工具：
+Gemini 需确认额外扣费关闭、订阅额度有效才发送。Flow 检查点数和报价，Flow Music 检查积分。AI Studio 和 AI Mode 不提供剩余额度数字，各按原网页限制执行，AI Studio 不使用付费密钥。Agent、计划任务、Google Tasks 和首次上传等仍需相应的本人授权。
 
-```powershell
-node src/main.js pool gemini on
-node src/main.js tool gemini.chat on
-node src/main.js tools --available
-```
-
-其他工具同样逐个 `accept` 操作、再 `tool <名称> on`。`--verify` 只验证聊天，其他操作的记录编号对应你自己的验收记录。要点：
-
-- 登录会话用当前 Windows 用户 DPAPI 加密保存在本机。服务、命令行和登录须是同一个 Windows 用户、同一个数据目录。
-- 代理取 `GAM_PROXY`（未设置时沿用 `HTTPS_PROXY`）；`login.cmd` 和 `direct-check.cmd` 在未设置时默认 `http://127.0.0.1:7897`，不用代理或端口不同请先设 `GAM_PROXY`。
-- 会话过期时服务从专用浏览器目录无界面重取。仍失败时按 `LOGIN_REQUIRED` 提示操作。账号 personal 的 Google 登录失效了，请在本机终端运行 .\login.cmd personal 重新登录（会打开一个专用 Chrome 窗口）。
-- 详见[直连账号管理](docs/direct-accounts.md)和[直连说明](docs/direct-sdk.md)。登录自启和接入各 AI 客户端见[正式开通](docs/release-direct.md)。
-- 要用 AI Studio 的网页额度，账号启用后由本人在终端再跑一条 `node src/accounts-cli.js aistudio-setup personal`：它把要同意的内容原文列出来，本人输入 `yes`（不分大小写，忽略首尾空格）才替你点。可选，先看[说明](docs/aistudio.md#开通)。可以开通几个账号，服务自己挑空闲、能做的那个，额度用完自动换下一个，见[多个账号](docs/aistudio.md#多个账号)。
-- 建提醒（`gemini.schedule`）另需账号关联 Google Tasks，可选，授权范围很大，先看[说明](docs/accounts.md#首次使用前的准备)。
+[安装、更新和自启](docs/release-direct.md) · [账号与旧命令参考](docs/direct-accounts.md) · [登录和会话说明](docs/direct-sdk.md)
 
 ## 用命令行
 
@@ -115,11 +92,11 @@ args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
 | AI Studio 长音频转写 `aistudio.transcribe` | 文字，可区分说话人，10 分钟以内默认带时间戳；一次最长 8 小时，区分说话人时 15 分钟 |
 | AI Studio 图片 `aistudio.image` | 图片文件；按文字生成，或附本机图片来改图、融合，可选模型、比例和分辨率 |
 
-这些工具用订阅在 AI Studio 网页的每日额度，查不到剩余；靠程序操作网页，有账号被限制的风险，默认不开。条款和上传声明在开通命令里由本人确认一次。[说明和开通](docs/aistudio.md)
+这些工具用订阅在 AI Studio 网页的每日额度，查不到剩余；靠程序操作网页，有账号被限制的风险。条款在登录末尾可选，上传声明由本人在单独的开通命令中确认。[说明和开通](docs/aistudio.md)
 
-第三个池是 Google 搜索的 AI Mode（`aimode.search`）：提问并返回回答和来源链接，可选模型，也能按对话标识只读取回已有对话。提问靠程序操作网页，查不到剩余次数，默认不开。[说明和开通](docs/aimode.md)
+第三个池是 Google 搜索的 AI Mode（`aimode.search`）：提问并返回回答和来源链接，可选模型，也能按对话标识只读取回已有对话。提问靠程序操作网页，查不到剩余次数。[说明和开通](docs/aimode.md)
 
-第四个池是 Flow Music（`flowmusic.song`）：用订阅送的音乐积分生成歌曲或纯音乐，存成无损 WAV，也能按编号只读取回已经生成好的，或用原曲编号和改编要求生成新版本，还能把一首已有的歌拆成人声、鼓、贝斯和其余乐器四条音轨（M4A，不扣积分）。不开网页，走普通接口；剩余积分能读到实数，一首 5 个积分，不够时发送前拒绝。本人要先在专用浏览器里用 Google 登录一次 Flow Music，默认不开。[说明和开通](docs/flowmusic.md)
+第四个池是 Flow Music（`flowmusic.song`）：用订阅送的音乐积分生成歌曲或纯音乐，存成无损 WAV，也能按编号只读取回已经生成好的，或用原曲编号和改编要求生成新版本，还能把一首已有的歌拆成人声、鼓、贝斯和其余乐器四条音轨（M4A，不扣积分）。不开网页，走普通接口；剩余积分能读到实数，一首 5 个积分，不够时发送前拒绝。本人要先在专用浏览器里用 Google 登录一次 Flow Music。[说明和开通](docs/flowmusic.md)
 
 | 工具 | 交付物和限制 |
 | --- | --- |
@@ -135,7 +112,7 @@ args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
 | Flow 改视频 `flow.edit` | 按文字说明改这个账号已经做好的一段视频；**花点数**，发送前读出 Flow 要收多少点，超过上限就不批准。Flow 给这件作品加一个新版本，老版本留在它自己的历史记录里 |
 | Flow 延长 `flow.extend` | 把这个账号已经做好的一段视频往后延长 3 到 10 秒（Flow 自己给的档）；花点和保护同上，同样是加一个新版本 |
 
-Flow 的剩余点数、订阅档和每月刷新时间能直接读到实数，`quota.status` 里有。生成靠程序操作网页，有账号被限制的风险，默认不开。[说明和开通](docs/flow.md)
+Flow 的剩余点数、订阅档和每月刷新时间能直接读到实数，`quota.status` 里有。生成靠程序操作网页，有账号被限制的风险。[说明和开通](docs/flow.md)
 
 另有一套网页账号（BrowserSkill 操作网页）实现，尚未通过真实账号验收，见[号池接入](docs/pool-connect.md)。
 

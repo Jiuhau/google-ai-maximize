@@ -464,6 +464,8 @@ def handle(request, announce):
     action = request.get("action")
     access = Access(Vault(request["accountId"]))
     if action == "quota":
+        if request.get("noBrowser") is True:
+            access.read_browser = True  # disallow the fallback, including after a refused renewal
         return quota(access)
     if not (valid(request.get("stagingDir")) and Path(request["stagingDir"]).is_dir()):
         raise Failure("INVALID_REQUEST", "Invalid Flow Music request.")

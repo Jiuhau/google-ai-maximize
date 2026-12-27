@@ -1,18 +1,20 @@
 // Keeps the service of this checkout running for the logon task made by register.ps1.
 // See docs/release-direct.md. Stop it with rollback.ps1.
 import { spawn } from 'node:child_process';
-import { appendFileSync, closeSync, mkdirSync, openSync, renameSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, closeSync, mkdirSync, openSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dataHome } from '../../src/data-home.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const home = dataHome();
+const rehearse = process.argv.includes('--rehearse');
+const home = rehearse ? join(root, '.rehearsal') : dataHome();
 // Only Google requests use a proxy, the project's own. Inherited proxies may be short-lived.
 const env = Object.fromEntries(Object.entries(process.env)
   .filter(([key]) => !/^(https?_proxy|all_proxy|gam_direct_python)$/i.test(key)));
 env.GAM_HOME = home;
-env.GAM_PROXY ||= 'http://127.0.0.1:7897';
+if (rehearse) env.GAM_LOGIN_REHEARSAL = '1';
+if (existsSync(join(home, 'legacy-proxy'))) env.GAM_PROXY ||= 'http://127.0.0.1:7897';
 
 const logs = join(home, 'logs');
 const log = join(logs, 'serve.log');

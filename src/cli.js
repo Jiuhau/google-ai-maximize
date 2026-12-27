@@ -8,6 +8,7 @@ import { dataHome } from './data-home.js';
 import { unfinished as pending } from './task-state.js';
 
 const usage = [
+  'login [account]',
   'tools [--available]',
   'pool <id> on|off',
   'tool <id> on|off',
@@ -41,14 +42,14 @@ async function readConnection() {
   try {
     connection = JSON.parse(await readFile(connectionFile, 'utf8'));
   } catch {
-    throw new Error('Cannot read connection.json. Start Google AI Maximize first.');
+    throw new Error('找不到本机服务，请在项目目录运行 .\\install.cmd。');
   }
 
   const { url, token } = connection ?? {};
   const port = typeof url === 'string' && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(url);
   if (!port || port[0] !== url || Number(port[1]) > 65535 ||
       typeof token !== 'string' || token.match(/^[A-Za-z0-9._~+/-]+=*$/)?.[0] !== token) {
-    throw new Error('Invalid connection.json.');
+    throw new Error('连接信息无效，请在项目目录运行 .\\install.cmd 重启服务。');
   }
   return { url, token, connectionFile };
 }
@@ -132,7 +133,7 @@ async function request(connection, method, endpoint, body) {
       req.end(data);
     });
   } catch {
-    throw new Error('Cannot connect to Google AI Maximize.');
+    throw new Error('本机服务没有响应，请在项目目录运行 .\\install.cmd。');
   }
 
   if (response.status >= 300 && response.status < 400) {
@@ -355,6 +356,10 @@ export async function runCli(argv) {
   let endpoint;
   let body;
   switch (command) {
+    case 'login': {
+      const { runLogin } = await import('./login-cli.js');
+      return runLogin(argv.slice(1));
+    }
     case 'tools':
       if (argv.length !== 1 && !(argv.length === 2 && id === '--available')) throw invalidCommand();
       endpoint = '/tools';

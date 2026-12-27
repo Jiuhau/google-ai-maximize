@@ -73,7 +73,7 @@ function checkDelay(checks, ageMs) {
   return ageMs > 24 * 60 * 60_000 ? 60 * 60_000 : checks < 1 ? 20_000 : checks < 10 ? 60_000 : 5 * 60_000;
 }
 
-export function createTasks(store, home, gemini) {
+export function createTasks(store, home, gemini, access) {
   const artifactHome = path.resolve(home);
   const active = new Map();
   const pending = new Map();
@@ -389,6 +389,8 @@ export function createTasks(store, home, gemini) {
 
   async function enter(tool, input, places) {
     checkEnabled(tool);
+    const problem = access?.problem(tool, input);
+    if (problem) throw requestError(problem, 409);
     const { name } = tool;
     const { requestId } = input;
     let accountId;
@@ -403,6 +405,7 @@ export function createTasks(store, home, gemini) {
       if (!listed.probePending && !checked?.success) {
         const reason = gemini.admissionDiagnostic?.(name, input);
         // Not listed at all, or a probe says why: that is real unavailability.
+        if (access && (reason || !live)) throw requestError(access.explain(reason), 409);
         if (reason || !live) throw requestError(reason ?? 'Tool unavailable', 404);
         const open = operationsOf(live.inputSchema);
         if (input.operation !== undefined && open.length && !open.includes(input.operation)) {
@@ -418,6 +421,7 @@ export function createTasks(store, home, gemini) {
           places.set(id, join(id));
         } });
       } catch (error) {
+        if (access && error?.message?.startsWith('LOGIN_REQUIRED: ')) throw requestError(access.explain(error.message), 409);
         throw error?.statusCode === 404 ? missingTarget(name, input) : error;
       }
       accountId = binding?.accountId;
@@ -486,7 +490,11 @@ export function createTasks(store, home, gemini) {
     if (!tool) throw requestError('Tool unavailable', 404);
     // The full schema is stable even when a previously accepted operation is hidden.
     const result = tool.inputSchema.safeParse(input);
-    if (!result.success) throw await invalidInput(tool, input, result.error.issues);
+    if (!result.success) {
+      const problem = !replayOnly && store.isToolEnabled(tool) && access?.problem(tool, input ?? {});
+      if (problem) throw requestError(problem, 409);
+      throw await invalidInput(tool, input, result.error.issues);
+    }
     const parsed = JSON.parse(JSON.stringify(result.data));
     const { requestId } = parsed;
     if (requestId === undefined) {

@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { manageAccounts } from '../src/gemini/onboard.js';
+import { finishLogin } from '../src/finish-login.js';
+import { loginTool, onboarding } from '../src/login-tool.js';
 import { runAccountsCli } from '../src/accounts-cli.js';
 import { accountReader, assess } from '../src/gemini/access/accounts.js';
 import { conversations } from '../src/gemini/access/conversations.js';
@@ -262,4 +265,73 @@ test('an account without Google Tasks is refused for new schedules until reset o
     t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 24 * 60 * 60_000 + 60_000 });
     assert.equal(await chosen('alpha'), 'alpha');
   } finally { await access.close(); }
+});
+
+test('first interactive login registers while online without tests or separate grants', async t => {
+  const f = fixture(t);
+  const read = accountReader(f.home, definitions);
+  const lines = [];
+  const ready = ['gemini', 'flow', 'flowmusic', 'aimode'];
+  const login = () => finishLogin(f.home, 'alpha', ready, f.directProvider, line => lines.push(line));
+  const access = createAccess(f.home, {}, definitions, { loadDirect: async () => f.directProvider });
+  try {
+    assert.equal((await access.availableTools()).length, 0);
+    await login();
+    assert.equal(f.submissions, 0);
+    assert.equal(read().accounts[0].enabled, true);
+    assert.deepEqual(assess(read().accounts[0], await f.directProvider.probe()).supportedOperations, {});
+    assert.ok(lines.some(row => row.includes('未确认额外扣费')));
+    assert.equal((await f.run('flow-status')).data.flow[0].id, 'alpha');
+    assert.equal((await f.run('aistudio-status')).data.aistudio.length, 0);
+    f.overrides = { windows: quota, paidFallbackDisabled: true };
+    await login();
+    assert.deepEqual(await access.prepare('gemini.chat', { requestId: 'first', prompt: 'hello', operation: 'new' }),
+      { accountId: 'alpha' });
+    assert.equal(f.submissions, 0);
+    assert.ok(lines.some(row => row.includes('gemini.chat') && row.includes('gemini.search')));
+    const result = await access.tools.find(tool => tool.name === 'gemini.chat').execute(
+      { requestId: 'first', prompt: 'hello', operation: 'new' }, { accountId: 'alpha', taskId: 'first-task' });
+    assert.equal(result.text, 'fixture');
+    assert.equal(f.submissions, 1);
+    await f.run('flow-off');
+    await login();
+    assert.deepEqual((await f.run('flow-status')).data.flow, []);
+    assert.deepEqual(onboarding(f.home, { listTools: () => [{ pool: 'flow' }] }).catalog(), []);
+    await f.run('revoke', 'alpha', 'gemini.chat', 'new');
+    await login();
+    assert.deepEqual(read().accounts[0].verified['gemini.chat'], ['continue']);
+    assert.equal(f.submissions, 1);
+  } finally { await access.close(); }
+});
+
+test('migration backs up original bytes once and preserves partial grants and disabled accounts', async t => {
+  const f = fixture(t);
+  f.overrides = { windows: quota, paidFallbackDisabled: true };
+  await f.run('direct-add', 'alpha');
+  await f.run('accept', 'alpha', 'gemini.chat', 'new', '--record', 'test');
+  await f.run('enable', 'alpha');
+  f.overrides = { identity: 'b'.repeat(64) };
+  await f.run('direct-add', 'beta');
+  const original = fs.readFileSync(path.join(f.home, 'accounts.json'));
+  for (const expected of [1, 0]) assert.equal(await manageAccounts(f.home, { action: 'migrate' }), expected);
+  const backups = fs.readdirSync(f.home).filter(s => s.startsWith('accounts.before-login-'));
+  assert.equal(backups.length, 1);
+  assert.deepEqual(fs.readFileSync(path.join(f.home, backups[0])), original);
+  const [first, second] = accountReader(f.home, definitions)().accounts;
+  assert.deepEqual(first.verified, { 'gemini.chat': ['new'] });
+  assert.equal(first.acceptance['gemini.chat.new'].record, 'test');
+  assert.equal(second.enabled, false);
+});
+
+test('login tool rejects credentials and shell syntax. Only an explicit call can launch', async t => {
+  const f = fixture(t);
+  const opened = [];
+  const open = async (_, id) => opened.push(id);
+  const tool = loginTool(f.home, { open });
+  for (const input of [{ password: 'dummy' }, { accountId: 'x & echo' }, { accountId: 'CON' }]) {
+    assert.equal((await tool.call(input)).isError, true);
+  }
+  const rehearsal = await loginTool(f.home, { open, rehearse: true }).call({});
+  assert.match(rehearsal.content[0].text, /演练模式.*personal/);
+  assert.deepEqual(opened, []);
 });

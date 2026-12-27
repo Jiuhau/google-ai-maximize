@@ -280,6 +280,8 @@ class DirectTests(unittest.TestCase):
               patch.object(sys.stderr, "isatty", return_value=True),
               patch.object(sys.stdout, "isatty", return_value=True),
               patch.object(login, "console_input", return_value=True),
+              patch.object(login, "complete") as registered,
+              patch.object(login.pools, "enabled", return_value=["gemini"]),
               patch("dedicated_browser.interactive_login") as browser,
               patch("dedicated_browser.executable", return_value=Path("chrome.exe")),
               patch("dedicated_browser.require_closed"),
@@ -288,7 +290,8 @@ class DirectTests(unittest.TestCase):
                   "__Secure-1PSIDRTS": "fixture-rts"}), None))),
               patch("dedicated_browser.collect", side_effect=collect_page) as collect,
               patch.object(login.getpass, "getpass") as hidden):
-            login.login()
+            self.assertTrue(login.login())
+        registered.assert_called_once()
         vault = Vault("personal")
         saved = vault.load()
         self.assertTrue(saved["dedicatedBrowser"])
@@ -308,6 +311,8 @@ class DirectTests(unittest.TestCase):
               patch.object(sys.stderr, "isatty", return_value=True),
               patch.object(sys.stdout, "isatty", return_value=True),
               patch.object(login, "console_input", return_value=True),
+              patch.object(login, "complete") as registered,
+              patch.object(login.pools, "enabled", return_value=["gemini"]),
               patch("dedicated_browser.interactive_login") as browser,
               patch.object(login.getpass, "getpass", side_effect=["backup-sid", "backup-ts"])):
             login.login()

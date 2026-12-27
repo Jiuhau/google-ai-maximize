@@ -1475,7 +1475,23 @@ export function createAccess(home, provider, definitions, {
     return closing;
   }
 
-  return { tools, describe, availableTools, prepare, admissionDiagnostic, pendingDiagnostic, pendingSubmissions, settlePending,
+  // Explicitly read-only diagnostics. A shared worker cannot renew through Chrome or save cookies.
+  async function readQuota(id, signal) {
+    const accounts = read().accounts.filter(a => (!id || a.id === id) && a.transport === 'gemini-webapi');
+    return Promise.all(accounts.map(async account => {
+      const why = disabled(account) ?? history.blocked(account);
+      if (why) return unavailable(account, why);
+      try {
+        const sample = await (await adapter(account)).probe(structuredClone(account), { signal, fresh: true, shared: true });
+        checkCurrent(account, signal);
+        return restrict(account, assess(account, sample, implemented));
+      } catch (error) {
+        return unavailable(account, directProbeReason(error, account.id));
+      }
+    }));
+  }
+
+  return { tools, describe, readQuota, availableTools, prepare, admissionDiagnostic, pendingDiagnostic, pendingSubmissions, settlePending,
     lostReplies, recovery, resumeFollow, releasePending, releaseAttempt, invalidate, removeConversations, close,
     dedicated: id => Boolean(dedicated(id)), occupy };
 }

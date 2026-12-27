@@ -42,6 +42,7 @@ async function serve() {
     { createFlowMusicTools },
     { createFlowTools },
     { createQueries },
+    { onboarding, loginTool },
     { watchAutoCleanup },
   ] = await Promise.all([
     import('node:sqlite'),
@@ -57,6 +58,7 @@ async function serve() {
     import('./flowmusic.js'),
     import('./flow.js'),
     import('./queries.js'),
+    import('./login-tool.js'),
     import('./gemini/auto-cleanup.js'),
   ]);
   const home = dataHome();
@@ -84,13 +86,15 @@ async function serve() {
       ...createAiModeTools(home, gemini), ...createFlowMusicTools(home, gemini),
       ...createFlowTools(home, gemini)]);
     store.interrupt();
-    tasks = createTasks(store, home, gemini);
+    const access = onboarding(home, store);
+    tasks = createTasks(store, home, gemini, access);
     tasks.watchPending();
     // Deletes the conversations this service opened once they are done with, if that is turned on.
     autoCleanup = watchAutoCleanup(home, tasks.removeConversations);
     queries = createQueries({ getTask: tasks.getTask, store, gemini });
+    queries.tools.push(loginTool(home, { rehearse: process.env.GAM_LOGIN_REHEARSAL === '1' }));
     const mcp = createMcpHandler({
-      listTools: tasks.listTools,
+      listTools: access.catalog,
       submit: tasks.submit,
       getTask: tasks.getTask,
       queries,

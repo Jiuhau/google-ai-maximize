@@ -54,7 +54,7 @@ const reasons = {
   INVALID_PROFILE: '专用浏览器目录无效，请检查账号配置。',
   INVALID_PROXY: '代理地址无效，请检查 GAM_PROXY。',
   INVALID_REQUEST: '请求内容无效。',
-  NOT_INSTALLED: '缺少 Python 环境，请运行 uv sync --frozen --project direct --python 3.13。',
+  NOT_INSTALLED: '缺少 Python 环境，请在项目目录运行 .\\install.cmd。',
   CONSENT_REQUIRED: 'AI Mode 有需要账号本人同意的内容，服务不代点。',
   PAGE_CHANGED: 'Google 的页面或回复和预期不一样，可能改版了。',
   MODEL_UNAVAILABLE: '没能在页面上选中指定的模型。',

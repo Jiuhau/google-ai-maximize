@@ -201,7 +201,7 @@ def allow_uploads(window, file, ask):
     return state
 
 
-def setup(account, ask, say):
+def setup(account, ask, say, *, terms_only=False):
     vault = Vault(account)
     with vault.locked(), tempfile.TemporaryDirectory() as folder:
         file = Path(folder) / "ai-studio-check.txt"
@@ -227,6 +227,8 @@ def setup(account, ask, say):
                     agreed.append("条款")
                     say("欢迎页条款：已同意。")
                     continue
+                if terms_only:
+                    return None, False
                 if uploads:
                     state = allow_uploads(window, file, ask)
                     if state is None:
@@ -256,7 +258,7 @@ def ask_owner(title, words, remark):
     print(f"\n==== {title}（网页原文）====\n{words}\n==== 原文完 ====", flush=True)
     if remark:
         print(remark, flush=True)
-    return input("由账号本人决定。同意请输入 yes（不分大小写），其他输入或直接回车表示不同意：").strip().casefold() == "yes"
+    return input("由账号本人决定。同意请输入 yes（不分大小写），直接回车或其他输入跳过：").strip().casefold() == "yes"
 
 
 def main():
