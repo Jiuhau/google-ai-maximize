@@ -20,6 +20,8 @@ from vault import Vault, digest, session_set, split_key
 def google_status(pool, response, expected):
     location = urlsplit(response.headers.get("location", ""))
     if response.status_code in (301, 302, 303, 307, 308) and location.hostname == "accounts.google.com":
+        if pool == "flow" and re.search(r"/(?:challenge|error|captcha)(?:/|$)", location.path, re.I):
+            return "unknown"
         if re.search(r"/(?:ServiceLogin|signin)(?:/|$)", location.path, re.I):
             return "loginRequired"
     if response.status_code != 200:
@@ -31,11 +33,14 @@ def google_status(pool, response, expected):
             return "loginRequired"
         return "ok"
     body = response.text
+    if pool == "flow" and re.search(
+            r"<title[^>]*>[^<]*(?:error|verify|challenge|错误|验证)|/sorry/index|g-recaptcha-response",
+            body, re.I):
+        return "unknown"
     match = re.search(r'"oPEP7c"\s*:\s*("[^"\\]+@[^"\\]+")', body)
     if expected and match and digest(json.loads(match[1]).lower()) == expected:
         return "ok"
-    if pool == "flow" and "accounts.google.com/ServiceLogin" in body[:4000] and not match:
-        return "loginRequired"
+    # A sign-in link in a 200 page also appears on errors and challenges.
     return "unknown"
 
 
