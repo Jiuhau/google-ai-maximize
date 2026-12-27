@@ -89,8 +89,8 @@ test('CLI and MCP share tasks, artifacts and tool preferences', { timeout: 60000
 
   const first = await connect();
   const initial = await toolNames(first);
-  assert.equal(initial.length, 29);
-  for (const name of ['gemini.chat', 'flow.image', 'flowmusic.song', 'aistudio.generate', 'aimode.search', ...lookups]) {
+  assert.equal(initial.length, 33);
+  for (const name of ['gemini.chat', 'flow.image', 'flowmusic.song', 'aistudio.generate', 'aimode.search', 'notebook.manage', 'notebook.sources', 'notebook.ask', 'notebook.studio', ...lookups]) {
     assert.ok(initial.includes(name), name);
   }
   assert.ok(!initial.includes('gemini.podcast'));
@@ -98,7 +98,7 @@ test('CLI and MCP share tasks, artifacts and tool preferences', { timeout: 60000
   assert.match((await first.getPrompt({ name: 'login' })).messages[0].content.text, /account_login/);
   const login = await first.callTool({ name: 'account.login', arguments: {} });
   assert.equal(login.content[0].text, '演练模式，未打开登录窗口。本机账号名为 personal。');
-  for (const name of ['gemini.chat', 'flow.image', 'flowmusic.song', 'aistudio.generate', 'aimode.search']) {
+  for (const name of ['gemini.chat', 'flow.image', 'flowmusic.song', 'aistudio.generate', 'aimode.search', 'notebook.ask']) {
     const empty = await first.callTool({ name, arguments: {} });
     assert.equal(empty.isError, true);
     assert.match(empty.content[0].text, /^还没登录 Google/);

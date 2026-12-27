@@ -37,7 +37,12 @@ export function createStore(filename, tools) {
     SET data = json_set(
       CASE WHEN json_extract(data, '$.accountId') IS NOT NULL
         THEN json_set(data, '$.remoteState',
-          CASE json_extract(data, '$.status') WHEN 'queued' THEN 'notStarted' ELSE 'unknown' END)
+          CASE WHEN json_extract(data, '$.status') = 'queued' THEN 'notStarted'
+            WHEN json_extract(data, '$.tool') = 'notebook.studio'
+              AND json_type(data, '$.progress.ready') = 'true'
+              AND length(json_extract(data, '$.progress.notebookId')) > 0
+              AND length(json_extract(data, '$.progress.artifactId')) > 0 THEN 'completed'
+            ELSE 'unknown' END)
         ELSE data END,
       '$.status', 'interrupted', '$.updatedAt', ?)
     WHERE json_extract(data, '$.status') IN ('queued', 'running')

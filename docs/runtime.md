@@ -28,9 +28,10 @@
 
 `quota.status`
 
-两个字段都可选：`pool`（`gemini`、`aistudio`、`aimode`）只看一个池，`accountId` 只看一个账号。返回 `readAt` 和 `pools`，每个池有开关状态 `enabled` 和账号列表 `accounts`：
+可用 `pool` 只看一个池（`gemini`、`aistudio`、`aimode`、`flowmusic`、`flow`、`notebook`），用 `accountId` 只看一个账号。传 `noBrowser=true` 只用已有会话。返回 `readAt` 和 `pools`，每个池有开关状态 `enabled` 和账号列表 `accounts`：
 
 - `gemini`：和 CLI 的 `tools` 用同一套账号探测和缓存。每个账号给出 `usable`（现在能不能接新的生成）、`quotaState`、`windows`（`5h` 和 `week` 的 `remainingPercent`、`resetAt`）和观测时间 `observedAt`，不能用时带 `reason`。缓存的旧数正在刷新时最多多等约 8 秒；账号正忙、到时还没刷新完就返回旧数并标 `refreshing`，以 `observedAt` 为准。单个工具的当日上限不在这两个额度里，`usable` 也不反映它。
+- `notebook` 单独读取 5 小时和每周的剩余百分比、重置时间和观测时间。会话失效或无法读取时看 `reason`。关闭池或全部工具后不主动读取，若有本机旧值会标记 `cached`。
 - `aistudio`、`aimode`：Google 不提供剩余额度，没有任何数字。只读本机记录：账号是否启用，`resting` 是否在歇，歇到什么时候（`quotaExhausted.until`、AI Mode 全池暂停的 `paused.until`、AI Studio 用不了的模型或视频 `cannot`），时间是本机时间。没有记录不代表一定还有额度。
 
 ## 聊天参数
