@@ -1,3 +1,4 @@
+import { notebookRecovery } from './notebook-recovery.js';
 import { localNames } from './account-names.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -76,6 +77,8 @@ function checkDelay(checks, ageMs) {
 
 export function createTasks(store, home, gemini, access) {
   const artifactHome = path.resolve(home);
+  const notebook = notebookRecovery(store, home,
+    (id, folder, name, data) => saveArtifact(artifactHome, path.join(id, 'reconciled-' + folder), name, data));
   const active = new Map();
   const pending = new Map();
   const accountQueues = new Map();
@@ -91,6 +94,15 @@ export function createTasks(store, home, gemini, access) {
   function setEnabled(kind, id, enabled) {
     store.setEnabled(kind, id, enabled);
     const pool = kind === 'pool' ? id : store.getTool(id).pool;
+    if (!enabled && (kind === 'pool' && id === 'notebook' || id === 'notebook.studio')) {
+      notebook.disable();
+      for (const entry of active.values()) {
+        if (entry.task.tool === 'notebook.studio') {
+          entry.noRecovery = true;
+          if (entry.task.notebookFetch) entry.task = transition(entry.task, entry.task.status, { notebookFetch: undefined });
+        }
+      }
+    }
     if (pool === 'gemini') gemini?.invalidate?.();
   }
 
@@ -174,6 +186,7 @@ export function createTasks(store, home, gemini, access) {
       let fields;
       let failed;
       try {
+        const original = notebook.binding(entry.task);
         const result = await entry.tool.execute(structuredClone(entry.task.input), {
           signal: entry.controller.signal,
           accountId,
@@ -184,7 +197,9 @@ export function createTasks(store, home, gemini, access) {
           },
           // Saved with the task, so an interrupted wait still tells how to read back.
           onProgress(progress) {
-            if (!closed && active.get(id) === entry) entry.task = transition(entry.task, 'running', { progress });
+            if (closed || active.get(id) !== entry) return;
+            const receipt = !entry.noRecovery && notebook.receipt(entry.task, progress, original);
+            entry.task = transition(entry.task, 'running', { progress, ...(receipt && { notebookFetch: receipt }) });
           },
           releaseAccount() {
             for (const place of entry.places.values()) place.waiting = false;
@@ -233,7 +248,9 @@ export function createTasks(store, home, gemini, access) {
         if (failed) fields.error += '\n先前试过的账号：' + spent.map(item => item.accountId + '（' + item.error + '）').join('；');
       }
       // Not final either while the service is still going to fetch the result by itself.
-      if (accountId && fields.remoteState === 'unknown' && gemini?.recovery?.(entry.task)) status = 'interrupted';
+      if (accountId && fields.remoteState === 'unknown' && entry.task.tool !== 'notebook.studio'
+          && gemini?.recovery?.(entry.task)) status = 'interrupted';
+      if (entry.task.notebookFetch) fields.notebookFetch = notebook.afterRun(entry.task, failed);
       transition(entry.task, status, fields);
       active.delete(id);
       return;
@@ -535,13 +552,14 @@ export function createTasks(store, home, gemini, access) {
   // What a queued task is waiting for, or whether an unknown result is still being fetched.
   // Derived when read, never stored.
   function annotate(task, names) {
+    if (task?.notebookFetch) task = notebook.visible(task);
     if (task?.accountId) {
       try {
         names ??= localNames(home);
         task = names.show(task);
       } catch { /* A damaged account list must not prevent historical retrieval. */ }
     }
-    if (task?.status === 'interrupted' && task.accountId && !active.has(task.id) && !cancelledByCaller(task)) {
+    if (task?.status === 'interrupted' && task.tool !== 'notebook.studio' && task.accountId && !active.has(task.id) && !cancelledByCaller(task)) {
       const recovery = gemini?.recovery?.(task);
       return recovery ? { ...task, recovery } : task;
     }
@@ -581,12 +599,13 @@ export function createTasks(store, home, gemini, access) {
 
   function cancel(id) {
     const task = store.get(id);
-    if (!task || !['queued', 'running'].includes(task.status) || closed) return task;
+    if (!closed && task?.status === 'interrupted' && task.notebookFetch) return notebook.cancel(task);
+    if (!task || !['queued', 'running'].includes(task.status) || closed) return notebook.visible(task);
     const stopped = task.accountId && task.status === 'running'
       ? transition(task, 'interrupted', {
         remoteState: task.tool === 'notebook.studio' && task.progress?.ready === true
           && task.progress.notebookId && task.progress.artifactId ? 'completed' : 'unknown',
-        retryable: false, cancelledAt: new Date().toISOString(),
+        ...(task.notebookFetch && { notebookFetch: undefined }), retryable: false, cancelledAt: new Date().toISOString(),
       })
       : transition(task, 'cancelled',
         task.accountId ? { remoteState: task.attempts?.length ? 'completed' : 'notStarted' } : {});
@@ -671,7 +690,7 @@ export function createTasks(store, home, gemini, access) {
   function resumeWaiting() {
     for (const task of store.list()) {
       if (task.status !== 'interrupted' || task.remoteState !== 'unknown' || !task.accountId || active.has(task.id)
-          || task.recovery || task.manuallyReleasedAt || task.conversationDeleted || cancelledByCaller(task)) continue;
+          || task.tool === 'notebook.studio' || task.recovery || task.manuallyReleasedAt || task.conversationDeleted || cancelledByCaller(task)) continue;
       // One unreadable task must not keep the service from starting.
       try { gemini?.resumeFollow?.(task); } catch { /* It stays readable with get. */ }
     }
@@ -716,6 +735,7 @@ export function createTasks(store, home, gemini, access) {
     resumeWaiting();
     lookBack();
     watch = setInterval(() => {
+      try { notebook.poll(delayFor); } catch { /* Retry on the next tick. */ }
       let rows = [];
       try { rows = [...pendingSubmissions(), ...lostReplies()]; } catch { /* Tried again next round. */ }
       for (const { taskId, automatic, submittedAt, checks, checkedAt } of rows) {
@@ -762,6 +782,7 @@ export function createTasks(store, home, gemini, access) {
     closed = true;
     clearInterval(watch);
     shutdown.abort();
+    notebook.close();
     for (const entry of active.values()) {
       clearImmediate(entry.immediate);
       entry.controller.abort();
