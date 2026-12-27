@@ -126,18 +126,21 @@ node src/accounts-cli.js flowmusic-off                           # 清空清单�
 - 清单里所有账号最近十分钟内读到的积分都少于 5，就在发送前报 `CREDITS_EXHAUSTED`，不发请求。读数超过十分钟就不拿它拒绝请求，交给工作进程发送前的实读来判断。
 - 指定了 `accountId` 就只用它，不换号。**任何情况下都不自动换号重发。**
 - 换了账号清单（再跑一次 `flowmusic-on`）会清掉记下的积分：那是上一次登录的数字。
-- Flow Music 是另一套服务，有自己的并发上限，所以这个池**不占 Google 账号锁**：它既不等 Gemini、AI Studio、AI Mode 的任务，也不挡着它们。重新读登录状态时要占用专用浏览器。续期和交互登录也会互相避让，占不到就报 `ACCOUNT_BUSY`。
+- Flow Music 是另一套服务，有自己的并发上限，所以这个池**不占 Google 账号锁**：它既不等 Gemini、AI Studio、AI Mode 的任务，也不挡着它们。重新读登录状态时要占用专用浏览器。续期前先看磁盘上有没有其他进程刚更新的令牌。遇到交互登录或其他续期占用时，每隔 0.25 秒重读并尝试拿锁，最多等 15 秒。
 
 ## 登录怎么保存和续期
 
 Flow Music 不是 Google 的 Boq 应用，它有自己的账号：本人用 Google 登录后，由 Supabase 发一个一小时有效的令牌，连同续期令牌和站点公开的 `apikey` 一起放在专用浏览器的两片 cookie 里。
 
 - 登录命令或后台恢复会话时**无头**打开专用浏览器（带 `--mute-audio`，Flow Music 会自动放歌），把这三样读出来，用当前 Windows 用户的 DPAPI 单独加密存成数据目录下 `flowmusic\<账号摘要>.dpapi`。文件名不含账号别名，内容不进日志、不进报错、不进命令行。正式服务的直连金库只读不改。
+- 交互登录和后台从浏览器恢复时，都要核对 Flow Music 令牌里的邮箱和金库中已确认的 Google 邮箱摘要。邮箱缺失或不一致就拒绝保存。旧金库没有摘要时只允许继续使用原有加密会话及其续期，无法从浏览器自动换入新会话。请本人运行 `.\login.cmd personal` 确认同一账号并补齐摘要。
 - 之后每次用之前检查有效期，**不到十分钟就先续期**（`POST https://sb.flowmusic.app/auth/v1/token?grant_type=refresh_token`），续期成功就存下新的一对令牌，全程不开浏览器。
 - 续不上（续期令牌作废、本人退出登录）才去专用浏览器再读一次；再读不到就报 `LOGIN_REQUIRED`，提示本人去重新登录。服务不点授权页。
 - **已知取舍：** Supabase 每次续期都会轮换续期令牌，专用浏览器 cookie 里那一份会落后。浏览器下次自己需要续期时可能被判作废而退出登录；反过来，本人在浏览器里重新登录也会让服务这边的令牌作废。两条路互为备份（先续期，续不上读浏览器），正常情况不会两条同时断。真断了就按上面重新登录一次。
 
 ## 失败时
+
+发送后遇到续期锁超时，任务显示 `interrupted`、`remoteState: submitted`，保留 `progress.conversationId`。请用原账号和这个编号取回，歌曲用 `operation=get`，拆音轨用 `operation=stems`。
 
 失败后不自动重发。`remoteState`：`notStarted` 没有发；`completed` 发了，有明确结果；`unknown` 发了但没拿到结果，用 `get` 加错误里的编号取回。
 
@@ -158,7 +161,9 @@ Flow Music 不是 Google 的 Boq 应用，它有自己的账号：本人用 Goog
 | `RATE_LIMITED` | Flow Music 暂时限流（HTTP 429） |
 | `READ_FAILED` | 网络错误、超时或 Flow Music 返回 5xx，可以再试 |
 | `API_CHANGED` | 接口回复和预期不一样，可能改版了 |
-| `ACCOUNT_BUSY`、`BROWSER_UNAVAILABLE`、`INVALID_PROFILE`、`INVALID_PROXY` | 只在要重新读登录状态时才会出现 |
+| `BINDING_CHANGED` | Flow Music 邮箱缺失或不匹配，请本人重新登录并选择与 Google 相同的账号 |
+| `ACCOUNT_BUSY` | 登录或续期仍在占用，已发送时按原编号取回，不要重发 |
+| `BROWSER_UNAVAILABLE`、`INVALID_PROFILE`、`INVALID_PROXY` | 只在要重新读登录状态时才会出现 |
 | `WORKER_TIMEOUT`、`WORKER_ERROR`、`NOT_INSTALLED`、`INVALID_REQUEST` | 请求进程、Python 环境或请求内容的问题 |
 
 没列在这里的错误码原样报出。
@@ -170,7 +175,7 @@ Flow Music 不是 Google 的 Boq 应用，它有自己的账号：本人用 Goog
 - 生成的流程：读余额 → `POST /__api/conversation/create` 新开一条对话 → `POST /__api/mono/conversation` 把提示词交给制作人 → 每 3 秒读一次 `GET /__api/mono/conversations/<编号>?limit=80`，从工具回执里拿歌曲编号 → `POST /__api/clips` 看它做完没有 → 从 `media.flowmusic.app` 下载 → 再读一次余额。
 - 改编走同一个 `POST /__api/mono/conversation`，先附原曲的 `synthetic__compose_form_edited` 调用和回执，再发提示词。按新对话的 `GET /__api/billing/summary` 用量核对扣点。
 - 拆音轨的流程：读余额 → `POST /clips` 确认这首歌看得到 → `POST /conversation/create` → `POST /__api/mono/tool-call`（`part` 是一个 `audio__split_stems` 的工具调用，`args` 只有 `clip_id`）→ 每 3 秒读一次对话，从 `tool-return` 的 `stems` 里拿到四条音轨的编号和类型 → `POST /clips` 取件 → 从 `media.flowmusic.app` 下载 M4A → 再读一次余额。
-- **发送和等待分成两段**：发送那段遇到令牌被拒可以整段重来（Flow Music 没收下，等于没发）；一旦 `POST /__api/mono/conversation` 或 `POST /__api/mono/tool-call` 返回，后面任何意外都只会是 `completed` 或 `unknown`，绝不会说成「没发送」。
+- **发送和等待分成两段**：发送那段遇到令牌被拒可以整段重来（Flow Music 没收下，等于没发）；一旦 `POST /__api/mono/conversation` 或 `POST /__api/mono/tool-call` 返回，后面可能是 `completed`、`submitted` 或 `unknown`，绝不会说成「没发送」。
   - **`remix` 是例外，被拒也不重来。** 改编把原曲作为素材随表单一起发出去，重发一次就是又一首歌、又一次 5 积分；所以改编的发送遇到令牌被拒，报 `LOGIN_REQUIRED` 且结果不明（带对话编号），由调用方按编号 `operation=get` 回读，服务不自己重试。
 - 每首歌都新开一条对话，互不干扰；服务不删 Flow Music 上的对话和作品。
 - 接口格式是 2026-12-26 从站点自己的页面上抓下来的（抓的时候把生成请求拦下来失败掉，所以没花积分）。公开项目 [deluxebear/flowmusic-cli](https://github.com/deluxebear/flowmusic-cli)（MIT）描述过同一套接口不带 `mono` 的旧形式，只用来对照思路，没有抄代码。

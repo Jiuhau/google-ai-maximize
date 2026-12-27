@@ -279,6 +279,7 @@ class DirectTests(unittest.TestCase):
               patch.object(sys.stdin, "isatty", return_value=True),
               patch.object(sys.stderr, "isatty", return_value=True),
               patch.object(sys.stdout, "isatty", return_value=True),
+              patch.object(login, "console_input", return_value=True),
               patch("dedicated_browser.interactive_login") as browser,
               patch("dedicated_browser.executable", return_value=Path("chrome.exe")),
               patch("dedicated_browser.require_closed"),
@@ -306,6 +307,7 @@ class DirectTests(unittest.TestCase):
               patch.object(sys.stdin, "isatty", return_value=True),
               patch.object(sys.stderr, "isatty", return_value=True),
               patch.object(sys.stdout, "isatty", return_value=True),
+              patch.object(login, "console_input", return_value=True),
               patch("dedicated_browser.interactive_login") as browser,
               patch.object(login.getpass, "getpass", side_effect=["backup-sid", "backup-ts"])):
             login.login()

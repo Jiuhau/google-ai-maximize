@@ -123,7 +123,8 @@ const spends = input => ['create', 'remix'].includes(input.operation ?? 'create'
 const reasons = {
   REMIX_UNAVAILABLE: '此账号或原曲无法改编。',
   LOGIN_REQUIRED: '',
-  ACCOUNT_BUSY: '该账号的专用浏览器正在被别的程序使用，稍后再试。',
+  ACCOUNT_BUSY: '该账号正在登录或续期。',
+  BINDING_CHANGED: 'Flow Music 账号核验失败。请运行登录命令并选择与 Google 相同的账号。',
   BROWSER_UNAVAILABLE: '专用浏览器没能打开（只有重新读取登录时才需要它）。',
   INVALID_PROFILE: '专用浏览器目录无效，请检查账号配置。',
   INVALID_PROXY: '代理地址无效，请检查 GAM_PROXY。',
@@ -149,6 +150,7 @@ const reasons = {
 const states = {
   notStarted: '没有发送，不耗积分。',
   completed: '已经发送过一次，服务不会自动重发。',
+  submitted: '请求已发出，尚未取到结果，请勿重发。',
   unknown: '可能已经发送并扣了积分，结果没有拿到。服务不会自动重发；'
     + '用 operation=get（拆音轨用 operation=stems）加上错误里的编号取回。',
 };
@@ -164,7 +166,8 @@ export class FlowMusicError extends Error {
     this.code = known;
     this.detail = detail;
     this.remoteState = remoteState;
-    this.statusCode = remoteState === 'unknown' ? 409 : 503;
+    if (remoteState === 'submitted') this.unsettled = true;
+    this.statusCode = remoteState === 'unknown' || this.unsettled ? 409 : 503;
   }
 }
 
@@ -244,6 +247,7 @@ function spawnWorker(home, request, accepts, signal, spawnProcess, onSubmitted) 
       catch { return fail('WORKER_ERROR'); }
       if (reply.ok) return resolveResult(reply.result);
       const { code, remoteState, message } = reply.error;
+      if (remoteState === 'submitted' && (!submitted || code !== 'ACCOUNT_BUSY')) return fail('WORKER_ERROR');
       // Once it has left, nobody may say it never did: that would allow sending it again.
       fail(code, submitted && remoteState === 'notStarted' ? 'unknown' : remoteState, message);
     });

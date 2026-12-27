@@ -1,5 +1,6 @@
 """Offline interactive sign-in. No real profile, browser, network or console input."""
 
+import base64
 import contextlib
 import io
 import json
@@ -24,6 +25,12 @@ import login
 from vault import Failure, Vault, busy, digest
 
 
+class InputTests(unittest.TestCase):
+    def test_windows_nul_is_not_console_input(self):
+        with open(os.devnull) as source, patch.object(sys, "stdin", source):
+            self.assertFalse(login.console_input())
+
+
 class LoginTests(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -41,6 +48,7 @@ class LoginTests(unittest.TestCase):
         self.enterContext(patch.object(sys, "__stdout__", self.console))
         for stream in (sys.stdin, sys.stdout, sys.stderr):
             self.enterContext(patch.object(stream, "isatty", return_value=True))
+        self.console_check = self.enterContext(patch.object(login, "console_input", return_value=True))
         self.enterContext(patch("builtins.input", side_effect=AssertionError("unexpected prompt")))
         self.enterContext(patch.object(browser, "executable", return_value=Path("chrome.exe")))
         self.closed = self.enterContext(patch.object(browser, "require_closed"))
@@ -51,14 +59,19 @@ class LoginTests(unittest.TestCase):
         self.threads = self.enterContext(patch.object(aimode_read, "threads"))
         self.balance = self.enterContext(patch.object(flow_read, "balance"))
         self.credits = self.enterContext(patch.object(flowmusic_api, "credits"))
+        self.address = "example@example.invalid"
         self.music = self.enterContext(patch.object(flowmusic_session, "_read", new=AsyncMock(
-            return_value=({"access_token": "fixture-access", "refresh_token": "fixture-refresh",
+            return_value=({"access_token": self.token(self.address), "refresh_token": "fixture-refresh",
                            "expires_at": int(time.time()) + 3600}, "fixture-key"))))
         self.enterContext(patch("asyncio.sleep", new=AsyncMock()))
         self.sid = self.original["sid"]
-        self.address = "example@example.invalid"
         self.page = browser.GEMINI
         self.file = self.vault.path.with_suffix(".login.json")
+
+    @staticmethod
+    def token(address):
+        body = base64.urlsafe_b64encode(json.dumps({"email": address}).encode()).decode()
+        return "fixture-header." + body + ".fixture-signature"
 
     def config(self, name, **values):
         (self.home / (name + ".json")).write_text(json.dumps(values), encoding="utf-8")
@@ -115,6 +128,64 @@ class LoginTests(unittest.TestCase):
         self.assertTrue(flowmusic_session.load("sample", self.sid))
         self.assertEqual(self.record()["code"], "OK")
         self.assertEqual(self.vault.load()["googleEmailHash"], digest(self.address))
+
+    def test_non_console_tty_cannot_launch(self):
+        self.console_check.return_value = False
+        with self.assertRaises(Failure) as exc:
+            self.invoke()
+        self.assertEqual(exc.exception.error["code"], "TTY_REQUIRED")
+        self.open.assert_not_called()
+
+    def test_interrupted_login_leaves_other_pools_unchecked(self):
+        self.wait.side_effect = KeyboardInterrupt()
+        self.assertFalse(self.invoke())
+        self.assertIn("Flow Music | 未检查", self.console.getvalue())
+        self.assertNotIn("请先完成 Google 登录", self.console.getvalue())
+
+    def test_history_is_bounded_and_keeps_unrelated_files(self):
+        history = self.home / "direct" / "login-history"
+        history.mkdir()
+        (history / "unrelated.json").touch()
+        with patch.object(login, "HISTORY_LIMIT", 2):
+            for n in range(4):
+                attempt = login.Attempt(self.vault)
+                attempt.started = 1000000000000000000 + n
+                attempt.record("OK", "完成", final=True)
+        self.assertEqual(sorted(p.name for p in history.iterdir()),
+                         ["1000000000000000002.json", "1000000000000000003.json", "unrelated.json"])
+
+    def test_other_or_missing_music_email_is_refused_in_both_paths(self):
+        self.assertTrue(self.invoke())
+        path = flowmusic_session.store_path("sample")
+        before = path.read_bytes()
+        for other in ("another@example.invalid", None):
+            self.music.return_value[0]["access_token"] = self.token(other)
+            self.assertFalse(self.invoke())
+            self.assertEqual(self.record()["code"], "BINDING_CHANGED")
+            with patch.object(browser, "collect", new=AsyncMock(return_value=self.music.return_value)):
+                with self.assertRaises(Failure) as exc:
+                    flowmusic_session.from_browser(self.vault)
+            self.assertEqual(exc.exception.error["code"], "BINDING_CHANGED")
+            self.assertEqual(path.read_bytes(), before)
+        self.credits.assert_called_once()
+
+    def test_no_google_email_cannot_adopt_music_session(self):
+        with patch.object(browser, "collect") as collect, self.assertRaises(Failure) as exc:
+            flowmusic_session.from_browser(self.vault)
+        self.assertEqual(exc.exception.error["code"], "LOGIN_REQUIRED")
+        collect.assert_not_called()
+        self.address = "invalid"
+        self.assertFalse(self.invoke())
+        self.assertEqual(self.record()["code"], "BINDING_CHANGED")
+        self.assertFalse(flowmusic_session.store_path("sample").exists())
+
+    def test_matching_google_binding_accepts_browser_recovery(self):
+        with self.vault.locked():
+            self.vault.save(dict(self.original, googleEmailHash=digest(self.address)))
+        self.music.return_value[0]["access_token"] = self.token(self.address.upper())
+        with patch.object(browser, "collect", new=AsyncMock(return_value=self.music.return_value)):
+            saved = flowmusic_session.from_browser(self.vault)
+        self.assertEqual(flowmusic_session.load("sample", self.sid), saved)
 
     def test_no_google_login(self):
         self.sid = None
@@ -209,6 +280,24 @@ class LoginTests(unittest.TestCase):
             self.assertTrue(self.invoke())
         self.assertEqual(self.vault.load()["chats"], {"fixture-chat": []})
         self.assertEqual(self.vault.load()["sid"], self.sid)
+
+    def test_legacy_matching_checks_every_private_section_but_never_request_ids(self):
+        import asyncio
+        self.sid = "fixture-rotated"
+        with patch("reconcile.recent", new=AsyncMock(return_value=([("fixture-chat", 1)], True))):
+            for section in ("media", "opened", "research", "analyses", "agents", "requests"):
+                state = dict(self.original, **{section: {"fixture-chat": []}})
+                with self.vault.locked():
+                    self.vault.save(state)
+                self.assertEqual(self.invoke(), section != "requests")
+                if section != "requests":
+                    self.assertEqual(self.vault.load()["googleEmailHash"], digest(self.address))
+                else:
+                    self.assertEqual(self.vault.load(), state)
+            # A known conflicting hash always takes precedence over any history.
+            self.assertFalse(asyncio.run(login.pools.same_account(None, {
+                "googleEmailHash": digest("other@example.invalid"), "media": {"fixture-chat": []}},
+                self.address)))
 
     def test_redirected_output_is_rejected_before_any_private_display(self):
         with patch.object(sys.stdout, "isatty", return_value=False), self.assertRaises(Failure):

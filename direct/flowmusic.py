@@ -15,8 +15,8 @@ stdin  one JSON line:
 stdout at most one `{"event":"submitted", ...}` line, then one reply line:
   {"ok": true, "result": {...}} | {"ok": false, "error": {code, message, remoteState, retryable}}
 
-Nothing is ever sent twice. Once the prompt has left this machine the outcome is `completed` or
-`unknown`, never `notStarted`.
+After submission, never report notStarted. A confirmed job waiting on a
+login lock remains submitted, with its conversation ID for read-back.
 """
 
 import hashlib
@@ -34,6 +34,7 @@ import flowmusic_session as session
 from vault import Failure, Vault, valid
 
 WAIT_SECONDS = 420
+LOCK_WAIT = 15  # below the 20-second quota query budget
 
 
 class Access:
@@ -42,8 +43,12 @@ class Access:
     def __init__(self, vault):
         self.vault = vault
         with vault.reading():
-            self.sid = vault.load()["sid"]
-        self.saved = session.load(vault.account, self.sid)
+            state = vault.load()
+        self.sid = state["sid"]
+        self.expected = state.get("googleEmailHash")
+        self.saved = None
+        self.refused = None
+        self.renewal_refused = False
         self.read_browser = False
 
     def _plain(self):
@@ -51,53 +56,73 @@ class Access:
 
         return Session(impersonate="chrome", proxy=api.proxy(), trust_env=False)
 
+    def disk(self):
+        saved = session.load(self.vault.account, self.sid)
+        if saved:
+            if self.expected:
+                session.check_account(saved, self.expected)
+            self.saved = saved
+            if session.fresh(saved) and saved["access_token"] != self.refused:
+                return saved["access_token"]
+
     def token(self):
-        """A token with time left on it. Renews first; the browser is the last resort."""
-        if session.fresh(self.saved):
+        """Look for another worker's renewal before locking and again under the lock."""
+        if session.fresh(self.saved) and self.saved["access_token"] != self.refused:
             return self.saved["access_token"]
-        # Another process may have renewed in the meantime. Renewing rotates the refresh token,
-        # so the newest one on disk is the only one Supabase will still take: it is read again
-        # here rather than renewing with a copy that has already been traded in.
-        with session.renewing(self.vault):
-            if self.vault.load()["sid"] != self.sid:
-                raise session.login_required()
-            disk = session.load(self.vault.account, self.sid)
-            if disk:
-                self.saved = disk
-                if session.fresh(disk):
-                    return disk["access_token"]
-            if self.saved and self.saved.get("apikey"):
-                with self._plain() as http:
-                    renewed = session.renew(http, self.vault.account, self.sid, self.saved)
-                if renewed:
-                    self.saved = renewed
-                    return renewed["access_token"]
-        return self.from_browser()
+        deadline = time.monotonic() + LOCK_WAIT
+        while True:
+            available = self.disk()
+            if available:
+                return available
+            try:
+                with session.renewing(self.vault):
+                    state = self.vault.load()
+                    if state["sid"] != self.sid:
+                        raise session.login_required()
+                    self.expected = state.get("googleEmailHash")
+                    available = self.disk()
+                    if available:
+                        return available
+                    if self.saved and self.saved.get("apikey") and not self.renewal_refused:
+                        with self._plain() as http:
+                            renewed = session.renew(http, self.vault.account, self.sid, self.saved,
+                                                    expected=self.expected)
+                        if renewed:
+                            self.saved = renewed
+                            return renewed["access_token"]
+                        self.renewal_refused = True
+                    return self.from_browser()
+            except Failure as exc:
+                left = deadline - time.monotonic()
+                if exc.error["code"] != "ACCOUNT_BUSY" or left <= 0:
+                    raise
+                time.sleep(min(.25, left))
 
     def from_browser(self):
         if self.read_browser:
             raise session.login_required()
-        self.read_browser = True
         self.saved = session.from_browser(self.vault)
+        self.read_browser = True
         return self.saved["access_token"]
 
     def again(self):
         """Flow Music refused the token: get another one, once."""
         if self.saved:
-            self.saved = {**self.saved, "expires_at": 0}
+            self.refused = self.saved["access_token"]
         return self.token()
 
 
 def connected(access, work, state="notStarted"):
     """Run `work(client)`, and once more with a new token should Flow Music refuse this one."""
+    token = access.token()
     for last in (False, True):
-        client = api.Client(access.token(), state)
+        client = api.Client(token, state)
         try:
             return work(client)
         except api.Stale:
             if last:
                 raise session.login_required("Flow Music 不再接受这个登录") from None
-            access.again()
+            token = access.again()
         finally:
             client.close()
 
@@ -465,17 +490,23 @@ def handle(request, announce):
 
 
 def process(request, announce=lambda conversation: None):
-    sent = False
+    sent = None
 
     def mark(conversation):
         nonlocal sent
-        sent = True
+        sent = conversation
         announce(conversation)
 
     try:
         return {"ok": True, "result": handle(request, mark)}
     except Failure as exc:
         # Once it has left, nothing may say it never did: that would allow sending it again.
+        if sent and exc.error["code"] == "ACCOUNT_BUSY":
+            # The lock can block a read-back or login recovery after a refused
+            # token. It says nothing about whether the producer finished.
+            operation = "stems" if request.get("action") == "stems" else "get"
+            exc = Failure("ACCOUNT_BUSY", f"请稍后用 operation={operation}、conversationId {sent} "
+                          "和原账号取回。", "submitted")
         if sent and exc.error["remoteState"] == "notStarted":
             exc.error["remoteState"] = "unknown"
         return {"ok": False, "error": exc.error}
