@@ -647,9 +647,9 @@ scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结
 
 ## flowmusic.song
 
-用订阅在 Flow Music（flowmusic.app）的音乐积分生成一首歌或纯音乐，存成无损 WAV（也可要 M4A）；和 gemini.music、aistudio.music 的额度分开算，一首 5 个积分。operation 不填就是生成；get 按歌曲编号只读取回已经生成好的，不发送、不扣积分；stems 把一首已有的歌拆成人声、鼓、贝斯和其余乐器四条音轨（M4A），不扣积分；remix 用 accountId、clipId、prompt 改编该账号自己的整首歌，生成新版本，实测 5 积分。耗时：实测一首 20 秒左右的纯音乐约 30–60 秒，最多等 7 分钟；remix 实测约 38 秒；get 几秒；stems 实测约 20 秒，按编号取回约 3 秒。
+用订阅在 Flow Music（flowmusic.app）的音乐积分生成一首歌或纯音乐，存成无损 WAV（也可要 M4A）；和 gemini.music、aistudio.music 的额度分开算，一首 5 个积分。operation 不填就是生成；get 按歌曲编号只读取回已经生成好的，不发送、不扣积分；stems 把一首已有的歌拆成人声、鼓、贝斯和其余乐器四条音轨（M4A），不扣积分；remix 用 accountId、clipId、prompt 改编该账号自己的整首歌，生成新版本，实测 5 积分。extend 延长曲尾，replace 替换局部，按整数秒指定，均需原曲账号，实测各一次 5 积分，实际区间看 edit。耗时：实测一首 20 秒左右的纯音乐约 30–60 秒，最多等 7 分钟；remix 实测约 38 秒；get 几秒；stems 实测约 20 秒，按编号取回约 3 秒。
 
-音频在 result.artifacts，时长在 result.durationSeconds，扣了多少积分在 result.creditsSpent、还剩多少在 result.creditsLeft。返回的 id 是任务号，result.clipId 是 Flow Music 那边这首歌的编号，result.conversationId 是那条对话的编号；get 用它们任一取回，只读、不扣积分。remix 的原曲编号在 result.sourceClipId，按新对话流水报 tokensSpent 和 creditsSpent；结果不明用 get 取回。stems 的四条音轨在 result.stems 和 result.artifacts（都是 M4A），拆分本身不扣积分；结果不明时用 result.conversationId 配 operation=stems 取回，不要重发。
+音频在 result.artifacts，时长在 result.durationSeconds，扣了多少积分在 result.creditsSpent、还剩多少在 result.creditsLeft。返回的 id 是任务号，result.clipId 是 Flow Music 那边这首歌的编号，result.conversationId 是那条对话的编号；get 用它们任一取回，只读、不扣积分。remix、extend 和 replace 的原曲编号在 result.sourceClipId，按新对话流水报 tokensSpent 和 creditsSpent；结果不明用 get 取回。stems 的四条音轨在 result.stems 和 result.artifacts（都是 M4A），拆分本身不扣积分；结果不明时用 result.conversationId 配 operation=stems 取回，不要重发。
 
 | 操作 | 必填 | 可选 |
 | --- | --- | --- |
@@ -657,6 +657,8 @@ scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结
 | `remix` | `clipId`、`prompt`、`accountId`、`requestId` | `model`、`waitSeconds`、`format` |
 | `get` | `requestId` | `clipId`、`conversationId`、`format`、`accountId` |
 | `stems` | `requestId` | `clipId`、`conversationId`、`tracks`、`model`、`waitSeconds`、`accountId` |
+| `extend` | `clipId`、`prompt`、`accountId`、`requestId`、`addSeconds` | `model`、`waitSeconds`、`format` |
+| `replace` | `clipId`、`prompt`、`accountId`、`requestId`、`startSeconds`、`endSeconds` | `model`、`waitSeconds`、`format` |
 
 | 字段 | 取值 | 说明 |
 | --- | --- | --- |
@@ -665,19 +667,24 @@ scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结
 | `lyrics` | 文本 | 歌词，随提示词交给 Flow Music 的制作人，通常照用但不保证逐字；和 instrumental 不能同时填 |
 | `instrumental` | true / false | 纯音乐，不要人声 |
 | `title` | 文本 | 想要的歌名，不保证照用 |
-| `model` | 只能是 lyria-4 / lyria-3.5；只能是 lyria-4 | 默认 lyria-4，remix 只用 lyria-4；create 也可选 lyria-3.5 |
+| `model` | 只能是 lyria-4 / lyria-3.5；只能是 lyria-4 | 默认 lyria-4，remix、extend、replace 只用 lyria-4；create 也可选 lyria-3.5 |
 | `waitSeconds` | 整数，60–900 | 最多等多久，60 到 900 秒，默认 420 |
 | `format` | 只能是 wav / m4a | 存成 wav（默认，Flow Music 的无损原件）或 m4a |
-| `accountId` | 文本 | 账号别名，remix 必填原曲所属账号，其他操作可留空让服务选号 |
-| `clipId` | 文本 | result.clipId，remix 填原曲编号 |
+| `accountId` | 文本 | 账号别名，remix、extend、replace 必填原曲所属账号，其他操作可留空让服务选号 |
+| `clipId` | 文本 | result.clipId，remix、extend、replace 填原曲编号 |
 | `conversationId` | 文本 | result.conversationId（结果不明时错误信息里也有） |
 | `tracks` | 数组（每项只能是 vocals / drums / bass / other，1–4 项） | 只要其中几条音轨：vocals、drums、bass、other；不填四条都取 |
+| `addSeconds` | 整数，1–164 | 从曲尾延长 1–164 秒，实际过渡区间和时长由模型调整，见 result.edit |
+| `startSeconds` | 整数，≥0 | 替换起点，原曲内的整数秒 |
+| `endSeconds` | 整数，≥2 | 替换终点，原曲内的整数秒，与起点相隔至少 2 秒，不能覆盖整曲 |
 
 ```powershell
 '{"operation":"create","requestId":"flowmusic-001","prompt":"安静的独奏钢琴小品，大约 20 秒","instrumental":true}' | node src/main.js run flowmusic.song - --wait
 '{"operation":"remix","requestId":"flowmusic-004","accountId":"<result.accountId>","clipId":"<result.clipId>","prompt":"保留旋律，改成轻柔的木琴独奏，生成一个新版本"}' | node src/main.js run flowmusic.song - --wait
 '{"operation":"get","requestId":"flowmusic-002","clipId":"<result.clipId>"}' | node src/main.js run flowmusic.song - --wait
 '{"operation":"stems","requestId":"flowmusic-003","clipId":"<result.clipId>","tracks":["vocals","other"]}' | node src/main.js run flowmusic.song - --wait
+'{"operation":"extend","requestId":"flowmusic-005","accountId":"<result.accountId>","clipId":"<result.clipId>","addSeconds":10,"prompt":"延续器乐旋律，轻柔收尾"}' | node src/main.js run flowmusic.song - --wait
+'{"operation":"replace","requestId":"flowmusic-006","accountId":"<result.accountId>","clipId":"<result.clipId>","startSeconds":12,"endSeconds":22,"prompt":"把选中段落换成钟琴独奏"}' | node src/main.js run flowmusic.song - --wait
 ```
 
 ## flow.video
@@ -688,7 +695,7 @@ scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结
 
 | 操作 | 必填 | 可选 |
 | --- | --- | --- |
-| `run` | `prompt`、`requestId` | `model`、`durationSeconds`、`resolution`、`aspectRatio`、`count`、`referenceImages`、`maxCredits`、`accountId` |
+| `run` | `prompt`、`requestId` | `model`、`durationSeconds`、`resolution`、`aspectRatio`、`count`、`referenceImages`、`firstFrame`、`lastFrame`、`maxCredits`、`accountId` |
 
 | 字段 | 取值 | 说明 |
 | --- | --- | --- |
@@ -699,7 +706,9 @@ scheduleId 取创建结果或 list 结果；expectedVersionId 取最近一次结
 | `resolution` | 只能是 360p / 720p | 分辨率，不填 360p。360p 约 1 点/秒，720p 约 3 点/秒 |
 | `aspectRatio` | 只能是 16:9 / 9:16 | 宽:高，默认 16:9；在智能体的默认设置里设好再发，发送后核对它复述的参数 |
 | `count` | 整数，1–4 | 这次生成几段，1 到 4，默认 1；点数按段数乘 |
-| `referenceImages` | 数组（每项文本，1–3 项） | 参考图，本机 PNG/JPEG/WebP 的绝对路径，最多 3 张，每张 20 MB 以内；会上传到这个账号的 Flow 素材库。不填就和原来一样，一个字都不变 |
+| `referenceImages` | 数组（每项文本，1–3 项） | 参考图，本机 PNG/JPEG/WebP 的绝对路径，最多 3 张，每张 20 MB 以内；会上传到这个账号的 Flow 素材库。不能与首尾帧混用。Veo 普通参考只支持 8 秒 |
+| `firstFrame` | 文本 | 首帧图绝对路径，同参考图格式和上传规则。智能体复述位置后才批准，不保证锁帧 |
+| `lastFrame` | 文本 | 尾帧图绝对路径，必须搭配 firstFrame，规则同首帧 |
 | `maxCredits` | 整数，1–2000 | 最多花多少点，默认 30。Flow 弹出的确认框里写明要消耗多少点，超过上限就按拒绝，不花点 |
 | `accountId` | 文本 | 账号别名，一般不填，服务自己挑 |
 
@@ -715,12 +724,13 @@ Flow 里作图：走 Flow 单独的每日图片额度，不花 Flow 点数，可
 
 | 操作 | 必填 | 可选 |
 | --- | --- | --- |
-| `run` | `prompt`、`requestId` | `model`、`aspectRatio`、`resolution`、`thinking`、`accountId` |
+| `run` | `prompt`、`requestId` | `referenceImages`、`model`、`aspectRatio`、`resolution`、`thinking`、`accountId` |
 
 | 字段 | 取值 | 说明 |
 | --- | --- | --- |
 | `prompt` | 文本 | 画面内容，最多 1 万字符 |
 | `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
+| `referenceImages` | 数组（每项文本，1–3 项） | 本机 PNG/JPEG/WebP 绝对路径，最多 3 张，每张 20 MB 以内，会上传到 Flow 素材库 |
 | `model` | 只能是 nano-banana-3 / nano-banana-2.1 / nano-banana-2-lite | 模型，默认 nano-banana-3 |
 | `aspectRatio` | 只能是 8:1 / 4:1 / 21:9 / 16:9 / 3:2 / 4:3 / 5:4 / 1:8 / 1:4 / 9:16 / 2:3 / 3:4 / 4:5 / 1:1 | 宽:高，默认 16:9，可选 8:1、4:1、21:9、16:9、3:2、4:3、5:4、1:8、1:4、9:16、2:3、3:4、4:5、1:1 |
 | `resolution` | 只能是 1K / 2K | 分辨率，1K 或 2K，默认 1K |

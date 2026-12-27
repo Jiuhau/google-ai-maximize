@@ -30,6 +30,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import flowmusic_api as api
+import flowmusic_edits as edits
 import flowmusic_session as session
 from vault import Failure, Vault, valid
 
@@ -172,7 +173,7 @@ def settled_balance(client, before, tries=None, pause=None):
 SONG_TOKENS = api.SONG_CREDITS * 12
 
 
-def settled_remix(client, conversation, before):
+def settled_remix(client, conversation, before, minimum=SONG_TOKENS):
     """Wait for this conversation's own usage, and for the balance to have moved with it.
 
     The bill is read off the conversation rather than off the balance, because other songs of the
@@ -195,7 +196,7 @@ def settled_remix(client, conversation, before):
             after = balance(client)
         except Failure:
             continue
-        if charged >= SONG_TOKENS and before["tokens"] - after["tokens"] >= charged:
+        if charged >= minimum and before["tokens"] - after["tokens"] >= charged:
             return after, charged
     return after, None
 
@@ -237,12 +238,18 @@ def create(access, request, announce):
     asked = request.get("waitSeconds")
     deadline = time.monotonic() + (WAIT_SECONDS if asked is None else max(0, min(int(asked), 900)))
 
-    remix = request.get("action") == "remix"
+    action = request.get("action")
+    edit = action in edits.MIN_TOKENS
+    remix = action == "remix" or edit
 
     def start(client):
-        source = api.remix_source(client, request["clipId"]) if remix else None
+        source = api.remix_source(client, request["clipId"]) if action == "remix" else None
+        parts = edits.prepare(client, request["clipId"], action, start=request.get("startSeconds"),
+                              end=request.get("endSeconds"), add=request.get("addSeconds")) if edit else None
         before = balance(client)
-        if before["credits"] < api.SONG_CREDITS or (remix and before["tokens"] < api.SONG_CREDITS * 12):
+        if edit:
+            edits.check_budget(client, action, before["tokens"])
+        elif before["credits"] < api.SONG_CREDITS or (remix and before["tokens"] < api.SONG_CREDITS * 12):
             raise Failure("CREDITS_EXHAUSTED",
                           f"Flow Music 这个账号只剩 {before['credits']:.0f} 个积分，一首要 "
                           f"{api.SONG_CREDITS} 个，没有发送。")
@@ -253,18 +260,22 @@ def create(access, request, announce):
         # a prompt that did reach Flow Music must never be reported as never sent, or the caller
         # sends it again and pays twice.
         announce(conversation)
-        api.ask(client, conversation, request["prompt"], request["model"], source=source)
-        return before, conversation
+        api.ask(client, conversation, request["prompt"], request["model"], source=source, edit_parts=parts)
+        return before, conversation, parts
 
-    before, conversation = connected(access, start)
+    before, conversation, parts = connected(access, start)
 
     def finish(client):
         client.state = "unknown"
         state, ready = api.wait_for(client, conversation, deadline)
         # Only a song is waited out: with no song there is nothing to be taken off.
         charged = None
+        if edit and not ready:
+            if state["failure"]:
+                raise Failure("GENERATION_FAILED", "音乐编辑失败，请核对原对话和流水。", "completed")
+            raise Failure("REPLY_TIMEOUT", "还没取到编辑结果，请用原对话编号取回，不要重发。", "unknown")
         if remix and ready:
-            after, charged = settled_remix(client, conversation, before)
+            after, charged = settled_remix(client, conversation, before, edits.MIN_TOKENS.get(action, SONG_TOKENS))
             settled = charged is not None
         else:
             after, settled = settled_balance(client, before["credits"]) if ready else (balance(client), True)
@@ -273,6 +284,8 @@ def create(access, request, announce):
                   "creditsBefore": before["credits"], "creditsAfter": after["credits"],
                   "creditsSpent": spent, "creditsLeft": after["credits"],
                   "lastRefills": after["lastRefills"], **({} if settled else {"creditsSettled": False})}
+        if edit:
+            common["edit"] = edits.verify(client, conversation, parts, ready[0]["clipId"])
         if remix:
             common.update(sourceClipId=request["clipId"], tokensBefore=before["tokens"],
                           tokensLeft=after["tokens"])
@@ -478,8 +491,8 @@ def handle(request, announce):
         return split(access, request, announce)
     if request.get("format") not in api.FORMATS:
         raise Failure("INVALID_REQUEST", "Invalid Flow Music request.")
-    if action in ("create", "remix"):
-        if action == "remix" and not (valid(request.get("clipId")) and request.get("model") == "Lyria 4"):
+    if action in ("create", "remix", *edits.MIN_TOKENS):
+        if action != "create" and not (valid(request.get("clipId")) and request.get("model") == "Lyria 4"):
             raise Failure("INVALID_REQUEST", "改编需要原曲编号和 Lyria 4。")
         if not (valid(request.get("prompt")) and request.get("model") in api.MODELS.values()):
             raise Failure("INVALID_REQUEST", "Invalid Flow Music request.")

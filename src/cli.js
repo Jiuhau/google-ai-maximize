@@ -4,6 +4,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { readInput } from './cli-input.js';
+import { loginNotices } from './login-watch.js';
 import { dataHome } from './data-home.js';
 import { unfinished as pending } from './task-state.js';
 
@@ -409,6 +410,7 @@ export async function runCli(argv) {
   if (command === 'status') {
     result = {
       ...result,
+      loginNotices: loginNotices(dataHome()),
       mcpUrl: connection.url + '/mcp',
       connectionFile: connection.connectionFile,
     };

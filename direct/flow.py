@@ -637,8 +637,13 @@ def sentence(request):
             parts.append(f"每段 {request['durationSeconds']} 秒")
         if request.get("resolution"):
             parts.append(f"分辨率 {request['resolution']}")
-        if request.get("referenceFiles"):
-            parts.append(f"以提示框里附带的 {len(request['referenceFiles'])} 张图片为参考")
+    if request.get("frameMode"):
+        roles = "第1张图作为首帧" + ("、第2张图作为尾帧" if request["frameMode"] == "firstLast" else "")
+        parts.append(f"按附件顺序使用帧模式，{roles}，请在报价前逐项复述位置，无法使用就停止")
+    elif request.get("referenceFiles"):
+        if request["model"] == "veo-3.1-lite":
+            parts.append("每段 8 秒，请在报价前复述时长和参考图用途")
+        parts.append(f"以提示框里附带的 {len(request['referenceFiles'])} 张图片为参考")
     return "，".join(parts) + "。内容：" + request["prompt"].strip()
 
 
@@ -691,6 +696,20 @@ def says(line, word):
 def cost(line):
     found = COST.search(line)
     return int(found.group(1) or found.group(2))
+
+
+def confirms_frames(summary, mode):
+    """Only a positive, ordered assignment in the agent's own summary counts."""
+    line = re.sub(r"\s+", "", summary)
+    if re.search(r"不|无|没|仅|未|改用|参考|尝试|可能|建议|忽略|跳过|拒绝|取消|[?？]", line):
+        return False
+    roles = re.findall(r"首帧|起始帧|尾帧|结束帧|末帧", line)
+    expected = [("1一", "首帧|起始帧")]
+    if mode == "firstLast":
+        expected.append(("2二", "尾帧|结束帧|末帧"))
+    return len(roles) == len(expected) and all(
+        re.search(rf"第[{digits}]张(?:图片|图|附件)?(?:作为|用作|设为|是|为|做|当作|作)(?:{role})", line)
+        for digits, role in expected)
 
 
 def confirm_video(window, request, announce, before, unread="notStarted"):
@@ -750,6 +769,14 @@ def confirm_video(window, request, announce, before, unread="notStarted"):
     # for, because then the price moves with it.
     if count != request["count"] and (count is not None or request["count"] > 1):
         missing.append(f"{request['count']} 个输出（它说 {count if count is not None else '没说'}）")
+    if request.get("referenceFiles") and request["model"] == "veo-3.1-lite" and not request.get("frameMode"):
+        if not re.search(r"(?<![0-9.])8\s*(?:秒|s\b)", summary) or "参考" not in summary:
+            turn_down(window)
+            raise Failure("FLOW_PARAMS_MISMATCH", "Veo 普通参考图只支持 8 秒，未核实用途和时长，未花点。请改用 Omni 或在网页指定。")
+    if request.get("frameMode") and (not summary or not confirms_frames(summary, request["frameMode"])
+                                     or summary in request["prompt"]):
+        turn_down(window)
+        raise Failure("FLOW_PARAMS_MISMATCH", "智能体没有明确复述每张图的帧位置，未批准花点。请在 Flow 网页的帧模式指定。")
     if missing:
         turn_down(window)
         raise Failure("FLOW_PARAMS_MISMATCH",
@@ -1187,15 +1214,24 @@ def handle(request, announce):
             return produce(window, request, announce, stage, downloads)
 
 
+def check_material(nodes, request):
+    if (media_id(nodes) or edit_in_chat_button(nodes) or len(prompt_boxes(nodes)) != 1
+            or len(chips(nodes)) != len(request["referenceFiles"])):
+        raise Failure("FLOW_UPLOAD_FAILED", "无法核对对话框和附图数量，未发送。请检查 Flow 的素材面板和编辑器。")
+
+
 def produce(window, request, announce, stage, downloads):
     video = request["action"] == "video"
     project = open_project(window)
     (set_video_defaults if video else set_image_defaults)(window, request)
     if request.get("referenceFiles"):
         attach_references(window, stage, request["referenceFiles"])
+        check_material(window.nodes(), request)
     said = sentence(request)
     before = NotTheAgent(turn_text(window.nodes()), said, request["prompt"])
     enter_prompt(window, said)
+    if request.get("referenceFiles"):
+        check_material(window.nodes(), request)
     started = time.monotonic()
     if not video:
         announce()  # a picture starts at once: it spends from the daily picture allowance
@@ -1213,7 +1249,13 @@ def produce(window, request, announce, stage, downloads):
     if charged is not None:
         result["creditsReceipt"] = charged
 
-    result.update(collect(window, request, downloads, stage))
+    outputs = collect(window, request, downloads, stage)
+    if not video and request.get("referenceFiles"):
+        # An upload may be present in the library before the new picture arrives.
+        if any(hashlib.sha256((stage / name).read_bytes()).hexdigest() == outputs["files"][0]["sha256"]
+               for name in request["referenceFiles"]):
+            raise Failure("DOWNLOAD_FAILED", "取到的图片和参考图相同，请在 Flow 项目中核对成品，不要重发。", "unknown")
+    result.update(outputs)
     return result
 
 
@@ -1241,6 +1283,14 @@ def check(request):
         bad()
     if not valid(request.get("stagingDir")) or not Path(request["stagingDir"]).is_dir():
         bad()
+    if "referenceFiles" in request and request["action"] not in ("image", "video"):
+        bad()
+    if "frameMode" in request:
+        mode = request["frameMode"]
+        if (request["action"] != "video" or mode not in ("first", "firstLast")
+                or not isinstance(request.get("referenceFiles"), list)
+                or len(request["referenceFiles"]) != (1 if mode == "first" else 2)):
+            bad()
     if request["action"] in ("upscale", "edit", "extend"):
         for name in ("projectId", "mediaId"):
             if not valid(request.get(name)) or not UUID.fullmatch(request[name]):
@@ -1272,7 +1322,7 @@ def check(request):
         bad()
     files = request.get("referenceFiles")
     if files is not None:
-        if request["action"] != "video" or not isinstance(files, list) or not 0 < len(files) <= MAX_REFERENCES:
+        if not isinstance(files, list) or not 0 < len(files) <= MAX_REFERENCES:
             bad()
         for name in files:
             if not valid(name) or Path(name).name != name or not name.lower().endswith(REFERENCE_TYPES) \

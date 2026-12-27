@@ -1,3 +1,4 @@
+import { watchLogins } from './login-watch.js';
 import http from 'node:http';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -70,6 +71,7 @@ async function serve() {
   let gemini;
   let queries;
   let autoCleanup;
+  let logins;
   let server;
   try {
     // SQLite releases this transaction even when the process terminates unexpectedly.
@@ -91,7 +93,8 @@ async function serve() {
     tasks.watchPending();
     // Deletes the conversations this service opened once they are done with, if that is turned on.
     autoCleanup = watchAutoCleanup(home, tasks.removeConversations);
-    queries = createQueries({ getTask: tasks.getTask, store, gemini });
+    logins = watchLogins(home, store, gemini);
+    queries = createQueries({ getTask: tasks.getTask, store, gemini, logins });
     queries.tools.push(loginTool(home, { rehearse: process.env.GAM_LOGIN_REHEARSAL === '1' }));
     const mcp = createMcpHandler({
       listTools: access.catalog,
@@ -130,6 +133,7 @@ async function serve() {
     // Stop accepting requests, settle the tasks, then close persistence and release the lock.
     try {
       // A call that is only waiting must not hold up the shutdown.
+      logins?.close();
       autoCleanup?.close();
       queries?.close();
       const closed = server?.listening ? new Promise((resolve) => server.close(resolve)) : undefined;
