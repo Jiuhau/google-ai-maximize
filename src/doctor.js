@@ -1,5 +1,4 @@
 import http from 'node:http';
-import { DatabaseSync } from 'node:sqlite';
 import { aiModeStatus } from './aimode-accounts.js';
 import { studioStatus } from './aistudio-accounts.js';
 import { flowStatus } from './flow-accounts.js';
@@ -40,10 +39,11 @@ function heartbeat({ port, token }) {
   });
 }
 
-function switches(home) {
+async function switches(home) {
   const file = join(home, 'tasks.sqlite');
   if (!existsSync(file)) return;
   try {
+    const { DatabaseSync } = await import('node:sqlite');
     const db = new DatabaseSync(file, { readOnly: true });
     try {
       return new Map(db.prepare("SELECT id, enabled FROM preferences WHERE kind='pool'").all()
@@ -97,7 +97,7 @@ export async function diagnose(home, { ping = heartbeat, env = process.env,
     }
   }
   const enabled = id => direct.some(row => row.id === id && row.enabled);
-  const settings = switches(home);
+  const settings = await switches(home);
   for (const [id, label, status] of pools) {
     const off = settings?.get(id) === false || existsSync(join(home, id + '.off'));
     const toggle = off ? '关闭' : settings ? '开启' : '开关未知';
