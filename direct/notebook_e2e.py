@@ -37,8 +37,11 @@ async def wire(transport, request):
         assert await request.aread() == "示例资料".encode()
         return httpx.Response(200)
     if request.method == "GET":
+        if request.url.host == "test.googleusercontent.com" and request.url.path == "/primary":
+            return httpx.Response(302, headers={"Location": "https://lh3.google.com/fixture?media=audio"},
+                                  stream=httpx.ByteStream(b""))
         data = {("contribution.usercontent.google.com", "/download"): studio.PDF,
-                ("test.googleusercontent.com", "/primary"): studio.mp4()}[request.url.host, request.url.path]
+                ("lh3.google.com", "/fixture"): studio.mp4()}[request.url.host, request.url.path]
         return httpx.Response(200, stream=httpx.ByteStream(data))
     if request.url.params.get("rpcids"):
         method, params = rpc_method(request)

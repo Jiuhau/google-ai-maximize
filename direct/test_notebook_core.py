@@ -400,6 +400,64 @@ class Core(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(Failure):
                     gate.check(httpx.Request("GET", bad))
 
+    async def test_media_redirect_requires_exact_one_use_target(self):
+        origin = "https://test.googleusercontent.com/audio"
+        target = "https://lh3.google.com/media?example=1"
+        gate = Boundary("studioGet", worker.Progress(REQUEST, self.events.append).announce, self.auth, BOOK)
+        gate.studio_progress(notebookId=BOOK, artifactId="talk", ready=True)
+        self.redirect = target
+        with gate.install():
+            async with httpx.AsyncClient() as client:
+                with self.assertRaises(Failure):
+                    gate.check(httpx.Request("GET", target))
+                for method, url in (("GET", target + "2"), ("POST", target), ("GET", target)):
+                    response = await client.get(origin)
+                    extensions = response.next_request.extensions.copy()
+                    request = httpx.Request(method, url, extensions=extensions)
+                    if (method, url) == ("GET", target):
+                        gate.check(request)
+                    else:
+                        with self.assertRaises(Failure):
+                            gate.check(request)
+                    with self.assertRaises(Failure):
+                        gate.check(httpx.Request("GET", target, extensions=extensions))
+                await client.get(origin)
+                with self.assertRaises(Failure):
+                    gate.check(httpx.Request("GET", target))
+
+    async def test_media_redirect_rejects_untrusted_chains(self):
+        origin = "https://test.googleusercontent.com/audio"
+        target = "https://lh3.google.com/media"
+        cases = [(origin, False, target), ("https://notebook.google.com/page", True, target)]
+        cases.extend((origin, True, url) for url in (
+            "http://lh3.google.com/media", "https://user@lh3.google.com/media",
+            "https://lh3.google.com:443/media", "https://lh3.google.com:8443/media",
+            "https://lh3.google.com/", "https://lh3.google.com/ServiceLogin",
+            "https://lh3.google.com.example.invalid/media", "https://accounts.google.com/signin"))
+        for start, ready, location in cases:
+            gate = Boundary("studioGet", worker.Progress(REQUEST, self.events.append).announce, self.auth, BOOK)
+            if ready:
+                gate.studio_progress(notebookId=BOOK, artifactId="talk", ready=True)
+            self.redirect = location
+            self.calls.clear()
+            with gate.install():
+                async with httpx.AsyncClient(follow_redirects=True) as client:
+                    with self.assertRaises(Failure):
+                        await client.get(start)
+            self.assertEqual(self.calls, ["download"])
+
+        gate = Boundary("studioAudio", worker.Progress(REQUEST, self.events.append).announce, self.auth, BOOK)
+        gate.studio_progress(notebookId=BOOK, artifactId="talk", ready=True)
+        self.redirect = target
+        self.calls.clear()
+        with gate.install():
+            async with httpx.AsyncClient() as client:
+                first = await client.get(origin)
+                self.redirect = "https://unknown.invalid/media"
+                with self.assertRaises(Failure):
+                    await client.send(first.next_request, follow_redirects=True)
+        self.assertEqual(self.calls, ["download", "download"])
+
     async def test_block_untrusted_download_and_size(self):
         for url in ("https://evil.invalid/x", "http://test.googleusercontent.com/x",
                     "https://test.googleusercontent.com.attacker.invalid/x", "https://user@storage.googleapis.com/x"):
