@@ -113,7 +113,7 @@ class Studio(unittest.IsolatedAsyncioTestCase):
     async def test_read_only_list_and_metadata(self):
         self.rows.append(["other", "Video", 3, [], 3])
         items = (await self.run_action("studioList"))["items"]
-        self.assertEqual([x["kind"] for x in items], ["audio", "slides"])
+        self.assertEqual([x["kind"] for x in items], ["audio", "slides", "video"])
         self.assertNotIn(URL, str(items))
         result = await self.run_action(download=False, stagingDir=None)
         self.assertEqual(result, dict(notebookId="book", artifactId="talk", status="ready", kind="audio", title="讲解"))
