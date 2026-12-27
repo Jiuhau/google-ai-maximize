@@ -1,4 +1,4 @@
-﻿# PowerShell bootstrap, also runs when piped to Invoke-Expression.
+# PowerShell bootstrap, also runs when piped to Invoke-Expression.
 & {
     $ErrorActionPreference = 'Stop'
     $repo = 'https://github.com/Jiuhau/google-ai-maximize'
