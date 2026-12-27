@@ -357,8 +357,8 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
   async function readBalance(id, { signal, force = false, noBrowser } = {}) {
     const held = recent.get(id);
     if (!force && held && held.at >= loginTime(home, id) && held.at + freshMs > Date.now()) return held.promise;
-    const promise = runWorker(home, reader, { action: 'balance', accountId: id, ...(noBrowser && { noBrowser }) }, isBalance,
-      AbortSignal.any([AbortSignal.timeout(readBudgetMs), ...(signal ? [signal] : [])]), spawnProcess)
+    const promise = gate.observe(() => runWorker(home, reader, { action: 'balance', accountId: id, ...(noBrowser && { noBrowser }) }, isBalance,
+      AbortSignal.any([AbortSignal.timeout(readBudgetMs), ...(signal ? [signal] : [])]), spawnProcess))
       .then(balance => {
         noteBalance(home, id, balance);
         return balance;

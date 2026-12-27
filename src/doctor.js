@@ -104,12 +104,15 @@ export async function diagnose(home, { ping = heartbeat, env = process.env,
     let availability = '可用性未知';
     try {
       let rows = status ? status(home, enabled) : accounts;
-      if (id === 'flow' || id === 'aistudio') rows = submissionGate(home, id).report(rows);
+      if (id === 'flow' || id === 'aistudio') rows = submissionGate(home, id, { inspectOnly: true }).report(rows);
       if (off) availability = '不可用，需要时检查池配置和 gmax pool ' + id + ' on';
       else if (!invalid) {
         if (!rows.length) availability = '未开通，请检查登录和开通记录';
         else if (!rows.some(row => row.enabled)) availability = '没有启用的账号，请核对账号清单';
-        else if (rows.some(row => row.paused)) availability = '整池暂停，请稍后再查';
+        else if (rows.some(row => row.paused)) {
+          const pause = rows.find(row => row.pausedUntil);
+          availability = pause ? pause.reason : '整池暂停，请稍后再查';
+        }
         else if (rows.every(row => !row.enabled || row.quotaExhausted)) availability = '额度已用完，请等恢复';
         else availability = '本机已配置，当前可用性未知';
       }
