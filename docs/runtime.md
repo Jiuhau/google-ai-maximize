@@ -78,6 +78,8 @@
 
 `interrupted`、`remoteState=unknown` 不是失败，是结果未定，不要重发。
 
+Flow Music 已发出请求后遇到续期锁超时，任务为 `interrupted`、`remoteState=submitted`。保留原账号和 `progress.conversationId`，按[取回说明](flowmusic.md)只读取件，不要重发。
+
 ## 离线验证
 
 安装依赖后运行 `npm test`。测试使用临时数据目录、回环地址和模拟响应，覆盖输入结构、账号与额度、开关、任务防重、异常恢复，以及 [stdio 转接](stdio.md)。真实账号的操作权限、费用和计量归属需要单独核验。

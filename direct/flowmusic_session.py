@@ -53,13 +53,23 @@ def _entropy(path):
 
 
 def _claim(token):
-    """The body of a JWT, without checking its signature: only its own expiry is read."""
+    """The body of a JWT, without checking its signature: used for expiry and account matching."""
     try:
         part = token.split(".")[1]
         part += "=" * (-len(part) % 4)
-        return json.loads(base64.urlsafe_b64decode(part))
+        claims = json.loads(base64.urlsafe_b64decode(part))
+        return claims if isinstance(claims, dict) else {}
     except Exception:
         return {}
+
+
+def check_account(session, expected):
+    """Never adopt a browser sign-in without a matching Google binding."""
+    address = _claim(session["access_token"]).get("email")
+    if (not expected or not isinstance(address, str)
+            or not re.fullmatch(r"[\w.+-]{1,128}@[\w.-]{1,128}", address)
+            or digest(address.lower()) != expected):
+        raise Failure("BINDING_CHANGED", "无法确认 Flow Music 与已登记的 Google 账号一致。")
 
 
 def session_of(cookies):
@@ -180,7 +190,10 @@ def from_browser(vault):
     """Read the session again from the dedicated browser. Takes the account for those seconds, and
     reports ACCOUNT_BUSY rather than waiting when something else holds it."""
     with vault.locked():
-        sid = vault.load()["sid"]
+        state = vault.load()
+        sid = state["sid"]
+        if not state.get("googleEmailHash"):
+            raise login_required("请先通过本机登录命令核实 Google 账号")
         found, key = asyncio.run(browser.collect(vault, PAGE, _read, extra=("--mute-audio",)),
                                  loop_factory=asyncio.SelectorEventLoop)
         if not found:
@@ -188,6 +201,7 @@ def from_browser(vault):
         session = kept(found, key)
         if not session:
             raise login_required("专用浏览器里的 Flow Music 登录读不出来")
+        check_account(session, state["googleEmailHash"])
         return save(vault.account, sid, session)
 
 
@@ -204,7 +218,7 @@ def renewing(vault):
         yield
 
 
-def renew(http, account, sid, session):
+def renew(http, account, sid, session, *, expected=None):
     """Trade the refresh token for a new hour.
 
     Returns None only when Supabase itself refused the refresh token, which is the one case
@@ -233,4 +247,6 @@ def renew(http, account, sid, session):
         got = kept(reply.json(), key)
     except Exception:
         return None
+    if got and expected:
+        check_account(got, expected)
     return save(account, sid, got) if got else None

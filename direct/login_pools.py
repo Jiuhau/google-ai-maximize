@@ -82,12 +82,14 @@ async def same_account(client, previous, address):
     """Only interactive login may replace a rotated SID. Never trust the profile name."""
     if previous.get("googleEmailHash"):
         return bool(address and digest(address) == previous["googleEmailHash"])
-    if previous.get("chats"):
-        # Old vaults have no Google identity field. Match private conversation IDs
-        # already in this vault against the authenticated list, without reading turns.
+    # Only these sections are indexed by private conversation ID. A request
+    # digest, browser profile or unverified email is never evidence of ownership.
+    known = {cid for section in ("chats", "media", "research", "opened", "agents", "analyses")
+             for cid in previous.get(section, {})}
+    if known:
         from reconcile import recent
         rows, _ = await recent(client, 0)
-        return any(cid in previous["chats"] for cid, _ in rows)
+        return any(cid in known for cid, _ in rows)
     return False
 
 
@@ -102,7 +104,10 @@ def save(write, *args):
 
 async def check_google(vault, cookies, address, registered, check_gemini):
     from sdk_bridge import authenticated
-    previous = vault.load() if vault.path.exists() else None
+    previous = None
+    if vault.path.exists():
+        with vault.reading():  # include late records without modifying the original binding
+            previous = vault.load()
     if registered and (not previous or registered["identity"] != previous["identity"]):
         raise Failure("BINDING_CHANGED", "登记身份不一致。")
     changed = previous and previous["sid"] != cookies[0]
@@ -133,9 +138,10 @@ async def check_pool(name, vault, sid, address, cdp, session):
         found, key = await music._read(cdp, session)
         if not music.fresh(found, margin=0):
             raise login_required()
-        other = email(music._claim(found["access_token"]).get("email"))
-        if address and other and address != other:
-            raise Failure("BINDING_CHANGED", "Flow Music 账号不一致。")
+        state = vault.load()
+        if not address or state["sid"] != sid or state.get("googleEmailHash") != digest(address):
+            raise Failure("BINDING_CHANGED", "无法核对 Google 账号。")
+        music.check_account(found, state.get("googleEmailHash"))
         with closing(api.Client(found["access_token"])) as client:
             try:
                 api.credits(client)

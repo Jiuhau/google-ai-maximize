@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import flowmusic
 import flowmusic_api as api
 import flowmusic_session as fsession
-from vault import Failure
+from vault import Failure, Vault, busy, digest
 
 TOKEN_BODY = "eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjIwMDAwMDAwMDAsInN1YiI6InUifQ.sig"
 
@@ -210,6 +210,77 @@ class SessionTests(unittest.TestCase):
                 with self.assertRaises(Failure) as caught:
                     fsession.renew(http, "personal", "sid", a_session())
                 self.assertEqual(caught.exception.error["code"], "READ_FAILED")
+
+
+class RenewalTests(unittest.TestCase):
+    def setUp(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, GAM_HOME=folder))
+        self.vault = Vault("example")
+        self.sid = "fixture-session"
+        with self.vault.locked(create=True):
+            self.vault.save(self.vault.credentials(self.sid, ""))
+        self.access = flowmusic.Access(self.vault)
+
+    def publish(self, *_):
+        fsession.save(self.vault.account, self.sid, a_session(time.time() + 3600))
+
+    def test_disk_wins_even_while_another_process_still_holds_the_lock(self):
+        with fsession.renewing(self.vault), patch("time.sleep") as pause:
+            self.publish()
+            self.assertEqual(self.access.token(), TOKEN_BODY)
+            pause.assert_not_called()
+
+    def test_waiter_picks_up_renewal_while_waiting(self):
+        with fsession.renewing(self.vault), patch("time.sleep", side_effect=self.publish) as pause:
+            self.assertEqual(self.access.token(), TOKEN_BODY)
+            pause.assert_called_once()
+
+    def test_retry_then_lock_and_check_again_before_rotating(self):
+        with (patch.object(fsession, "renewing", side_effect=[busy(), fsession.renewing(self.vault)]),
+              patch.object(fsession, "load", side_effect=[None, None, a_session(time.time() + 3600)]),
+              patch.object(fsession, "renew") as renew, patch("time.sleep") as pause):
+            self.assertEqual(self.access.token(), TOKEN_BODY)
+            pause.assert_called_once()
+            renew.assert_not_called()
+
+    def test_refused_disk_token_is_never_reused_and_timeout_is_bounded(self):
+        self.publish()
+        self.assertEqual(self.access.token(), TOKEN_BODY)
+        with (fsession.renewing(self.vault), patch("time.sleep") as pause,
+              patch("time.monotonic", side_effect=[0, 1, flowmusic.LOCK_WAIT]),
+              self.assertRaises(Failure) as exc):
+            self.access.again()
+        pause.assert_called_once()
+        self.assertEqual(exc.exception.error["code"], "ACCOUNT_BUSY")
+
+    def test_wrong_saved_token_is_not_used_after_google_email_is_bound(self):
+        self.publish()
+        with self.vault.locked():
+            self.vault.save(dict(self.vault.load(), googleEmailHash=digest("test@example.invalid")))
+        with self.assertRaises(Failure) as exc:
+            flowmusic.Access(self.vault).token()
+        self.assertEqual(exc.exception.error["code"], "BINDING_CHANGED")
+
+    def test_lock_timeout_after_send_preserves_conversation_without_resending(self):
+        self.publish()
+        for action, operation in (("create", "get"), ("stems", "stems")):
+            log, sent = [], []
+            plan = split_plan() if action == "stems" else {
+                "/billing/credits": credits_of(50),
+                "/conversation/create": {"conversation_id": "conv-2"},
+                "/mono/conversation": {"job_id": "job-1"}}
+            plan["/mono/conversations/conv-2"] = api.Stale()
+            request = dict(accountId="example", action=action, prompt="example", clipId="clip-1",
+                           model="Lyria 4", format="wav", stagingDir=str(self.vault.path.parent))
+            with (fsession.renewing(self.vault), patch.object(flowmusic, "LOCK_WAIT", 0),
+                  patch.object(api, "Client", side_effect=lambda tok, state: FakeClient(plan, log, state))):
+                reply = flowmusic.process(request, sent.append)
+            self.assertEqual(sent, ["conv-2"])
+            self.assertEqual(reply["error"]["remoteState"], "submitted", reply)
+            self.assertIn("operation=" + operation, reply["error"]["message"])
+            self.assertIn("conv-2", reply["error"]["message"])
+            self.assertEqual(sum(call[0] == "POST" and call[1].startswith("/mono/") for call in log), 1)
 
 
 def a_message(kind, *parts):

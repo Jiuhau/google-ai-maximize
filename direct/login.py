@@ -20,6 +20,8 @@ import dedicated_browser as browser
 import login_pools as pools
 from vault import Failure, Vault, default_home, shared_file
 
+HISTORY_LIMIT = 100
+
 REASONS = {
     "ACCOUNT_BUSY": "账号仍被占用。请关闭遗留的专用窗口，等当前任务结束后重试。",
     "LOGIN_REQUIRED": "没有检测到 Google 登录。请重试，在专用窗口登录 Google 并等 Gemini 加载完成。",
@@ -61,9 +63,17 @@ class Attempt:
             shared_file(lambda: os.replace(tmp.name, self.path))
         if final:
             history = self.path.parent / "login-history"
+            if history.is_symlink() or history.is_junction():
+                return
             history.mkdir(exist_ok=True)
             with (history / f"{self.started}.json").open("w", encoding="utf-8") as log:
                 json.dump(data, log, ensure_ascii=False)
+            # Only trim records named by this command, never follow a redirected directory.
+            records = sorted(p for p in history.glob("*.json")
+                             if p.stem.isdecimal() and len(p.stem) == 19)
+            for old in records[:-HISTORY_LIMIT]:
+                with contextlib.suppress(OSError):
+                    old.unlink()
 
     def step(self, stage, message):
         self.stage = stage
@@ -80,6 +90,8 @@ class Attempt:
             reason = f"{pools.LABELS[name]} 没有接受本次登录。请确认专用窗口使用同一账号后重试。"
         if name == "flowmusic" and code == "LOGIN_REQUIRED":
             reason = "请重试，在 Flow Music 标签页点「用 Google 登录」并完成授权。"
+        if name == "flowmusic" and code == "BINDING_CHANGED":
+            reason = "无法核对 Flow Music 邮箱。请重试，确认 Gemini 和 Flow Music 选的是同一账号。"
         self.errors[name] = (self.stage, code, reason)
         say(f"{self.stage}未完成 [{code}] {reason}")
 
@@ -87,7 +99,7 @@ class Attempt:
         if enabled:
             say("额度池 | 登录状态")
             for name in enabled:
-                status = "已就绪" if name in ready else "请先完成 Google 登录"
+                status = "已就绪" if name in ready else "未检查"
                 if name in self.errors:
                     status = self.errors[name][2]
                 if name == "aistudio" and name in ready:
@@ -188,8 +200,21 @@ def enroll(vault, registered, enabled):
     return attempt.finish(enabled, ready)
 
 
+def console_input():
+    """Windows reports NUL as a TTY too. Require a real console input handle."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    try:
+        handle = wintypes.HANDLE(msvcrt.get_osfhandle(sys.stdin.fileno()))
+        mode = wintypes.DWORD()
+        return bool(ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(mode)))
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
 def login():
-    if not all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)):
+    if not all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)) or not console_input():
         raise Failure("TTY_REQUIRED", "请在本机交互终端运行登录命令。")
     parser = argparse.ArgumentParser(description="Google AI Maximize 登录 Google", allow_abbrev=False)
     parser.add_argument("alias", nargs="?")

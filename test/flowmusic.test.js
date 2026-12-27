@@ -64,6 +64,7 @@ const script = `
     if (how === 'HOLD') while (!fs.existsSync(path.join(home, 'go-' + request.accountId))) await new Promise(r => setTimeout(r, 15));
     if (how === 'LOST') process.exit(1);
     if (how === 'SLOW') return error('REPLY_TIMEOUT', 'unknown', '歌曲编号 clip-late');
+    if (how === 'BUSY') return error('ACCOUNT_BUSY', 'submitted', 'operation=get conversationId conv-1');
     if (how === 'NOSONG') return error('NO_SONG', 'completed', '想先问你几个问题');
     if (how === 'BROKEN') return error('GENERATION_FAILED', 'completed', '生成失败');
     if (how === 'NEW') return error('SOMETHING_NEW', 'completed', 'words of its own');
@@ -328,6 +329,7 @@ test('each ending is reported for what it is, and nothing is ever sent twice', a
   const endings = [
     ['a=BROKE', 'failed', 'CREDITS_EXHAUSTED', 'notStarted'],
     ['a=EARLY', 'failed', 'LOGIN_REQUIRED', 'notStarted'],
+    ['a=BUSY', 'interrupted', 'ACCOUNT_BUSY', 'submitted'],
     ['a=NOSONG', 'failed', 'NO_SONG', 'completed'],
     ['a=BROKEN', 'failed', 'GENERATION_FAILED', 'completed'],
     ['a=SLOW', 'failed', 'REPLY_TIMEOUT', 'unknown'],
@@ -345,6 +347,10 @@ test('each ending is reported for what it is, and nothing is ever sent twice', a
     assert.equal(task.status, status, prompt);
     assert.match(task.error, new RegExp('^' + code), prompt);
     assert.equal(task.remoteState, remoteState, prompt);
+    if (remoteState === 'submitted') {
+      assert.equal(task.progress.conversationId, 'conv-1');
+      assert.match(task.error, /operation=get.*请勿重发/);
+    }
   }
   // One request each, no second try for any of them.
   assert.equal(f.requests().length, endings.length);
