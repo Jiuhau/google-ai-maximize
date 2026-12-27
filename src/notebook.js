@@ -105,6 +105,7 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
         params.download ??= true;
         if (context.noBrowser === true) params.noBrowser = true;
         if (context.expectedKind) params.expectedKind = context.expectedKind;
+        if (context.expectedSourceIds) params.expectedSourceIds = context.expectedSourceIds;
       } else params.language = languageCode(params.language ?? 'zh_Hans');
     }
     const signal = AbortSignal.any([AbortSignal.timeout(timeoutMs ?? (360 + (params.waitSeconds ?? 0)) * 1000),

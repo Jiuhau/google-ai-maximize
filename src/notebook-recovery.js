@@ -114,6 +114,7 @@ export function notebookRecovery(store, home, saveArtifact) {
     try {
       const result = await tool.execute(get, {
         signal, accountId, expectedIdentity, taskId: id, noBrowser: true, expectedKind: input.operation, assertEnabled,
+        ...(input.sourceIds && { expectedSourceIds: [...new Set(input.sourceIds)] }),
         onProgress(value) {
           assertEnabled();
           if (value.accountId !== accountId || value.notebookId !== get.notebookId || value.artifactId !== get.artifactId) throw Error();

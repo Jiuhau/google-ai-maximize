@@ -153,6 +153,11 @@ test('Notebook tasks through the isolated worker and SDK to simulated HTTP', { s
     assert.equal(row.result.added, added);
     assert.equal(row.result.skipped, 2 - added);
   }
+  const files = await finish('sources', { ...book, operation: 'batch', requestId: 'files',
+    items: Array(2).fill({ operation: 'addFile', file }) });
+  assert.equal(files.status, 'succeeded', files.error);
+  assert.equal(files.result.skipped, 1);
+  assert.match(requests.at(-1).fileSha256, /^[a-f0-9]{64}$/);
   const exportSlides = { ...book, operation: 'slides', format: 'pptx', instructions: '概述' };
   for (const [scenario, code] of [['denied', 'VERIFICATION_REQUIRED'], ['bad-file', 'DOWNLOAD_FAILED']]) {
     mode = scenario;
@@ -168,29 +173,49 @@ test('Notebook tasks through the isolated worker and SDK to simulated HTTP', { s
   assert.match(timed.error, /DOWNLOAD_TIMEOUT/);
   assert.equal(timed.recovery.state, 'fetching');
   mode = 'normal';
-  const ppt = await finish('studio', { ...book, operation: 'slides', requestId: 'ppt',
+  const ppt = await finish('studio', { ...book, operation: 'slides', requestId: 'ppt', sourceIds: [source, source],
     format: 'pptx', instructions: '概述', waitSeconds: 0 });
   assert.equal(ppt.status, 'interrupted', ppt.error);
+  const mismatch = await finish('studio', { ...book, operation: 'video', requestId: 'mismatch',
+    sourceIds: [source, source], waitSeconds: 0, download: false });
+  assert.equal(mismatch.status, 'interrupted', mismatch.error);
   mode = 'recovery';
   const before = requests.length;
   tasks.watchPending({ everyMs: 100, delayFor: () => 0 });
-  for (const task of [pending, ppt, timed]) {
+  for (const task of [pending, ppt, timed, mismatch]) {
     let row;
     for (let i = 0; i < 400; i++) {
       row = tasks.getTask(task.id);
       if (row.status !== 'interrupted' || row.recovery?.state !== 'fetching') break;
       await delay(50);
     }
+    if (task === mismatch) {
+      assert.equal(row.recovery?.state, 'gaveUp', row.error);
+      assert.match(row.error, /SOURCE_MISMATCH/);
+      assert.equal(row.remoteState, 'completed');
+      assert.equal(row.progress.artifactId, 'fixture-3');
+      assert.equal(row.result, undefined);
+      continue;
+    }
     assert.equal(row.status, 'succeeded', row.error);
     if (task === ppt) assert.match(row.result.artifacts[0].mimeType, /presentationml.presentation$/);
   }
-  assert.equal(requests.length - before, 3);
+  assert.equal(requests.length - before, 4);
   for (const req of requests) {
     assert.equal(req.expectedIdentity, accounts.find(a => a.id === req.accountId).identity);
   }
-  for (const req of requests.slice(before)) {
+  const reads = requests.slice(before);
+  assert.equal(reads.filter(req => req.expectedSourceIds).length, 2);
+  for (const req of reads) {
     assert.equal(req.action, 'studioGet');
     assert.equal(req.noBrowser, true);
+    if (req.expectedSourceIds) assert.deepEqual(req.expectedSourceIds, [source]);
+    if (req.artifactId === 'fixture-3') {
+      assert.equal(req.expectedKind, 'video');
+      assert.equal(req.download, false);
+      assert.equal(req.stagingDir, undefined);
+      continue;
+    }
     assert.equal(req.expectedKind, req.artifactId === 'talk' ? 'audio' : 'slides');
     if (req.expectedKind === 'slides') assert.equal(req.format, 'pptx');
   }

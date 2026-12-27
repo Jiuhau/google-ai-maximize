@@ -120,6 +120,9 @@ def reply(method, result):
 
 
 if __name__ == "__main__":
+    if sys.argv[-1] == "recovery":
+        for item in responses[RPC.LIST_ARTIFACTS][0]:
+            item[3] = [[["other" if item[2] == 3 else SOURCE]]]
     if sys.argv[-1] in ("driveCheck", "driveSync"):
         responses[RPC.GET_NOTEBOOK][0][1] = [reference()]
         responses[RPC.CHECK_SOURCE_FRESHNESS] = [[None, False, [SOURCE]]]
