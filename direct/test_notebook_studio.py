@@ -1,0 +1,220 @@
+"""Offline Studio checks with notebooklm-py's web encoder, decoder and URL selection."""
+
+import asyncio
+import io
+import os
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
+
+from notebooklm._web.artifacts import WebArtifactsAPI
+
+import notebook_studio
+from vault import Failure
+
+
+def box(tag, data):
+    return (len(data) + 8).to_bytes(4) + tag + data
+
+
+def mp4(handler=b"soun"):
+    media = box(b"mdia", box(b"hdlr", bytes(8) + handler))
+    return box(b"ftyp", b"M4A " + bytes(4)) + box(b"moov", box(b"trak", media)) + box(b"mdat", bytes(16))
+
+
+PDF = b"%PDF-1.5\n1 0 obj\n<<>>\nendobj\n%%EOF\n"
+URL = "https://example.invalid/"
+
+
+def audio(status=3):
+    links = [[URL + "fallback", None, "audio/wav"], [URL + "primary", None, "audio/mp4"]]
+    return ["talk", "讲解", 1, [], status, None, [None] * 5 + [links]]
+
+
+def slides():
+    return ["deck", URL + "private", 8, [], 3] + [None] * 11 + [[None] * 3 + [URL + "pdf", URL + "pptx"]]
+
+
+class Studio(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(os.environ, GAM_HOME=str(home)))
+        self.stage = home / "direct" / "staging" / "example"
+        self.stage.mkdir(parents=True)
+        self.events = Mock()
+        self.rpc = AsyncMock()
+        self.assets = AsyncMock()
+        self.api = WebArtifactsAPI(rpc=self.rpc, supervisor=MagicMock(), notebooks=MagicMock(),
+                                   mind_maps=MagicMock(), note_service=MagicMock(), asset_downloads=self.assets)
+        self.client = SimpleNamespace(notebooks=AsyncMock(), sources=AsyncMock(), artifacts=self.api)
+        self.client.notebooks.get.return_value = SimpleNamespace(id="book")
+        self.client.sources.list.return_value = [SimpleNamespace(id=i, is_ready=True) for i in ("one", "two")]
+        self.rows = [audio(), slides()]
+        self.receipt = [audio(1)]
+        self.content = mp4()
+
+        async def rpc(method, params, **kwargs):
+            self.assertEqual(params[1], "book")
+            if method.value == "R7cb6c":
+                self.events.assert_called_once_with(notebookId="book")
+                return self.receipt
+            self.assertEqual(method.value, "gArtLc")
+            return [self.rows]
+
+        async def save(url, path):
+            Path(path).write_bytes(self.content)
+            return path
+
+        self.rpc.rpc_call.side_effect = rpc
+        self.assets.download_url.side_effect = save
+
+    async def run_action(self, action="studioGet", **fields):
+        request = dict(action=action, notebookId="book", accountId="example", stagingDir=str(self.stage))
+        if action == "studioGet":
+            request["artifactId"] = "talk"
+        request.update(fields)
+        return await notebook_studio.execute(self.client, request, self.events)
+
+    async def error(self, code, state, *args, **kwargs):
+        with self.assertRaises(Failure) as raised:
+            await self.run_action(*args, **kwargs)
+        err = raised.exception.error
+        self.assertEqual((err["code"], err["remoteState"]), (code, state))
+        self.assertNotIn(URL, str(err))
+        return err
+
+    async def test_audio_overview_wire_and_immediate_receipt(self):
+        err = await self.error("NOT_READY", "unknown", "studioAudio", instructions="概述", sourceIds=["two", "two"])
+        self.assertEqual(err["artifactId"], "talk")
+        self.assertEqual(self.events.call_args_list, [call(notebookId="book"), call(notebookId="book", artifactId="talk")])
+        self.client.sources.list.assert_awaited_once_with("book", strict=True)
+        self.rpc.rpc_call.assert_awaited_once()
+        _, _, desc = self.rpc.rpc_call.call_args.args[1]
+        self.assertEqual(desc[2:4], [1, [[["two"]]]])
+        self.assertEqual(desc[6][1][0], "概述")
+        self.assertEqual(desc[6][1][3:5], [[["two"]], "zh_Hans"])
+
+    async def test_slide_wire_wait_and_pdf(self):
+        self.receipt = [["deck", None, 8, [], 1]]
+        self.content = PDF
+        result = await self.run_action("studioSlides", language="zh-Hant", instructions="提纲", waitSeconds=2)
+        _, _, desc = self.rpc.rpc_call.call_args_list[0].args[1]
+        self.assertEqual(desc[2:4], [8, [[["one"]], [["two"]]]])
+        self.assertEqual(desc[16][0][:2], ["提纲", "zh_Hant"])
+        self.assertEqual(result["file"], dict(name="slides.pdf", mimeType="application/pdf", sizeBytes=len(PDF)))
+        self.assertEqual(self.assets.download_url.call_args.args[0], URL + "pdf")
+        self.assertEqual((self.stage / "slides.pdf").read_bytes(), PDF)
+        self.assertNotIn(URL, str(result))
+        self.assertEqual([c.args[0].value for c in self.rpc.rpc_call.call_args_list], ["R7cb6c", "gArtLc", "gArtLc"])
+
+    async def test_read_only_list_and_metadata(self):
+        self.rows.append(["other", "Video", 3, [], 3])
+        items = (await self.run_action("studioList"))["items"]
+        self.assertEqual([x["kind"] for x in items], ["audio", "slides"])
+        self.assertNotIn(URL, str(items))
+        result = await self.run_action(download=False, stagingDir=None)
+        self.assertEqual(result, dict(notebookId="book", artifactId="talk", status="ready", kind="audio", title="讲解"))
+        self.assets.download_url.assert_not_called()
+        self.events.assert_not_called()
+        self.client.sources.list.assert_not_called()
+
+    async def test_m4a_preference(self):
+        result = await self.run_action()
+        self.assertEqual(self.assets.download_url.call_args.args[0], URL + "primary")
+        self.assertEqual(result["file"], dict(name="overview.m4a", mimeType="audio/mp4", sizeBytes=len(self.content)))
+        self.assertEqual((self.stage / "overview.m4a").read_bytes(), self.content)
+
+    async def test_wave_fallback(self):
+        self.rows[0][6][5].pop()
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as out:
+            out.setparams((1, 2, 8000, 0, "NONE", ""))
+            out.writeframes(bytes(16))
+        self.content = buffer.getvalue()
+        result = await self.run_action()
+        self.assertEqual(result["file"]["mimeType"], "audio/wav")
+        self.assertEqual(self.assets.download_url.call_args.args[0], URL + "fallback")
+
+    async def test_invalid_before_write(self):
+        for fields in (dict(notebookId="../book"), dict(sourceIds=[]), dict(waitSeconds=True),
+                       dict(waitSeconds=901), dict(waitSeconds=-1), dict(instructions=" "),
+                       dict(sourceIds=["../one"]), dict(language="bogus"), dict(stagingDir=str(self.stage.parent))):
+            await self.error("INVALID_REQUEST", "notStarted", "studioAudio", **fields)
+        await self.error("SOURCE_NOT_READY", "notStarted", "studioSlides", sourceIds=["elsewhere"])
+        self.client.sources.list.return_value[0].is_ready = False
+        await self.error("SOURCE_NOT_READY", "notStarted", "studioAudio")
+        self.client.sources.list.return_value = []
+        await self.error("SOURCE_NOT_READY", "notStarted", "studioAudio")
+        self.client.notebooks.get.return_value.id = "another"
+        await self.error("INVALID_REQUEST", "notStarted", "studioAudio")
+        self.events.assert_not_called()
+        self.rpc.rpc_call.assert_not_called()
+
+    async def test_never_overwrite(self):
+        existing = self.stage / "overview.m4a"
+        existing.write_bytes(b"old")
+        await self.error("INVALID_REQUEST", "notStarted", "studioAudio")
+        self.assertEqual(existing.read_bytes(), b"old")
+        self.events.assert_not_called()
+
+    async def test_send_loss_no_replay(self):
+        self.rpc.rpc_call.side_effect = TimeoutError(URL)
+        err = await self.error("SUBMISSION_UNKNOWN", "unknown", "studioAudio")
+        self.assertIn("list", err["message"])
+        self.rpc.rpc_call.assert_awaited_once()
+        self.events.assert_called_once_with(notebookId="book")
+
+    async def test_bad_receipt(self):
+        self.receipt = [["../bad", None, 1, [], 1]]
+        err = await self.error("SUBMISSION_UNKNOWN", "unknown", "studioAudio")
+        self.assertNotIn("artifactId", err)
+        self.rpc.rpc_call.assert_awaited_once()
+
+    async def test_not_found_pending_and_failed(self):
+        await self.error("NOT_READY", "unknown", artifactId="other")
+        self.rows = [audio(2)]
+        await self.error("NOT_READY", "unknown")
+        self.rows = [audio(4)]
+        await self.error("GENERATION_FAILED", "completed")
+        self.assets.download_url.assert_not_called()
+        self.events.assert_not_called()
+
+    async def test_media_lag_is_not_ready_even_for_metadata(self):
+        self.rows = [audio()[:6], slides()[:16]]
+        for artifact in ("talk", "deck"):
+            await self.error("NOT_READY", "unknown", artifactId=artifact, download=False)
+        self.assets.download_url.assert_not_called()
+
+    async def test_wrong_kind_does_not_replace_requested_work(self):
+        self.rows = [slides()]
+        self.rows[0][0] = "talk"
+        self.receipt = [audio()]
+        await self.error("NOT_READY", "unknown", "studioAudio")
+        self.assets.download_url.assert_not_called()
+
+    async def test_deadline_after_submit(self):
+        self.rows = []
+        async with asyncio.timeout(3):
+            err = await self.error("NOT_READY", "unknown", "studioAudio", waitSeconds=1)
+        self.assertEqual(err["artifactId"], "talk")
+        self.assertEqual(self.rpc.rpc_call.await_count, 2)
+
+    async def test_poll_failure_preserves_id(self):
+        self.api.list_audio = AsyncMock(side_effect=RuntimeError(URL))
+        err = await self.error("STATUS_UNKNOWN", "unknown", "studioAudio", waitSeconds=10)
+        self.assertEqual(err["artifactId"], "talk")
+        self.rpc.rpc_call.assert_awaited_once()
+
+    async def test_corrupt_wrong_kind_truncated_and_download_loss(self):
+        for artifact, content in (("talk", b"<html>"), ("talk", mp4(b"vide")), ("talk", mp4()[:-1]),
+                                  ("deck", b"%PDF-1.5"), ("deck", mp4())):
+            self.content = content
+            err = await self.error("DOWNLOAD_FAILED", "completed", artifactId=artifact)
+            self.assertEqual(err["artifactId"], artifact)
+            self.assertFalse(list(self.stage.iterdir()))
+        self.assets.download_url.side_effect = TimeoutError(URL)
+        await self.error("DOWNLOAD_FAILED", "completed", "studioAudio", waitSeconds=1)
+        self.assertFalse(list(self.stage.iterdir()))
