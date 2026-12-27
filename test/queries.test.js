@@ -21,6 +21,7 @@ import { setFlowMusicAccounts } from '../src/flowmusic-accounts.js';
 import { createFlowMusicTools } from '../src/flowmusic.js';
 import { setFlowAccounts } from '../src/flow-accounts.js';
 import { createNotebookTools } from '../src/notebook.js';
+import { helpText, operationsFor } from '../src/cli-help.js';
 import { createFlowTools } from '../src/flow.js';
 import { acceptanceBinding } from '../src/gemini/access/accounts.js';
 import { createAccess } from '../src/gemini/access/gateway.js';
@@ -330,8 +331,23 @@ test('the stdio bridge offers both lookups under their underscore names', async 
   t.after(() => client.close());
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [stdio],
     env: { ...process.env, GAM_HOME: f.home } }));
-  const names = (await client.listTools()).tools.map(tool => tool.name);
-  assert.ok(['notebook_manage', 'notebook_sources', 'notebook_ask', 'notebook_studio'].every(name => names.includes(name)));
+  const { tools } = await client.listTools();
+  const names = tools.map(tool => tool.name);
+  for (const key of ['manage', 'sources', 'ask', 'studio']) {
+    const name = 'notebook.' + key;
+    const matches = tools.filter(tool => tool.name === 'notebook_' + key);
+    assert.equal(matches.length, 1, name);
+    const [{ description, inputSchema }] = matches;
+    const summary = helpText(name).split('\n')[0].slice(name.length + 1);
+    assert.ok(summary.trim() && description.startsWith(summary), name);
+    const operations = operationsFor(name);
+    const fields = new Set(operations.flatMap(op => Object.keys(op.shape)));
+    if (key !== 'ask') {
+      fields.add('operation');
+      assert.deepEqual(inputSchema.properties.operation.enum, operations.map(op => op.name));
+    }
+    assert.deepEqual(new Set(Object.keys(inputSchema.properties)), fields, name);
+  }
   assert.ok(names.includes('task_get') && names.includes('quota_status'));
   const reply = await client.callTool({ name: 'task_get', arguments: { id: task.id, waitSeconds: 30 } });
   assert.equal(JSON.parse(reply.content[0].text).result.text, '经由转接');
