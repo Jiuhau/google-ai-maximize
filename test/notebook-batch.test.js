@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -155,4 +156,42 @@ test('changed staged bytes stop the batch before upload', async t => {
     await writeFile(join(staging, dir, 'source.txt'), 'tampered');
   } }), { code: 'INVALID_FILE', remoteState: 'completed' });
   assert.deepEqual(calls, ['addText']);
+});
+
+test('only file callbacks get the raw preflight digest, with the original typed receipt key', async t => {
+  const { run, root, home, progress } = await fixture(t);
+  const path = join(root, 'source.txt');
+  const bytes = Buffer.from('\uFEFF示例\r\n');
+  await writeFile(path, bytes);
+  const raw = createHash('sha256').update(bytes).digest('hex');
+  const key = createHash('sha256').update('addFile\0').update(bytes).digest('hex');
+  const items = [text('sample'), url('https://example.org'), file(path)];
+  function handle(item, options = {}) {
+    assert.equal(Object.hasOwn(item, 'fileSha256'), false);
+    if (item.operation === 'addFile') assert.equal(options.fileSha256, raw);
+    else assert.equal(Object.hasOwn(options, 'fileSha256'), false);
+  }
+  const result = await run(items, { handle });
+  assert.equal(result.added, 3);
+  const dir = join(home, 'direct', 'notebook-batch');
+  const [scope] = await readdir(dir);
+  assert.equal(await readFile(join(dir, scope, key), 'utf8'), result.items[2].sourceId);
+  assert.equal((await run(items, { handle })).skipped, 3);
+  assert.doesNotMatch(JSON.stringify({ progress, result }), /fileSha256|[a-f0-9]{64}/);
+});
+
+test('worker rejection after a late file change stops the batch without saving a receipt', async t => {
+  const { run, root, calls, progress } = await fixture(t);
+  const path = join(root, 'example.txt');
+  await writeFile(path, 'original');
+  await assert.rejects(run([file(path), text('next')], { async handle(item, { stage, fileSha256 }) {
+    const staged = join(stage.stagingDir, stage.filename);
+    await writeFile(staged, 'changed after Node check');
+    assert.equal(fileSha256, createHash('sha256').update('original').digest('hex'));
+    const lockedDigest = createHash('sha256').update(await readFile(staged)).digest('hex');
+    if (lockedDigest !== fileSha256) throw failure('INVALID_FILE', 'notStarted');
+  } }), { code: 'INVALID_FILE', remoteState: 'notStarted' });
+  assert.deepEqual(progress.at(-1).items.map(row => row.status), ['failed', 'notStarted']);
+  assert.equal((await run([file(path)])).added, 1);
+  assert.deepEqual(calls, ['addFile', 'addFile']);
 });
