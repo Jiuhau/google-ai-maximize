@@ -1,6 +1,7 @@
 """Input and metering checks shared by Notebook chat and Studio."""
 
 import asyncio
+import hashlib
 import ipaddress
 import math
 import os
@@ -21,7 +22,10 @@ import attachments
 from vault import Failure, data_root
 
 GENERATIONS = {"ask": UsageActionKind.QNA, "studioAudio": UsageActionKind.AUDIO_OVERVIEW,
-               "studioSlides": UsageActionKind.SLIDES}
+               "studioSlides": UsageActionKind.SLIDES, "studioReport": UsageActionKind.REPORTS,
+               "studioVideo": UsageActionKind.VIDEO_OVERVIEW, "studioMindMap": UsageActionKind.MINDMAP,
+               "studioInfographic": UsageActionKind.INFOGRAPHIC}
+DRIVE = {"sourceDrive", "driveCheck", "driveSync"}
 TIERS = {2: "Pro", 3: "Ultra", 6: "Ultra"}
 
 
@@ -45,8 +49,13 @@ def validate(request):
     if not isinstance(request, dict) or "file" in request or "later" in request:
         raise invalid()
     action = field(request.get("action"))
+    for key in ("expectedIdentity", "fileSha256"):
+        if key in request and not re.fullmatch(r"[0-9a-f]{64}", field(request[key])):
+            raise invalid()
+    if "fileSha256" in request and action != "sourceFile":
+        raise invalid()
     if action not in {"quota", "notebookList", "notebookCreate", "notebookGet", "sourceList",
-                      "sourceText", "sourceUrl", "sourceFile", "studioGet", "studioList", *GENERATIONS}:
+                      "sourceText", "sourceUrl", "sourceFile", "studioGet", "studioList", *DRIVE, *GENERATIONS}:
         raise invalid()
     if action not in ("quota", "notebookList", "notebookCreate"):
         identifier(request.get("notebookId"))
@@ -61,6 +70,15 @@ def validate(request):
         field(request.get("question"), 10000)
         if "conversationId" in request:
             identifier(request["conversationId"])
+    if action in DRIVE:
+        import notebook_drive
+        notebook_drive.validate(request)
+    if "format" in request and (action not in ("studioGet", "studioSlides")
+                                or request["format"] not in ("pdf", "pptx")):
+        raise invalid()
+    if "expectedKind" in request and (action != "studioGet" or request["expectedKind"] not in
+                                      ("audio", "slides", "report", "video", "mindMap", "infographic")):
+        raise invalid()
     if action == "studioGet":
         identifier(request.get("artifactId"))
     if "sourceIds" in request:
@@ -70,7 +88,7 @@ def validate(request):
     wait = request.get("waitSeconds", 0)
     if type(wait) is not int or not 0 <= wait <= 900 or type(request.get("noBrowser", False)) is not bool:
         raise invalid()
-    if request.get("noBrowser") and action != "quota":
+    if request.get("noBrowser") and action not in ("quota", "studioGet", "driveCheck"):
         raise invalid()
     return action
 
@@ -116,6 +134,8 @@ def staged_file(request):
         if info.st_nlink != 1 or not 0 < info.st_size <= 10 * 1024 * 1024:
             raise invalid()
         data = path.read_bytes()
+        if "fileSha256" in request and hashlib.sha256(data).hexdigest() != request["fileSha256"]:
+            raise Failure("INVALID_REQUEST", "文件内容与批量预检时不一致，请重新检查原文件。")
         if ext == "pdf":
             if not data.startswith(b"%PDF-"):
                 raise invalid()

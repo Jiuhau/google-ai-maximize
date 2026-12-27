@@ -108,7 +108,7 @@ test('local discovery, direct aliases, strict shapes, conflict and history even 
   assert.equal(task.displayName, '示例');
   assert.deepEqual(task.result, { notebookId: book.notebookId, accountId: 'fake-a', answer: '例答', conversationId: 'fake-chat',
     citations: [{ sourceId, number: 3, text: '摘录' }] });
-  assert.deepEqual(f.requests, [{ action: 'ask', accountId: 'fake-a', notebookId: book.notebookId, question: '例题', sourceIds: [sourceId] }]);
+  assert.deepEqual(f.requests, [{ action: 'ask', accountId: 'fake-a', expectedIdentity: 'a'.repeat(64), notebookId: book.notebookId, question: '例题', sourceIds: [sourceId] }]);
   await assert.rejects(f.submit('ask', { ...input, accountId: 'fake-b' }), /Conflicting/);
   f.tasks.setEnabled('tool', 'notebook.ask', false);
   f.tasks.setEnabled('pool', 'notebook', false);
@@ -134,7 +134,7 @@ test('quota is separate, noBrowser forwarded, no private polling or fake numbers
   await watcher.check();
   assert.equal(probes, 0);
   assert.equal(watcher.list('fake-a')[0].state, 'ok');
-  assert.deepEqual(f.requests, [{ action: 'quota', noBrowser: true, accountId: 'fake-a' }]);
+  assert.deepEqual(f.requests, [{ action: 'quota', noBrowser: true, accountId: 'fake-a', expectedIdentity: 'a'.repeat(64) }]);
   const { args, opts } = f.launches[0];
   assert.deepEqual(args.slice(0, 2), ['-I', '-B']);
   assert.ok(args[2].endsWith(join('direct', 'notebook_worker.py')));
@@ -411,6 +411,10 @@ for (const stop of ['cancel', 'timeout', 'exit', 'restart']) {
     assert.equal(prior.remoteState, 'completed');
     assert.equal(prior.result, undefined);
     assert.equal(prior.progress.ready, true);
+    if (stop === 'timeout') {
+      assert.match(prior.error, /WORKER_TIMEOUT/);
+      assert.equal(prior.recovery.state, 'fetching');
+    }
     assert.equal(prior.progress.artifactId, artifactId);
     assert.equal(prior.progress.notebookId, book.notebookId);
     assert.equal(Boolean(prior.progress.submittedAt), input === slides);
@@ -451,7 +455,8 @@ test('256-character remote IDs, language aliases and operation-specific fields r
   assert.equal((await f.run('studio', { ...get, notebookId: long, artifactId: long, download: false })).status, 'succeeded');
   for (const patch of [{ notebookId: long + 'a' }, { conversationId: long + 'a' }, { sourceIds: [long + 'a'] },
     { accountId: long.slice(0, 129) }, { waitSeconds: 1 }]) assert.equal(question.safeParse({ ...input, ...patch }).success, false);
-  for (const invalid of [{ ...get, artifactId: long + 'a' }, { ...slides, download: false }, { ...get, language: 'en' },
+  for (const invalid of [{ ...get, artifactId: long + 'a' }, { ...slides, download: 'false' }, { ...get, language: 'en' },
+    { ...get, expectedSourceIds: [sourceId] },
     { ...slides, language: 'xx' }, { ...get, instructions: 'bad' }, { ...slides, later: true }]) {
     assert.equal(studio.safeParse(invalid).success, false);
   }

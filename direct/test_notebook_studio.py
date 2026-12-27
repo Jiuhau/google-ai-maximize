@@ -113,12 +113,14 @@ class Studio(unittest.IsolatedAsyncioTestCase):
     async def test_read_only_list_and_metadata(self):
         self.rows.append(["other", "Video", 3, [], 3])
         items = (await self.run_action("studioList"))["items"]
-        self.assertEqual([x["kind"] for x in items], ["audio", "slides"])
+        self.assertEqual([x["kind"] for x in items], ["audio", "slides", "video"])
+        self.rpc.rpc_call.assert_awaited_once()
         self.assertNotIn(URL, str(items))
         result = await self.run_action(download=False, stagingDir=None)
         self.assertEqual(result, dict(notebookId="book", artifactId="talk", status="ready", kind="audio", title="讲解"))
         self.assets.download_url.assert_not_called()
         self.events.assert_not_called()
+        self.assertEqual(self.rpc.rpc_call.await_count, 2)
         self.client.sources.list.assert_not_called()
 
     async def test_m4a_preference(self):
@@ -234,7 +236,7 @@ class Studio(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.rpc.rpc_call.await_count, 2)
 
     async def test_poll_failure_preserves_id(self):
-        self.api.list_audio = AsyncMock(side_effect=RuntimeError(URL))
+        self.api._list_raw = AsyncMock(side_effect=RuntimeError(URL))
         err = await self.error("STATUS_UNKNOWN", "unknown", "studioAudio", waitSeconds=10)
         self.assertEqual(err["artifactId"], "talk")
         self.rpc.rpc_call.assert_awaited_once()
@@ -248,7 +250,7 @@ class Studio(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(list(self.stage.iterdir()))
         self.events.reset_mock()
         self.assets.download_url.side_effect = TimeoutError(URL)
-        await self.error("DOWNLOAD_FAILED", "completed", "studioAudio", waitSeconds=1)
+        await self.error("DOWNLOAD_TIMEOUT", "completed", "studioAudio", waitSeconds=1)
         self.assertFalse(list(self.stage.iterdir()))
         self.assertEqual(self.events.call_args_list, [
             call(notebookId="book"), call(notebookId="book", artifactId="talk"),
@@ -268,6 +270,48 @@ class Studio(unittest.IsolatedAsyncioTestCase):
 
     async def test_get_download_failure_has_ready_evidence(self):
         self.assets.download_url.side_effect = TimeoutError(URL)
-        err = await self.error("DOWNLOAD_FAILED", "completed", artifactId="deck")
+        err = await self.error("DOWNLOAD_TIMEOUT", "completed", artifactId="deck")
         self.assertEqual(err["artifactId"], "deck")
         self.events.assert_called_once_with(notebookId="book", artifactId="deck", ready=True, media_kind="slides")
+
+    async def test_completed_pdf_does_not_imply_pptx(self):
+        self.rows[1][16].pop()
+        err = await self.error("FORMAT_UNAVAILABLE", "completed", artifactId="deck", format="pptx", download=False)
+        self.assertEqual(err["artifactId"], "deck")
+        self.assets.download_url.assert_not_called()
+
+    async def test_source_mismatch_stops_delivery(self):
+        self.rows[0][3] = [[["two"]]]
+        err = await self.error("SOURCE_MISMATCH", "completed", "studioAudio", waitSeconds=2, sourceIds=["one"])
+        self.assertEqual(err["artifactId"], "talk")
+        self.assertEqual(self.rpc.rpc_call.await_count, 2)
+        self.assets.download_url.assert_not_called()
+
+    async def test_download_failure_classification(self):
+        from notebooklm.exceptions import AuthError, ClientError, RateLimitError
+        for exc, code in [(AuthError(URL), "LOGIN_REQUIRED"), (RateLimitError(URL), "RATE_LIMITED"),
+                          (ClientError(URL, status_code=403), "PERMISSION_DENIED"),
+                          (Failure("VERIFICATION_REQUIRED", "fixture"), "VERIFICATION_REQUIRED")]:
+            with patch.object(notebook_studio, "download", side_effect=exc):
+                err = await self.error(code, "completed")
+                self.assertEqual(err["artifactId"], "talk")
+
+    async def test_recovery_source_selection_and_snapshot(self):
+        self.rows[0][3] = [[["two"]], [["one"]]]
+        result = await self.run_action(download=False, expectedSourceIds=["one", "two"])
+        self.assertEqual(result["status"], "ready")
+        await self.error("SOURCE_MISMATCH", "completed", expectedSourceIds=["one"])
+        self.assertEqual(self.rpc.rpc_call.await_count, 2)
+        self.assets.download_url.assert_not_called()
+
+    async def test_single_snapshot_filters_quizzes_and_rejects_duplicate_ids(self):
+        from test_notebook_visual import row
+        quiz = row(4)
+        quiz[0] = "quiz"
+        quiz[9][1] = [2]
+        self.rows.extend([quiz, row(4)])
+        items = (await self.run_action("studioList"))["items"]
+        self.assertEqual([item["kind"] for item in items], ["audio", "slides", "mindMap"])
+        self.rpc.rpc_call.assert_awaited_once()
+        self.rows[1][0] = "talk"
+        await self.error("INVALID_RESPONSE", "notStarted", download=False)

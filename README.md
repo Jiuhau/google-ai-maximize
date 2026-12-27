@@ -119,7 +119,7 @@ args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
 
 Flow 的剩余点数、订阅档和每月刷新时间能直接读到实数，`quota.status` 里有。生成靠程序操作网页，有账号被限制的风险。[说明和开通](docs/flow.md)
 
-第六个池是 [Notebook](docs/notebook.md)，复用已启用的直连账号。可管理笔记本（`notebook.manage`）、添加来源（`notebook.sources`）、带引用问答（`notebook.ask`）和生成或取回音频、幻灯片（`notebook.studio`）。
+第六个池是 [Notebook](docs/notebook.md)，复用已启用的直连账号。可管理笔记本（`notebook.manage`）、批量去重导入来源或检查和同步 Drive 资料（`notebook.sources`）、带引用问答（`notebook.ask`），以及生成和取回音频、PDF 或 PowerPoint 幻灯片、报告、视频概览、思维导图和信息图（`notebook.studio`）。生成中断后，有成品编号的合格任务可在后台只读续取。
 
 另有一套网页账号（BrowserSkill 操作网页）实现，尚未通过真实账号验收，见[号池接入](docs/pool-connect.md)。
 

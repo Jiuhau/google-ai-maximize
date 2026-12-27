@@ -8,6 +8,8 @@ from urllib.parse import parse_qs
 from unittest.mock import patch
 
 import httpx
+from notebooklm._web.params import artifacts as payload
+from notebooklm.types import ReportFormat
 from notebooklm.rpc.types import BATCHEXECUTE_URL, QUERY_URL, UPLOAD_URL, RPCMethod as RPC
 
 from vault import Failure
@@ -28,6 +30,12 @@ WRITES = {
     "ask": ("ask",),
     "studioSlides": (RPC.CREATE_ARTIFACT,),
     "studioAudio": (RPC.CREATE_ARTIFACT,),
+    "studioReport": (RPC.CREATE_ARTIFACT,),
+    "studioVideo": (RPC.CREATE_ARTIFACT,),
+    "studioMindMap": (RPC.CREATE_ARTIFACT,),
+    "studioInfographic": (RPC.CREATE_ARTIFACT,),
+    "sourceDrive": (RPC.ADD_SOURCE,),
+    "driveSync": (RPC.REFRESH_SOURCE,),
 }
 
 
@@ -70,6 +78,9 @@ class LimitedStream(httpx.AsyncByteStream):
 def matches(action, expected, method, params):
     book = expected.get("notebookId")
     sources = [[s] for s in expected.get("sourceIds", [])]
+    if action in ("sourceDrive", "driveSync", "driveCheck"):
+        import notebook_drive
+        return notebook_drive.matches(action, expected, method, params) is True
     if method == RPC.CREATE_NOTEBOOK:
         return params[0] == expected["title"]
     if method == "ask":
@@ -78,22 +89,26 @@ def matches(action, expected, method, params):
     if len(params) != 3 or params[1] != book:
         return False
     if method == RPC.CREATE_ARTIFACT:
-        # later=True adds a trailing deferred-generation flag. Only accept
-        # the three-field immediate payload and the authorized product.
-        data = params[2]
-        if not sources or data[3] != [[s] for s in sources]:
+        if not sources:
             return False
-        if action == "studioAudio":
-            options = data[6][1]
-            if data[2] != 1 or options[3] != sources:
-                return False
-            language = options[4]
+        if action in ("studioVideo", "studioMindMap", "studioInfographic"):
+            import notebook_visual
+            return notebook_visual.matches(action, expected, method, params) is True
+        # Rebuild the entire immediate payload from authorized values. A
+        # partial match could allow other variants or deferred generation.
+        args = (book, expected["sourceIds"])
+        options = dict(language=expected.get("language", "zh_Hans"), instructions=expected.get("instructions"))
+        if action == "studioReport":
+            allowed = payload.build_report_artifact_params(
+                *args, report_format=ReportFormat.BRIEFING_DOC, language=options["language"],
+                custom_prompt=None, extra_instructions=options["instructions"])
+        elif action == "studioAudio":
+            allowed = payload.build_audio_artifact_params(*args, **options, audio_format=None, audio_length=None)
+        elif action == "studioSlides":
+            allowed = payload.build_slide_deck_artifact_params(*args, **options, slide_format=None, slide_length=None)
         else:
-            options = data[16][0]
-            if data[2] != 8:
-                return False
-            language = options[1]
-        return options[0] == expected.get("instructions") and language == expected.get("language", "zh_Hans")
+            return False
+        return json.dumps(params) == json.dumps(allowed)
     if method == RPC.ADD_SOURCE_FILE:
         return params[0] == [[expected["filename"]]]
     entry, = params[0]
@@ -135,7 +150,8 @@ class Boundary:
         self.expected = None
         self.remaining = MAX_DOWNLOAD
         self.download_ready = False
-        self.audio_ready = False
+        self.media_ready = False
+        self.map_id = None
         self.media_redirect = None
 
     def studio_progress(self, *, media_kind=None, **event):
@@ -145,7 +161,10 @@ class Boundary:
         if (event.get("ready") is True and event.get("artifactId")
                 and self.book and event.get("notebookId") == self.book):
             self.download_ready = True
-            self.audio_ready = media_kind == "audio" and self.action in ("studioGet", "studioAudio")
+            self.media_ready = (media_kind in ("audio", "video", "infographic")
+                                and self.action in ("studioGet", "studioAudio", "studioVideo", "studioInfographic"))
+            if media_kind == "mindMap" and self.action in ("studioGet", "studioMindMap"):
+                self.map_id = event["artifactId"]
 
     def authorize(self, request):
         if self.expected is not None or request.get("notebookId") != self.book:
@@ -163,7 +182,7 @@ class Boundary:
         host = url.host
         if request.method == "GET":
             if redirect or ticket is not None:
-                if (not self.audio_ready or not redirect or ticket is not redirect[0]
+                if (not self.media_ready or not redirect or ticket is not redirect[0]
                         or str(url) != redirect[1] or not media_path(url.path)):
                     raise blocked()
                 hop = redirect[2]
@@ -176,12 +195,13 @@ class Boundary:
                         request.headers.pop(name, None)
                 request.headers["Accept-Encoding"] = "identity"
                 return hop
-            if self.audio_ready and host.endswith(".googleusercontent.com"):
+            if self.media_ready and host.endswith(".googleusercontent.com"):
                 if not content_host(host) or not media_path(url.path):
                     raise blocked()
                 request.headers["Accept-Encoding"] = "identity"
                 return 0
-            if (self.action in ("studioGet", "studioAudio", "studioSlides")
+            if ((self.action in ("studioGet", "studioAudio", "studioSlides")
+                 or (self.media_ready and self.action in ("studioVideo", "studioInfographic")))
                     and url.path != "/" and "%" not in host and "\\" not in host and (
                 host in ("notebook.google.com", "notebooklm.google.com", "drive.usercontent.google.com",
                          "storage.googleapis.com") or host.endswith((".googleusercontent.com", ".storage.googleapis.com"))
@@ -205,6 +225,19 @@ class Boundary:
                 raise blocked()
         if endpoint == BATCHEXECUTE_URL:
             method, params = rpc_method(request)
+            if (method in (RPC.CREATE_ARTIFACT, RPC.GET_INTERACTIVE_HTML, RPC.CHECK_SOURCE_FRESHNESS,
+                           RPC.REFRESH_SOURCE) or (method == RPC.ADD_SOURCE and self.action == "sourceDrive")):
+                if not self.book or url.params.get_list("source-path") != [f"/notebook/{self.book}"]:
+                    raise blocked()
+            if method == RPC.GET_INTERACTIVE_HTML:
+                if not self.map_id or params != [self.map_id]:
+                    raise blocked()
+                return
+            if method == RPC.CHECK_SOURCE_FRESHNESS:
+                if (self.action not in ("driveCheck", "driveSync") or not self.expected
+                        or not matches(self.action, self.expected, method, params)):
+                    raise blocked()
+                return
             if method in READS:
                 index = {RPC.GET_NOTEBOOK: 0, RPC.LIST_ARTIFACTS: 1, RPC.GET_LAST_CONVERSATION_ID: 2}.get(method)
                 if index is not None and (not self.book or params[index] != self.book):
@@ -261,7 +294,7 @@ class Boundary:
                 response.stream = LimitedStream(response.stream, self)
                 # HTTPX carries extensions into its redirect request. Bind this
                 # single hop to both the originating chain and exact Location.
-                if self.audio_ready and status in (301, 302, 303, 307, 308):
+                if self.media_ready and status in (301, 302, 303, 307, 308):
                     locations = response.headers.get_list("location")
                     target = (re.fullmatch(r"https://([a-z0-9.-]+)/[^#\\\s]+", locations[0])
                               if len(locations) == 1 else None)

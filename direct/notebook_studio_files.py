@@ -2,7 +2,10 @@
 
 import asyncio
 import os
+import re
 import wave
+import zipfile
+from xml.etree import ElementTree
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -65,7 +68,59 @@ def _check_m4a(stream, size):
         raise ValueError
 
 
-def _format(path, kind, size):
+_PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+_PRESENTATION = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+
+
+def _check_pptx(path, size):
+    # Inspect in place. Bound the archive and individual XML documents before
+    # reading data, and never extract server-controlled names to the filesystem.
+    if not 0 < size <= 256 * 1024 * 1024:
+        raise ValueError
+    with zipfile.ZipFile(path) as archive:
+        entries = archive.infolist()
+        if len(entries) > 10000 or sum(e.file_size for e in entries) > 512 * 1024 * 1024:
+            raise ValueError
+        names = set()
+        for entry in entries:
+            name = entry.filename.casefold()
+            if (name in names or name.startswith("/") or ".." in name.split("/") or "\\" in name
+                    or ":" in name or name.endswith("vbaproject.bin") or entry.flag_bits & 1
+                    or entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)):
+                raise ValueError
+            names.add(name)
+
+        def xml(name):
+            if archive.getinfo(name).file_size > 8 * 1024 * 1024:
+                raise ValueError
+            content = archive.read(name).decode("utf-8-sig")
+            if "<!DOCTYPE" in content or "<!ENTITY" in content:
+                raise ValueError
+            return ElementTree.fromstring(content)
+
+        manifest = xml("[Content_Types].xml")
+        if not any(part.get("PartName") == "/ppt/presentation.xml"
+                   and part.get("ContentType") == _PPTX + ".main+xml" for part in manifest):
+            raise ValueError
+        if xml("ppt/presentation.xml").tag != _PRESENTATION + "presentation":
+            raise ValueError
+        slide = next((n for n in archive.namelist() if re.fullmatch(r"ppt/slides/slide[0-9]+\.xml", n)), None)
+        if not slide or xml(slide).tag != _PRESENTATION + "sld" or archive.testzip() is not None:
+            raise ValueError
+
+
+def _format(path, kind, size, output_format="pdf"):
+    if kind == "report":
+        if not 0 < size <= 16 * 1024 * 1024:
+            raise ValueError
+        body = path.read_text(encoding="utf-8-sig").strip()
+        if (not body or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", body)
+                or re.match(r"(?i)<(?:!doctype|html|head|body|script|\?xml)\b", body)):
+            raise ValueError
+        return "report.md", "text/markdown"
+    if kind == "slides" and output_format == "pptx":
+        _check_pptx(path, size)
+        return "slides.pptx", _PPTX
     with path.open("rb") as stream:
         head = stream.read(12)
         if kind == "slides":
@@ -83,19 +138,23 @@ def _format(path, kind, size):
     raise ValueError("Unexpected Studio file format")
 
 
-async def download(api, stage, notebook, artifact, kind):
+async def download(api, stage, notebook, artifact, kind, output_format="pdf"):
     stage_for(str(stage))
     with TemporaryDirectory(dir=stage) as scratch:
         path = Path(scratch) / "output"
         async with asyncio.timeout(180):
             if kind == "audio":
                 await api.download_audio(notebook, str(path), artifact_id=artifact)
+            elif kind == "report":
+                await api.download_report(notebook, str(path), artifact_id=artifact)
+            elif kind == "slides" and output_format in ("pdf", "pptx"):
+                await api.download_slide_deck(notebook, str(path), artifact_id=artifact, output_format=output_format)
             else:
-                await api.download_slide_deck(notebook, str(path), artifact_id=artifact, output_format="pdf")
+                raise ValueError
         if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
             raise ValueError
         size = path.stat().st_size
-        name, mime = _format(path, kind, size)
+        name, mime = _format(path, kind, size, output_format)
         # Publish exclusively. Never overwrite a file left by another caller.
         os.link(path, stage / name)
         return dict(name=name, mimeType=mime, sizeBytes=size)

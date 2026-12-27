@@ -104,13 +104,20 @@ async def legacy_page(cdp, session, sid):
     return snapshot
 
 
-async def credentials(vault, no_browser):
+def _bound_state(vault, expected_identity):
+    state = vault.load()
+    if expected_identity is not None and state.get("identity") != expected_identity:
+        raise Failure("BINDING_CHANGED", "账号绑定已改变，请本人核对原账号。")
+    return state
+
+
+async def credentials(vault, no_browser, expected_identity=None):
     # Only the dedicated profile can populate this account-bound, DPAPI-encrypted
     # snapshot. Quota always comes from the server, including in noBrowser mode.
     path = vault.path.with_suffix(".notebook.dpapi")
     if no_browser:
         with vault.reading():
-            state = vault.load()
+            state = _bound_state(vault, expected_identity)
             try:
                 snapshot = vault._read(path)
                 if snapshot.get("identity") != state["identity"] or not 0 <= time.time() - snapshot["observed"] < 1200:
@@ -120,7 +127,7 @@ async def credentials(vault, no_browser):
             return authenticated(snapshot, state)
 
     with vault.locked():
-        state = vault.load()
+        state = _bound_state(vault, expected_identity)
         if state.get("googleEmailHash"):
             snapshot = await browser.collect(vault, ORIGIN + "/", read_page)
         else:

@@ -117,14 +117,20 @@
 
 ## Notebook 池
 
-[使用和取件](notebook.md)。以下为 Node 集成的离线验证，真实账号联调另验。
+[使用和取件](notebook.md)。以下实测使用 **2026-12-27 开发版**，未在正式服务复验。
+
+- 批量导入首批 6 项，新增 3 项、跳过 3 项。第二批重复提交的 3 项全部跳过。
+- 已导入 Google Drive 原生文档。修改原文档后，来源状态显示已是最新，`syncDrive` 跳过同步。实测未触发过期来源的刷新。
+- 已取回报告、视频概览、思维导图和信息图。同一份幻灯片分别取回 PPTX 和 PDF，均为 5 页，逐页画面一致。
+
+下表列出离线验证范围。过期来源的刷新和服务重启后的自动取件仅通过模拟验证，其中自动取件使用跨进程测试。
 
 | 工具 | 操作 | 离线覆盖 |
 | --- | --- | --- |
 | `notebook.manage` | list、create、get | 账号选择、笔记本列表和详情 |
-| `notebook.sources` | list、addText、addUrl、addFile | 来源状态、网址和文件限制、临时副本 |
+| `notebook.sources` | list、addText、addUrl、addFile、batch、addDrive、checkDrive、syncDrive | 来源状态、网址和文件限制、临时副本、批量逐项调用与绑定、Drive 来源编号和跳过同步 |
 | `notebook.ask` | 提问、当前会话追问 | 来源、引用定位、任务去重和历史 |
-| `notebook.studio` | audio、slides、list、get | 进度、中断、只读取件、M4A、WAV 和 PDF 校验 |
+| `notebook.studio` | audio、slides、report、video、mindMap、infographic、list、get | 进度、中断、只读取件、跳过下载、M4A、WAV、PDF、PPTX、Markdown、MP4、JSON 和图片校验 |
 
 ## 还没补上的空白
 

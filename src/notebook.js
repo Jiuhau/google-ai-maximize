@@ -8,12 +8,13 @@ import { checkUrl, collect, withNotebookStage } from './notebook-files.js';
 import { failure, runWorker } from './notebook-worker.js';
 import { refusal } from './refusals.js';
 
-const writing = input => !['list', 'get'].includes(input.operation);
-const downloads = new Set(['studioAudio', 'studioSlides', 'studioGet']);
+const writing = input => !['list', 'get', 'checkDrive'].includes(input.operation);
+const downloads = new Set(['studioAudio', 'studioSlides', 'studioGet', 'studioReport', 'studioVideo',
+  'studioMindMap', 'studioInfographic']);
 const readyId = { notebookCreate: 'notebookId', sourceText: 'sourceId', sourceUrl: 'sourceId', sourceFile: 'sourceId',
-  ask: 'conversationId', studioAudio: 'artifactId', studioSlides: 'artifactId' };
+  sourceDrive: 'sourceId', ask: 'conversationId' };
 
-export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, resolveHost } = {}) {
+export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, resolveHost, runBatch } = {}) {
   const read = home && accountReader(home, definitions);
   const logins = loginTracker(home);
   const cache = new Map();
@@ -31,6 +32,12 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
     if (!id) throw refusal(404, unavailable() ?? '请指定已启用的直连账号，运行 gmax accounts 查看。');
     return id;
   }
+  function checkBinding(accountId, expected) {
+    const current = !off() && direct().find(a => a.id === accountId)?.identity;
+    if (!current) throw failure('ACCOUNT_DISABLED', 'notStarted', '账号或池已停用，请核对账号开关。');
+    if (expected !== undefined && current !== expected) throw failure('BINDING_CHANGED', 'notStarted', '账号绑定已变，请核对原账号。');
+    return current;
+  }
   function poolAccounts() {
     return logins.report(direct().map(({ id, identity }) => ({
       id, enabled: !off(), ...(cache.get(identity) && { ...cache.get(identity), cached: true }),
@@ -40,7 +47,8 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
     const selected = off() ? [] : direct().filter(a => !only || a.id === only);
     return Promise.all(selected.map(async ({ id, identity }) => {
       try {
-        const request = { action: 'quota', accountId: id, ...(noBrowser !== undefined && { noBrowser }) };
+        const request = { action: 'quota', accountId: id, expectedIdentity: checkBinding(id, identity),
+          ...(noBrowser !== undefined && { noBrowser }) };
         const raw = await logins.track(id, runWorker(home, request, { signal, spawnProcess }));
         const parsed = quotaResult.safeParse(raw);
         if (!parsed.success) throw failure('INVALID_RESPONSE', 'notStarted');
@@ -56,20 +64,54 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
     }));
   }
 
-  async function execute(contract, input, context) {
+  async function batch(contract, input, context) {
+    const { accountId, expectedIdentity: identity } = context;
+    const run = runBatch ?? (await import('./notebook-batch.js')).runBatch;
+    // The task queue belongs to the whole batch. Each individual upload takes the direct account lock.
+    function executeOne(item, { stage, onProgress, fileSha256 } = {}) {
+      const single = contract.inputSchema.parse({ ...item, accountId, notebookId: input.notebookId, requestId: input.requestId });
+      if (!['list', 'addText', 'addUrl', 'addFile'].includes(single.operation)
+          || Boolean(stage) !== (single.operation === 'addFile')
+          || (stage ? typeof fileSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(fileSha256) : fileSha256 !== undefined)) {
+        throw failure('INVALID_FILE', 'notStarted');
+      }
+      const prepared = stage && { stagingDir: stage.stagingDir, filename: stage.filename, fileSha256 };
+      return execute(contract, single, { ...context, onProgress, releaseAccount: undefined }, prepared);
+    }
+    const result = contract.route(input)[2].safeParse(await run({ home, input, context, resolveHost, executeOne, identity }));
+    const row = result.data;
+    if (!result.success || row.accountId !== accountId || row.notebookId !== input.notebookId
+        || row.total !== input.items.length || row.items.length !== row.total
+        || row.items.some((item, i) => item.index !== i || item.operation !== input.items[i].operation)
+        || row.added !== row.items.filter(item => item.status === 'added').length || row.skipped !== row.total - row.added) {
+      throw failure('INVALID_RESPONSE', 'unknown');
+    }
+    return row;
+  }
+
+  async function execute(contract, input, context, prepared) {
     const { accountId, onProgress, releaseAccount, assertEnabled, writeArtifact } = context;
+    if (input.accountId && input.accountId !== accountId) throw failure('ACCOUNT_DISABLED', 'notStarted');
+    // Older callers have no queue snapshot. Pin the current binding before any async preparation.
+    const expectedIdentity = checkBinding(accountId, context.expectedIdentity);
+    if (input.operation === 'batch') return batch(contract, input, { ...context, expectedIdentity });
     const [action, , schema] = contract.route(input);
     const { operation, requestId, file, ...params } = input;
     if (params.sourceIds) params.sourceIds = [...new Set(params.sourceIds)];
     if (action === 'notebookList') params.limit ??= 20;
     if (downloads.has(action)) {
       params.waitSeconds ??= action === 'studioGet' ? 0 : 600;
-      if (action === 'studioGet') params.download ??= true;
-      else params.language = languageCode(params.language ?? 'zh_Hans');
+      if (action === 'studioGet') {
+        params.download ??= true;
+        if (context.noBrowser === true) params.noBrowser = true;
+        if (context.expectedKind) params.expectedKind = context.expectedKind;
+        if (context.expectedSourceIds) params.expectedSourceIds = context.expectedSourceIds;
+      } else params.language = languageCode(params.language ?? 'zh_Hans');
     }
     const signal = AbortSignal.any([AbortSignal.timeout(timeoutMs ?? (360 + (params.waitSeconds ?? 0)) * 1000),
       ...(context.signal ? [context.signal] : [])]);
     const ids = knownIds.parse(params);
+    const receipt = downloads.has(action) ? 'artifactId' : readyId[action];
     const released = Promise.withResolvers();
     let started = false;
     let submittedAt;
@@ -82,10 +124,11 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
       // A read-only get can prove readiness but never submits new work.
       if (evidence.submitted && writing(input)) submittedAt ??= new Date().toISOString();
       ready ||= evidence.ready === true;
-      onProgress?.({ ...ids, accountId, ...(submittedAt && { submittedAt }), ...(ready && { ready }),
+      onProgress?.({ ...ids, accountId, ...(params.format && { format: params.format }),
+        ...(submittedAt && { submittedAt }), ...(ready && { ready }),
         ...(downloads.has(action) && { next: ids.artifactId ? '用原账号调用 notebook.studio get 只读取件，不要重复生成。'
           : '用原账号调用 notebook.studio list 核对成品，不要重复生成。' }) });
-      if (!freed && ids[readyId[action]] && !params[readyId[action]]) {
+      if (!freed && receipt && ids[receipt] && !params[receipt]) {
         freed = true;
         releaseAccount?.();
         released.resolve();
@@ -94,27 +137,32 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
     async function call(stage) {
       assertEnabled?.();
       signal.throwIfAborted();
-      if (input.accountId && input.accountId !== accountId || !available().includes(accountId)) throw failure('ACCOUNT_DISABLED', 'notStarted', '账号或池已停用，请核对账号开关。');
-      const request = { ...params, accountId, action, ...stage };
+      checkBinding(accountId, expectedIdentity);
+      const request = { ...params, accountId, action, ...stage, expectedIdentity };
       started = true;
       const raw = await logins.track(accountId, runWorker(home, request, { signal, spawnProcess, progress, writing: writing(input) }));
       const parsed = schema.safeParse(raw);
       if (!parsed.success) throw failure('INVALID_RESPONSE', 'unknown', undefined, ids);
       const result = parsed.data;
-      if (Object.entries(ids).some(([key, value]) => result[key] !== value)
-          || (operation === 'audio' || operation === 'slides') && result.kind !== operation
+      const returned = action === 'driveCheck' && params.sourceId && result.sources.length === 1
+        ? { ...result, sourceId: result.sources[0].sourceId } : result;
+      if (Object.entries(ids).some(([key, value]) => returned[key] !== value)
+          || downloads.has(action) && action !== 'studioGet' && result.kind !== operation
+          || action === 'studioGet' && context.expectedKind && result.kind !== context.expectedKind
+          || params.format && result.kind !== 'slides'
           || action === 'ask' && params.sourceIds && result.citations.some(c => !params.sourceIds.includes(c.sourceId))) {
         throw failure('INVALID_RESPONSE', 'unknown', undefined, ids);
       }
       if (downloads.has(action)) {
         progress(knownIds.parse(result), { ready: result.status === 'ready' });
         if (result.status !== 'ready') throw failure('NOT_READY', 'unknown', undefined, ids);
-        if (params.download !== false) result.artifacts = await collect(stage.stagingDir, result, writeArtifact);
+        if (params.download !== false) result.artifacts = await collect(stage.stagingDir, result, writeArtifact, params.format);
         delete result.file;
       }
       return { ...result, accountId };
     }
     async function work() {
+      if (prepared) return call(prepared);
       if (action === 'sourceUrl') await checkUrl(params.url, resolveHost);
       return file || downloads.has(action) && params.download !== false ? withNotebookStage(home, file, call) : call();
     }
@@ -129,7 +177,8 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
       return await completion;
     } catch (error) {
       if (ready && error.remoteState !== 'completed') {
-        const interrupted = failure('DOWNLOAD_FAILED', 'completed', undefined, ids);
+        const code = error.code === 'WORKER_TIMEOUT' ? error.code : 'DOWNLOAD_FAILED';
+        const interrupted = failure(code, 'completed', undefined, ids);
         interrupted.unsettled = true;
         throw interrupted;
       }

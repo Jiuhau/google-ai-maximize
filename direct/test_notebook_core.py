@@ -535,7 +535,8 @@ class Core(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(seen, urls)
                 self.assertEqual(self.credentials.await_count, 1)
                 self.assertEqual(result["error"]["remoteState"], "completed")
-                self.assertEqual(result["error"]["code"], "DOWNLOAD_FAILED")
+                self.assertEqual(result["error"]["code"], "LOGIN_REQUIRED" if status == 401 else "VERIFICATION_REQUIRED")
+                self.assertEqual(result["error"]["artifactId"], "talk")
                 self.assertFalse(list(stage.iterdir()))
                 self.assertNotIn("fake-sid", repr(result))
 
