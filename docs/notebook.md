@@ -34,7 +34,7 @@ Notebook 使用本人订阅的独立用量。已有启用的直连账号会自�
 | 操作 | 下载格式 |
 | --- | --- |
 | `audio` | M4A 或 WAV 音频 |
-| `slides` | 默认 PDF，传 `format=pptx` 取 PowerPoint |
+| `slides` | 默认 PDF，传 `format=pptx` 取 PowerPoint。2026-12-27 开发版实测导出的 PPTX 每页是一张完整图片，不保证文字可编辑。 |
 | `report` | Markdown 简报 |
 | `video` | MP4 视频概览 |
 | `mindMap` | JSON 思维导图，节点含 `name` 和可选的 `children` |
