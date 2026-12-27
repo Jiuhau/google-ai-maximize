@@ -13,6 +13,8 @@ from notebook_transport import RPC, UPLOAD_URL, rpc_method
 from test_notebook_core import BOOK, SOURCE, STATE, snapshot, usage
 
 studio.URL = "https://test.googleusercontent.com/"
+deck = studio.slides()
+deck[16][3] = "https://contribution.usercontent.google.com/download?example=1"
 source = [[SOURCE], "fixture", [None] * 4 + [4], [None, 2]]
 responses = {
     RPC.GET_USER_SETTINGS: [[None, [None, 100, 50, None, 2]]],
@@ -23,7 +25,7 @@ responses = {
     RPC.GET_NOTEBOOK: [["fixture", [source], BOOK, None, None, [1]]],
     RPC.ADD_SOURCE: [[source]],
     RPC.ADD_SOURCE_FILE: [SOURCE],
-    RPC.LIST_ARTIFACTS: [[studio.audio(), studio.slides()]],
+    RPC.LIST_ARTIFACTS: [[studio.audio(), deck]],
 }
 
 
@@ -35,8 +37,8 @@ async def wire(transport, request):
         assert await request.aread() == "示例资料".encode()
         return httpx.Response(200)
     if request.method == "GET":
-        assert request.url.host == "test.googleusercontent.com"
-        data = {"/pdf": studio.PDF, "/primary": studio.mp4()}[request.url.path]
+        data = {("contribution.usercontent.google.com", "/download"): studio.PDF,
+                ("test.googleusercontent.com", "/primary"): studio.mp4()}[request.url.host, request.url.path]
         return httpx.Response(200, stream=httpx.ByteStream(data))
     if request.url.params.get("rpcids"):
         method, params = rpc_method(request)

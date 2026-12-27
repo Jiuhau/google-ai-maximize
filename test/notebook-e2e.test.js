@@ -89,6 +89,10 @@ test('Notebook tasks through the isolated worker and SDK to simulated HTTP', { s
     assert.equal(file.mimeType, mime);
     assert.equal(readFileSync(file.path).length, file.sizeBytes);
   }
+  const slides = await finish('studio', { ...book, operation: 'get', artifactId: 'deck', requestId: 'get-pdf' });
+  assert.equal(slides.status, 'succeeded', slides.error);
+  assert.equal(slides.result.artifacts[0].mimeType, 'application/pdf');
+  assert.equal(events[0].ready, true);
   const pending = await finish('studio', { ...book, operation: 'audio', requestId: 'no-wait',
     instructions: '概述', waitSeconds: 0 });
   assert.equal(pending.status, 'interrupted');

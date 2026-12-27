@@ -115,6 +115,15 @@ class Boundary:
         self.upload_url = None
         self.expected = None
         self.remaining = MAX_DOWNLOAD
+        self.download_ready = False
+
+    def studio_progress(self, **event):
+        # Studio reports readiness only after matching the artifact in the
+        # owned notebook. Let Progress validate the IDs before enabling GET.
+        self.announce(**event)
+        if (event.get("ready") is True and event.get("artifactId")
+                and self.book and event.get("notebookId") == self.book):
+            self.download_ready = True
 
     def authorize(self, request):
         if self.expected is not None or request.get("notebookId") != self.book:
@@ -131,6 +140,8 @@ class Boundary:
                     and url.path != "/" and "%" not in host and "\\" not in host and (
                 host in ("notebook.google.com", "notebooklm.google.com", "drive.usercontent.google.com",
                          "storage.googleapis.com") or host.endswith((".googleusercontent.com", ".storage.googleapis.com"))
+                or (self.download_ready and host == "contribution.usercontent.google.com"
+                    and url.raw_path.split(b"?", 1)[0] == b"/download")
             )):
                 request.headers["Accept-Encoding"] = "identity"
                 return

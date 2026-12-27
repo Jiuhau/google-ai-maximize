@@ -378,6 +378,28 @@ class Core(unittest.IsolatedAsyncioTestCase):
             progress.announce(artifactId="different")
         self.assertTrue(self.events[-1]["ready"])
 
+    async def test_contribution_download_requires_verified_studio_receipt(self):
+        host = "contribution.usercontent.google.com"
+        url = f"https://{host}/download?example=1"
+        for action in ("studioGet", "studioSlides", "studioList", "ask"):
+            progress = worker.Progress(REQUEST, self.events.append)
+            gate = Boundary(action, progress.announce, self.auth, BOOK)
+            with self.assertRaises(Failure):
+                gate.check(httpx.Request("GET", url))
+            gate.studio_progress(notebookId=BOOK, artifactId="deck", ready=True)
+            if action in ("studioList", "ask"):
+                with self.assertRaises(Failure):
+                    gate.check(httpx.Request("GET", url))
+                continue
+            gate.check(httpx.Request("GET", url))
+            for bad in (f"http://{host}/download", f"https://{host}:8443/download",
+                        f"https://user@{host}/download", f"https://{host}/other",
+                        f"https://{host}/download/extra", f"https://sub.{host}/download",
+                        f"https://{host}.example.invalid/download", "https://accounts.google.com/download",
+                        "https://contributions.usercontent.google.com/download"):
+                with self.assertRaises(Failure):
+                    gate.check(httpx.Request("GET", bad))
+
     async def test_block_untrusted_download_and_size(self):
         for url in ("https://evil.invalid/x", "http://test.googleusercontent.com/x",
                     "https://test.googleusercontent.com.attacker.invalid/x", "https://user@storage.googleapis.com/x"):

@@ -178,7 +178,7 @@ async def execute(client, request, progress, boundary):
         boundary.authorize(request)
     if action.startswith("studio"):
         import notebook_studio
-        return await notebook_studio.execute(client, request, progress.announce)
+        return await notebook_studio.execute(client, request, boundary.studio_progress)
     if action == "ask":
         return await ask(client, request, selected, progress)
     return await add_source(client, request, progress)
