@@ -12,16 +12,24 @@ const digest = (kind, data) => createHash('sha256').update(kind + '\0').update(d
 const checkList = '用原账号和笔记本调用 notebook.sources list 核对来源，不要重发未决项。';
 const invalid = () => failure('INVALID_REQUEST', 'notStarted', '请核对批量来源的账号、编号和各项参数。');
 
+async function stagedBytes(stage) {
+  try {
+    return await boundedRead(join(stage.stagingDir, stage.filename), 10 * 1024 * 1024);
+  } catch { throw failure('INVALID_FILE', 'notStarted'); }
+}
+
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+
 async function fingerprint(item, stage) {
   if (item.operation === 'addFile') {
-    try {
-      return digest(item.operation, await boundedRead(join(stage.stagingDir, stage.filename), 10 * 1024 * 1024));
-    } catch { throw failure('INVALID_FILE', 'notStarted'); }
+    // Keep the existing typed index key. The worker checks the raw digest under its file lock.
+    const bytes = await stagedBytes(stage);
+    return { key: digest(item.operation, bytes), fileSha256: sha256(bytes) };
   }
-  if (item.operation === 'addText') return digest(item.operation, item.text);
+  if (item.operation === 'addText') return { key: digest(item.operation, item.text) };
   const url = new URL(item.url);
   url.hash = '';
-  return digest(item.operation, url.href);
+  return { key: digest(item.operation, url.href) };
 }
 
 // The outer task queue serializes writes for this account. Publish each receipt
@@ -89,7 +97,7 @@ export async function runBatch({ home, input, context, resolveHost, executeOne, 
     const item = batch[index];
     if (item.operation === 'addUrl') await checkUrl(item.url, resolveHost);
     async function next(stage) {
-      prepared.push({ stage, key: await fingerprint(item, stage) });
+      prepared.push({ stage, ...await fingerprint(item, stage) });
       return prepare(index + 1);
     }
     return item.operation === 'addFile' ? withNotebookStage(home, item.file, next) : next();
@@ -125,7 +133,7 @@ export async function runBatch({ home, input, context, resolveHost, executeOne, 
       current = row;
       guard();
       const item = batch[row.index];
-      const { key, stage } = prepared[row.index];
+      const { key, stage, fileSha256 } = prepared[row.index];
       if (seen.has(key)) {
         Object.assign(row, { status: 'skipped', sourceId: seen.get(key) });
         skipped++;
@@ -134,10 +142,10 @@ export async function runBatch({ home, input, context, resolveHost, executeOne, 
       }
       row.status = 'running';
       report();
-      if (stage && await fingerprint(item, stage) !== key) throw failure('INVALID_FILE', 'notStarted');
+      if (stage && sha256(await stagedBytes(stage)) !== fileSha256) throw failure('INVALID_FILE', 'notStarted');
       guard();
       writing = true;
-      const result = await executeOne(item, { stage, onProgress(update) {
+      const result = await executeOne(item, { stage, ...(stage && { fileSha256 }), onProgress(update) {
         if (update.accountId && update.accountId !== accountId || update.notebookId && update.notebookId !== notebookId
             || update.sourceId && (!validId(update.sourceId) || row.sourceId && row.sourceId !== update.sourceId)) {
           throw failure('INVALID_RESPONSE', 'unknown');
