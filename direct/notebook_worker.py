@@ -22,7 +22,7 @@ from notebooklm._web.rows import chat_stream
 from notebooklm.exceptions import AuthError, NotFoundError, RateLimitError
 from notebooklm.types import SharePermission, SourceStatus
 
-from notebook_checks import (GENERATIONS, TIERS, bind_sources, identifier, invalid, public_url,
+from notebook_checks import (DRIVE, GENERATIONS, TIERS, bind_sources, identifier, invalid, public_url,
                              quota, require_owner, select_sources, staged_file, unknown_quota, validate)
 from notebook_session import client_for, credentials, environment, missing
 from notebook_transport import Boundary, WRITES, blocked
@@ -163,6 +163,9 @@ async def execute(client, request, progress, boundary):
     book_id = request["notebookId"]
     book = await client.notebooks.get(book_id)
     require_owner(book, book_id)
+    if action in DRIVE:
+        import notebook_drive
+        return await notebook_drive.execute(client, request, progress, boundary)
     if action in ("notebookGet", "sourceList") or action in GENERATIONS:
         sources = await client.sources.list(book_id, strict=True)
         if action in ("notebookGet", "sourceList"):
@@ -231,7 +234,9 @@ async def run(request, send=emit):
                         result = await execute(client, request, progress, boundary)
                 if boundary.failure:
                     raise boundary.failure
-                if action in WRITES and (not boundary.submitted or boundary.permits):
+                skipped = (action == "driveSync" and not boundary.submitted and result.get("synced") is False
+                           and result.get("driveState") == "fresh" and result.get("sourceId") == request["sourceId"])
+                if action in WRITES and not skipped and (not boundary.submitted or boundary.permits):
                     raise blocked()
                 response = dict(ok=True, result=sanitize(result))
                 encode(response)
