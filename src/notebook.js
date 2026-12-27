@@ -32,6 +32,12 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
     if (!id) throw refusal(404, unavailable() ?? '请指定已启用的直连账号，运行 gmax accounts 查看。');
     return id;
   }
+  function checkBinding(accountId, expected) {
+    const current = !off() && direct().find(a => a.id === accountId)?.identity;
+    if (!current) throw failure('ACCOUNT_DISABLED', 'notStarted', '账号或池已停用，请核对账号开关。');
+    if (expected !== undefined && current !== expected) throw failure('BINDING_CHANGED', 'notStarted', '账号绑定已变，请核对原账号。');
+    return current;
+  }
   function poolAccounts() {
     return logins.report(direct().map(({ id, identity }) => ({
       id, enabled: !off(), ...(cache.get(identity) && { ...cache.get(identity), cached: true }),
@@ -41,7 +47,8 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
     const selected = off() ? [] : direct().filter(a => !only || a.id === only);
     return Promise.all(selected.map(async ({ id, identity }) => {
       try {
-        const request = { action: 'quota', accountId: id, ...(noBrowser !== undefined && { noBrowser }) };
+        const request = { action: 'quota', accountId: id, expectedIdentity: checkBinding(id, identity),
+          ...(noBrowser !== undefined && { noBrowser }) };
         const raw = await logins.track(id, runWorker(home, request, { signal, spawnProcess }));
         const parsed = quotaResult.safeParse(raw);
         if (!parsed.success) throw failure('INVALID_RESPONSE', 'notStarted');
@@ -58,21 +65,18 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
   }
 
   async function batch(contract, input, context) {
-    const { accountId, assertEnabled } = context;
-    const binding = () => direct().find(a => a.id === accountId)?.identity;
-    const identity = binding();
-    if (!identity || input.accountId !== accountId || off()) throw failure('ACCOUNT_DISABLED', 'notStarted');
+    const { accountId, expectedIdentity: identity } = context;
     const run = runBatch ?? (await import('./notebook-batch.js')).runBatch;
     // The task queue belongs to the whole batch. Each individual upload takes the direct account lock.
-    function executeOne(item, { stage, onProgress } = {}) {
+    function executeOne(item, { stage, onProgress, fileSha256 } = {}) {
       const single = contract.inputSchema.parse({ ...item, accountId, notebookId: input.notebookId, requestId: input.requestId });
       if (!['list', 'addText', 'addUrl', 'addFile'].includes(single.operation)
-          || Boolean(stage) !== (single.operation === 'addFile')) throw failure('INVALID_FILE', 'notStarted');
-      return execute(contract, single, { ...context, onProgress, releaseAccount: undefined,
-        assertEnabled() {
-          assertEnabled?.();
-          if (identity !== binding()) throw failure('BINDING_CHANGED', 'notStarted');
-        } }, stage);
+          || Boolean(stage) !== (single.operation === 'addFile')
+          || (stage ? typeof fileSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(fileSha256) : fileSha256 !== undefined)) {
+        throw failure('INVALID_FILE', 'notStarted');
+      }
+      const prepared = stage && { stagingDir: stage.stagingDir, filename: stage.filename, fileSha256 };
+      return execute(contract, single, { ...context, onProgress, releaseAccount: undefined }, prepared);
     }
     const result = contract.route(input)[2].safeParse(await run({ home, input, context, resolveHost, executeOne, identity }));
     const row = result.data;
@@ -86,8 +90,11 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
   }
 
   async function execute(contract, input, context, prepared) {
-    if (input.operation === 'batch') return batch(contract, input, context);
     const { accountId, onProgress, releaseAccount, assertEnabled, writeArtifact } = context;
+    if (input.accountId && input.accountId !== accountId) throw failure('ACCOUNT_DISABLED', 'notStarted');
+    // Older callers have no queue snapshot. Pin the current binding before any async preparation.
+    const expectedIdentity = checkBinding(accountId, context.expectedIdentity);
+    if (input.operation === 'batch') return batch(contract, input, { ...context, expectedIdentity });
     const [action, , schema] = contract.route(input);
     const { operation, requestId, file, ...params } = input;
     if (params.sourceIds) params.sourceIds = [...new Set(params.sourceIds)];
@@ -129,8 +136,8 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
     async function call(stage) {
       assertEnabled?.();
       signal.throwIfAborted();
-      if (input.accountId && input.accountId !== accountId || !available().includes(accountId)) throw failure('ACCOUNT_DISABLED', 'notStarted', '账号或池已停用，请核对账号开关。');
-      const request = { ...params, accountId, action, ...stage };
+      checkBinding(accountId, expectedIdentity);
+      const request = { ...params, accountId, action, ...stage, expectedIdentity };
       started = true;
       const raw = await logins.track(accountId, runWorker(home, request, { signal, spawnProcess, progress, writing: writing(input) }));
       const parsed = schema.safeParse(raw);
