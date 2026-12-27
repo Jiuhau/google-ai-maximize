@@ -842,7 +842,7 @@ list 和 create 可省略账号，后续使用结果中的 accountId 和 noteboo
 
 ## notebook.sources
 
-管理指定账号笔记本的来源。list 只读，addText 传 title 和 text（最多十万字），addUrl 传公开 HTTPS url，addFile 传本机 UTF-8 文本或 PDF 绝对路径（最多 10 MiB）。batch 传 items 批量去重导入上述三种来源。addDrive 传 driveId、title 和 mimeType 引用单个 Google 文档、表格或演示文稿。checkDrive 只读检查本内 Drive 来源，可指定 sourceId。syncDrive 必须指定 sourceId，仅更新已确认过期的来源。耗时：来源处理可能晚于添加请求结束。
+管理指定账号笔记本的来源。list 只读，addText 传 title 和 text（最多十万字），addUrl 传公开 HTTPS url，addFile 传本机 UTF-8 文本或 PDF 绝对路径（最多 10 MiB）。batch 传 items 批量去重导入上述三种来源。整个请求含 JSON 封装最多 1 MiB，接近上限请拆批。addDrive 传 driveId、title 和 mimeType 引用单个 Google 文档、表格或演示文稿。checkDrive 只读检查本内 Drive 来源，可指定 sourceId。syncDrive 必须指定 sourceId，仅更新已确认过期的来源。耗时：来源处理可能晚于添加请求结束。
 
 添加后检查 status，未就绪用 list 查看，保留 sourceId。
 
@@ -907,9 +907,9 @@ citations 为空表示没有返回引用。conversationId 仅可指定此笔记�
 
 ## notebook.studio
 
-audio 生成音频，slides 幻灯片，report 报告，video 视频概览，mindMap 思维导图（语言仅作提示），infographic 信息图。slides 和取回幻灯片的 get 可指定 format 为 pdf（默认）或 pptx。list 列出成品，get 按 artifactId 只读取件。生成和 get 默认下载，download=false 不下载，生成仍消耗用量。提交即返回任务号，生成默认后台等 600 秒，get 默认不等待。后台续取看原任务，过期用原账号和编号执行 get，不要重发生成。耗时：后台最多等待 900 秒，拿到作品编号后即释放账号。
+audio 生成音频，slides 幻灯片，report 报告，video 视频概览，mindMap 思维导图（语言仅作提示），infographic 信息图。slides 和取回幻灯片的 get 可指定 format 为 pdf（默认）或 pptx。list 列出成品，get 按 artifactId 只读取件。生成和 get 默认下载，download=false 不下载，生成仍消耗用量。提交即返回任务号，生成默认后台等 600 秒，get 默认不等待。后台只读续取不开浏览器，缓存超过 20 分钟会等正常刷新。下载超时可有限续取，权限被拒不重试。拿到成品编号 2 小时后停止，过期用原账号和编号执行 get，不要重发生成。耗时：单次最多等待 900 秒，拿到作品编号后即释放账号。
 
-生成超时查看原任务，后台最多续取 2 小时。过期用原账号和 progress 或 list 中的 artifactId 执行 get。
+生成超时查看原任务。手动取件用原账号和 progress 或 list 中的 artifactId 执行 get。
 
 | 操作 | 必填 | 可选 |
 | --- | --- | --- |

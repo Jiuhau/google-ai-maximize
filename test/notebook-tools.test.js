@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -42,7 +42,8 @@ function fixture(t, reply, runBatch) {
       const req = JSON.parse(data);
       requests.push(req);
       const send = msg => child.stdout.write(JSON.stringify(msg) + '\n');
-      send({ ok: true, result: reply(req, send) });
+      const result = reply(req, send);
+      if (result !== undefined) send({ ok: true, result });
       child.kill();
     });
     return child;
@@ -146,6 +147,7 @@ test('MCP catalog, MCP submissions and CLI use the same routes and task artifact
       return body.result;
     };
     const { tools } = await rpc('tools/list', {});
+    assert.doesNotMatch(JSON.stringify(tools), /expectedIdentity|fileSha256/);
     for (kind of [...Object.keys(files), 'addDrive', 'checkDrive', 'syncDrive', 'batch']) {
       const name = files[kind] ? 'notebook.studio' : 'notebook.sources';
       const fields = tools.find(item => item.name === name).inputSchema.properties;
@@ -173,6 +175,7 @@ test('MCP catalog, MCP submissions and CLI use the same routes and task artifact
     }
     assert.deepEqual(f.requests.map(r => r.action), ['studioReport', 'studioVideo', 'studioMindMap', 'studioInfographic',
       'studioSlides', 'sourceDrive', 'driveCheck', 'driveSync', 'sourceText', 'sourceUrl']);
+    assert.ok(f.requests.every(req => req.expectedIdentity === 'a'.repeat(64) && !req.fileSha256));
     assert.equal(f.requests[4].format, 'pptx');
     assert.equal(f.requests[5].driveId, 'example-file');
     assert.equal(f.requests[6].sourceId, source.sourceId);
@@ -224,7 +227,7 @@ test('generation without downloads retains readiness and the recovery receipt', 
 test('read-only recovery passes internal constraints, and refuses mismatched kinds and IDs', async t => {
   const f = fixture(t, () => ({ ...product, kind: 'video' }));
   assert.throws(() => f.execute('studio', { ...exampleInput('notebook.studio', 'slides'), download: 'false' }));
-  const context = { noBrowser: true, expectedKind: 'video' };
+  const context = { noBrowser: true, expectedKind: 'video', expectedIdentity: 'a'.repeat(64) };
   await f.execute('studio', { ...get, download: false }, context);
   assert.deepEqual(f.requests[0], { ...book, artifactId, action: 'studioGet', waitSeconds: 0, download: false, ...context });
   for (const patch of [{ noBrowser: true }, { expectedKind: 'video' }]) {
@@ -287,24 +290,31 @@ test('batch callback uploads only the staged bytes, lists without a nested lock 
   const path = join(root, 'example.txt');
   t.after(() => rmSync(root, { recursive: true, force: true }));
   writeFileSync(path, 'original');
+  const fileSha256 = createHash('sha256').update('original').digest('hex');
   const f = fixture(t, req => {
     if (req.action === 'sourceList') return { ...book, sources: [] };
     assert.equal(readFileSync(join(req.stagingDir, req.filename), 'utf8'), 'original');
     assert.ok(!req.file && !req.items && !req.requestId);
+    assert.equal(req.fileSha256, fileSha256);
     return { ...book, ...source };
   }, async ({ home, input, executeOne }) => {
     await executeOne({ operation: 'list' });
     const [item] = input.items;
     return withNotebookStage(home, item.file, async stage => {
       writeFileSync(path, 'changed');
-      await executeOne(item, { stage });
+      for (const bad of [undefined, 'a', fileSha256.toUpperCase()]) {
+        assert.throws(() => executeOne(item, { stage, fileSha256: bad }), /INVALID_FILE/);
+      }
+      await executeOne(item, { stage, fileSha256 });
       f.bind('b');
-      await executeOne(item, { stage });
+      await executeOne(item, { stage, fileSha256 });
     });
   });
   await assert.rejects(f.execute('sources', { ...book, operation: 'batch', requestId: 'batch',
     items: [{ operation: 'addFile', file: path }] }), /BINDING_CHANGED/);
   assert.deepEqual(f.requests.map(r => r.action), ['sourceList', 'sourceFile']);
+  assert.ok(f.requests.every(req => req.expectedIdentity === 'a'.repeat(64)));
+  assert.equal(f.requests[0].fileSha256, undefined);
 });
 
 
@@ -320,4 +330,39 @@ test('Studio list and manual get cover every new kind without initiating generat
     assert.equal(f.requests.at(-1).action, 'studioGet');
     assert.ok(!f.requests.at(-1).stagingDir);
   }
+});
+
+test('queued identity is checked before work and again before dispatch, including recovery and batch', async t => {
+  const f = fixture(t, () => assert.fail('unexpected worker'), () => assert.fail('unexpected batch'));
+  for (const [name, op] of [['manage', 'list'], ['sources', 'batch'], ['sources', 'checkDrive'],
+    ['ask', 'ask'], ['studio', 'slides'], ['studio', 'get']]) {
+    const input = exampleInput('notebook.' + name, op);
+    await assert.rejects(f.execute(name, input, { expectedIdentity: 'b'.repeat(64), noBrowser: true }),
+      { code: 'BINDING_CHANGED', remoteState: 'notStarted' });
+    for (const key of ['expectedIdentity', 'fileSha256']) {
+      assert.throws(() => f.execute(name, { ...input, [key]: 'a'.repeat(64) }));
+    }
+  }
+  await assert.rejects(f.execute('studio', { ...get, download: false }, { assertEnabled: () => f.bind('b') }),
+    { code: 'BINDING_CHANGED', remoteState: 'notStarted' });
+  assert.equal(f.requests.length, 0);
+});
+
+test('internal binding stays out of results, progress and worker diagnostics', async t => {
+  const f = fixture(t, (req, send) => {
+    if (req.action === 'quota') {
+      send({ ok: false, error: { code: 'BINDING_CHANGED', remoteState: 'notStarted', message: req.expectedIdentity } });
+      return;
+    }
+    send({ ...req, event: 'submitted', artifactId });
+    return { ...req, ...product, kind: 'slides' };
+  });
+  const progress = [];
+  const result = await f.execute('studio', { ...get, download: false }, { onProgress: row => progress.push(row) });
+  assert.ok(progress.length);
+  assert.doesNotMatch(JSON.stringify({ result, progress }), /expectedIdentity|a{64}/);
+  const quota = await f.store.getTool('notebook.studio').poolQuota(undefined, book.accountId, true);
+  assert.equal(f.requests.at(-1).expectedIdentity, 'a'.repeat(64));
+  assert.match(quota[0].reason, /BINDING_CHANGED/);
+  assert.doesNotMatch(JSON.stringify(quota), /expectedIdentity|a{64}/);
 });

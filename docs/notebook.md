@@ -17,7 +17,7 @@ Notebook 使用本人订阅的独立用量。已有启用的直连账号会自�
 
 ## 批量导入来源
 
-`notebook.sources` 的 `batch` 要传 `accountId`、`notebookId`、`requestId` 和 1–50 项的 `items`。每项只填 `operation` 和对应字段。文字用 `addText` 加 `title` 和 `text`，网页用 `addUrl` 加 `url`，文件用 `addFile` 加 `file`。整批先检查，再按顺序导入。
+`notebook.sources` 的 `batch` 要传 `accountId`、`notebookId`、`requestId` 和 1–50 项的 `items`。每项只填 `operation` 和对应字段。文字用 `addText` 加 `title` 和 `text`，网页用 `addUrl` 加 `url`，文件用 `addFile` 加 `file`。整批先检查，再按顺序导入。整个请求包括 JSON 封装在内最多 1 MiB，按 UTF-8 字节计算。接近上限请拆批，每批使用不同的 `requestId`。本机文件在请求里只传路径。
 
 同一账号、同一本内按文本内容、规范化网址或文件字节去重。标题相同但内容不同仍会导入。跨批次只复用本机有成功记录且在本内仍就绪的来源，已删除的来源可以重新添加。去重索引不保存原文和路径，任务历史仍包含输入。
 
@@ -48,6 +48,7 @@ Notebook 使用本人订阅的独立用量。已有启用的直连账号会自�
 
 - 查本机任务用 `task_get` 或 `gmax get <任务号>`。服务重启后也能查。运行中可查看 `progress`。
 - 新生成任务在等待超时或服务重启后，若已有提交回执和成品编号，可按原账号、原本、原编号只读续取。`waitSeconds=0` 也适用。原任务显示 `interrupted` 且 `recovery.state=fetching` 时，继续按原任务号查结果。首次约等 20 秒，之后约每分钟检查一次，10 次后约每 5 分钟检查一次。自拿到成品编号起最多 2 小时，重启不延长。旧版本历史任务和手动 `get` 不会启动续取。
+- 后台只读取件不会启动浏览器。会话缓存超过 20 分钟时会等待正常刷新，等待时间计入上述 2 小时。只读下载超时可在期限内有限重试，权限被拒不重试。
 - 取消只停止本地等待和取件，云端可能仍在生成。停用池、工具或账号、账号换绑、权限或验证问题、明确失败都会停止续取。看不到编号时，先在原账号的同一本内执行 `list` 核对，不要重发生成。
 - 到期显示 `recovery.state=gaveUp` 时，或 `progress.ready=true` 且 `remoteState=completed` 但本机没有文件时，用原账号、原笔记本和 `progress.artifactId` 手动取件。在 MCP 调用 `notebook_studio` 的 `get`，或在项目目录替换以下示例中的三个编号后执行。示例取 PowerPoint，取其他成品或默认 PDF 时删去 `,"format":"pptx"`。
 

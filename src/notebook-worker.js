@@ -92,7 +92,10 @@ export function runWorker(home, request, { signal, spawnProcess = spawn, progres
         // Preflight failures echo the input IDs. They are not submission receipts.
         if ((submitted || remoteState !== 'notStarted') && Object.keys(ids).length) progress(ids);
         const state = code === 'NOT_READY' || submitted && remoteState === 'notStarted' ? 'unknown' : remoteState;
-        reject(failure(code, state, code === 'LOGIN_REQUIRED' ? loginMessage(request.accountId, home) : message, ids));
+        // Worker diagnostics can become task history or quota failure reasons.
+        const detail = typeof message === 'string' && !/expectedIdentity|fileSha256/i.test(message)
+          && ![request.expectedIdentity, request.fileSha256].some(value => value && message.includes(value)) ? message : undefined;
+        reject(failure(code, state, code === 'LOGIN_REQUIRED' ? loginMessage(request.accountId, home) : detail, ids));
       } catch { reject(failure('INVALID_RESPONSE', uncertain)); }
     });
     child.stdin.end(JSON.stringify(request) + '\n', 'utf8');

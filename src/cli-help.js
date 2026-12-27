@@ -151,8 +151,8 @@ const guides = {
     examples: { ask: { ...notebook, requestId: 'book-005', question: '第一章讲了什么？' } },
   },
   'notebook.studio': {
-    time: '后台最多等待 900 秒，拿到作品编号后即释放账号。',
-    ids: '生成超时查看原任务，后台最多续取 2 小时。过期用原账号和 progress 或 list 中的 artifactId 执行 get。',
+    time: '单次最多等待 900 秒，拿到作品编号后即释放账号。',
+    ids: '生成超时查看原任务。手动取件用原账号和 progress 或 list 中的 artifactId 执行 get。',
     fields: { ...notebookFields, artifactId: '成品编号', download: '默认 true，false 只返回状态和编号，仍会执行请求的生成', language: 'Notebook 支持的语言代码，默认 zh_Hans',
       format: '只用于幻灯片，默认 pdf，PowerPoint 选 pptx', instructions: '生成要求', waitSeconds: '后台等待秒数，生成默认 600，get 默认 0。显式传 0 不等待' },
     examples: { audio: { ...notebook, requestId: 'book-006' }, slides: { ...notebook, requestId: 'book-007', format: 'pptx' },
