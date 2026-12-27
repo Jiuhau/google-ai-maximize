@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { accountReader } from './gemini/access/accounts.js';
 import { definitions } from './gemini/contracts.js';
 import { loginTracker } from './login-status.js';
-import { contracts, knownIds, quotaResult } from './notebook-contracts.js';
+import { contracts, knownIds, languageCode, quotaResult } from './notebook-contracts.js';
 import { checkUrl, collect, withNotebookStage } from './notebook-files.js';
 import { failure, runWorker } from './notebook-worker.js';
 import { refusal } from './refusals.js';
@@ -65,7 +65,7 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
     if (downloads.has(action)) {
       params.waitSeconds ??= 0;
       if (action === 'studioGet') params.download ??= true;
-      else params.language ??= 'zh_Hans';
+      else params.language = languageCode(params.language ?? 'zh_Hans');
     }
     const signal = AbortSignal.any([AbortSignal.timeout(timeoutMs ?? (360 + (params.waitSeconds ?? 0)) * 1000),
       ...(context.signal ? [context.signal] : [])]);
@@ -73,18 +73,20 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
     const released = Promise.withResolvers();
     let started = false;
     let submittedAt;
-    function progress(update) {
-      const entries = Object.entries(update);
-      if (submittedAt && entries.every(([key, value]) => ids[key] === value)) return;
-      for (const [key, value] of entries) {
-        if (ids[key] && ids[key] !== value) throw Error();
-        ids[key] = value;
-      }
-      submittedAt ??= new Date().toISOString();
-      onProgress?.({ ...ids, accountId, submittedAt,
+    let ready = false;
+    let freed = false;
+    function progress(update, evidence = {}) {
+      if (evidence.ready && (!downloads.has(action) || !update.notebookId || !update.artifactId)) throw Error();
+      if (Object.entries(update).some(([key, value]) => ids[key] && ids[key] !== value)) throw Error();
+      Object.assign(ids, update);
+      // A read-only get can prove readiness but never submits new work.
+      if (evidence.submitted && writing(input)) submittedAt ??= new Date().toISOString();
+      ready ||= evidence.ready === true;
+      onProgress?.({ ...ids, accountId, ...(submittedAt && { submittedAt }), ...(ready && { ready }),
         ...(downloads.has(action) && { next: ids.artifactId ? '用原账号调用 notebook.studio get 只读取件，不要重复生成。'
           : '用原账号调用 notebook.studio list 核对成品，不要重复生成。' }) });
-      if (ids[readyId[action]] && !params[readyId[action]]) {
+      if (!freed && ids[readyId[action]] && !params[readyId[action]]) {
+        freed = true;
         releaseAccount?.();
         released.resolve();
       }
@@ -105,7 +107,7 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
         throw failure('INVALID_RESPONSE', 'unknown', undefined, ids);
       }
       if (downloads.has(action)) {
-        progress(knownIds.parse(result));
+        progress(knownIds.parse(result), { ready: result.status === 'ready' });
         if (result.status !== 'ready') throw failure('NOT_READY', 'unknown', undefined, ids);
         if (params.download !== false) result.artifacts = await collect(stage.stagingDir, result, writeArtifact);
         delete result.file;
@@ -126,6 +128,11 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
       });
       return await completion;
     } catch (error) {
+      if (ready && error.remoteState !== 'completed') {
+        const interrupted = failure('DOWNLOAD_FAILED', 'completed', undefined, ids);
+        interrupted.unsettled = true;
+        throw interrupted;
+      }
       if (error.remoteState) {
         if (ids.artifactId && error.remoteState !== 'notStarted' && !error.message.includes('get')) {
           error.message += ' 请用原账号调用 notebook.studio get 取件。';

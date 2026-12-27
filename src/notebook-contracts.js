@@ -5,15 +5,22 @@ const filled = max => z.string().min(1).max(max).refine(s => s.trim() && !s.incl
 const accountId = z.string().regex(/^[\p{Script=Han}A-Za-z0-9_-]{1,128}$/u).describe('本机中文名或原 ID，已有笔记本必填');
 const requestId = filled(128).describe('写操作必填，全局唯一。重试相同请求沿用原编号');
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,256}$/);
-const notebookId = id.max(128).describe('本账号的笔记本编号');
-const artifactId = id.max(128).describe('本笔记本内的成品编号');
+const notebookId = id.describe('本账号的笔记本编号');
+const artifactId = id.describe('本笔记本内的成品编号');
 const title = filled(500);
 const read = { accountId, notebookId, requestId: requestId.optional() };
 const write = { accountId, notebookId, requestId };
 const sourceIds = z.array(id).min(1).max(1000).optional().describe('本笔记本内的就绪来源编号，自动去重，默认全部就绪来源');
 const waitSeconds = z.int().min(0).max(900).optional().describe('最多等待秒数，默认 0');
-const generate = { ...write, sourceIds, language: z.string().regex(/^[a-zA-Z]{2,3}(?:[-_][a-zA-Z0-9]{2,8}){0,2}$/)
-  .optional().describe('Notebook 支持的语言代码，默认 zh_Hans（简体中文）'), instructions: filled(10000).optional(), waitSeconds };
+// notebooklm-py 0.8.7 SUPPORTED_LANGUAGES plus the Studio worker's two aliases.
+const languages = new Map(('en zh_Hans zh_Hant es es_419 es_MX hi ar_001 ar_eg pt_BR pt_PT bn ru ja pa de jv ko fr fr_CA '
+  + 'te vi mr ta tr ur it th gu fa pl uk ml kn or my sw nl_NL ro hu el cs sv be bg hr sk da fi nb_NO nn_NO he iw id ms '
+  + 'fil ceb sr sl sq mk lt lv et hy ka az af am eu ca gl is la ne ps sd si ht kok mai').split(' ').map(code => [code.toLowerCase(), code]));
+languages.set('zh_cn', 'zh_Hans').set('zh_tw', 'zh_Hant');
+export const languageCode = value => languages.get(value.replaceAll('-', '_').toLowerCase());
+const language = z.string().refine(languageCode, '请使用 Notebook 支持的语言代码，例如 zh_Hans')
+  .optional().describe('Notebook 支持的语言代码，默认 zh_Hans（简体中文）');
+const generate = { ...write, sourceIds, language, instructions: filled(10000).optional(), waitSeconds };
 const url = filled(4096).refine(value => {
   if (!/^https:\/\/[^/?#@\\\s]+(?:[/?#]|$)/i.test(value) || /[\s\\\p{Cc}]/u.test(value)) return false;
   try {

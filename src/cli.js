@@ -244,7 +244,9 @@ async function waitFor(connection, task, seconds) {
     process.exitCode = 2;
   } else if (current.status !== 'succeeded') {
     console.error(current.status === 'interrupted'
-      ? '任务 interrupted：结果未定，看 error 和 progress，不要直接重发。'
+      ? current.tool === 'notebook.studio' && current.progress?.ready === true
+        ? '下载中断，远端成品已就绪，请用原账号和 progress 中的编号调用 notebook.studio get。'
+        : '任务 interrupted：结果未定，看 error 和 progress，不要直接重发。'
       : `任务 ${current.status}。`);
     process.exitCode = 1;
   }

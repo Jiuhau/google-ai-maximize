@@ -59,7 +59,7 @@ function fixture(t, reply, options = {}) {
     child.stdin = new Writable({ write(chunk, encoding, done) {
       const request = JSON.parse(chunk);
       requests.push(request);
-      const result = reply(request, send);
+      const result = reply(request, send, child.kill);
       if (result) { send(result); child.kill(); }
       done();
     } });
@@ -366,4 +366,88 @@ test('an in-flight shutdown retains IDs for a new read-only get', async t => {
   await until(() => restarted.getTask(read.id).status === 'succeeded');
   restarted.close();
   assert.deepEqual(f.requests.map(r => r.action), ['studioSlides', 'studioGet']);
+});
+
+const readyReceipt = { ...sent, artifactId, ready: true };
+
+test('IDs echoed by preflight or an error do not constitute a submission', async t => {
+  const f = fixture(t, req => ({ ok: false, error: { code: 'INVALID_REQUEST', remoteState: 'notStarted',
+    notebookId: req.notebookId, ...(req.artifactId && { artifactId: req.artifactId }) } }));
+  for (const [name, input] of [['ask', ask], ['studio', slides], ['studio', get]]) {
+    const task = await f.run(name, input);
+    assert.equal(task.remoteState, 'notStarted');
+    assert.equal(task.progress, undefined);
+  }
+});
+
+for (const stop of ['cancel', 'timeout', 'exit', 'restart']) {
+  test('ready survives ' + stop + ' during download without claiming local success', async t => {
+    const f = fixture(t, (req, send, exit) => {
+      if (req.download === false) return ok(product);
+      send({ ...sent, artifactId });
+      send(readyReceipt);
+      send(sent);
+      if (stop === 'exit') exit();
+    }, { timeoutMs: stop === 'timeout' ? 500 : 10000 });
+    const input = stop === 'exit' ? { ...get, requestId: 'read' } : slides;
+    const { id } = await f.submit('studio', input);
+    await until(() => f.tasks.getTask(id).progress?.ready);
+    if (stop === 'cancel') f.tasks.cancel(id);
+    if (stop === 'restart') f.tasks.close();
+    await until(() => f.tasks.getTask(id).status === 'interrupted');
+    const prior = f.tasks.getTask(id);
+    assert.equal(prior.remoteState, 'completed');
+    assert.equal(prior.result, undefined);
+    assert.equal(prior.progress.ready, true);
+    assert.equal(prior.progress.artifactId, artifactId);
+    assert.equal(prior.progress.notebookId, book.notebookId);
+    assert.equal(Boolean(prior.progress.submittedAt), input === slides);
+    assert.match(prior.progress.next, /get/);
+    await until(() => !existsSync(f.requests[0].stagingDir));
+    const tasks = stop === 'restart' ? createTasks(f.store, f.home, f.gemini, f.access) : f.tasks;
+    assert.equal((await tasks.submit('notebook.studio', input)).id, id);
+    const fetch = await tasks.submit('notebook.studio', { ...get, download: false });
+    await until(() => tasks.getTask(fetch.id).status === 'succeeded');
+    assert.equal(f.requests.length, 2);
+    assert.equal(f.requests[1].action, 'studioGet');
+    if (stop === 'restart') tasks.close();
+  });
+}
+
+test('restart only preserves explicit Studio readiness with both IDs, never other pools', t => {
+  const store = createStore(':memory:', []);
+  t.after(() => store.close());
+  const row = { tool: 'notebook.studio', createdAt: new Date().toISOString(), accountId: 'fake-a',
+    status: 'running', progress: readyReceipt };
+  const variants = [{}, { tool: 'flow.video' }, { tool: 'gemini.video' }, { tool: 'notebook.ask' },
+    { progress: { ...sent, ready: true } }, { progress: { ...readyReceipt, ready: 'true' } }, { status: 'queued' }];
+  variants.forEach((patch, i) => store.save({ ...row, ...patch, id: String(i) }));
+  store.interrupt();
+  assert.deepEqual(variants.map((_, i) => store.get(String(i)).remoteState),
+    ['completed', 'unknown', 'unknown', 'unknown', 'unknown', 'unknown', 'notStarted']);
+});
+
+test('256-character remote IDs, language aliases and operation-specific fields reach the worker correctly', async t => {
+  const long = 'a'.repeat(256);
+  const f = fixture(t, req => req.action === 'ask'
+    ? ok({ notebookId: long, conversationId: long, answer: '例', citations: [{ sourceId: long }] })
+    : ok({ ...product, notebookId: long, artifactId: long }));
+  const studio = f.store.getTool('notebook.studio').inputSchema;
+  const question = f.store.getTool('notebook.ask').inputSchema;
+  const input = { ...ask, notebookId: long, sourceIds: [long], conversationId: long };
+  assert.equal((await f.run('ask', input)).status, 'succeeded');
+  assert.equal((await f.run('studio', { ...get, notebookId: long, artifactId: long, download: false })).status, 'succeeded');
+  for (const patch of [{ notebookId: long + 'a' }, { conversationId: long + 'a' }, { sourceIds: [long + 'a'] },
+    { accountId: long.slice(0, 129) }, { waitSeconds: 1 }]) assert.equal(question.safeParse({ ...input, ...patch }).success, false);
+  for (const invalid of [{ ...get, artifactId: long + 'a' }, { ...slides, download: false }, { ...get, language: 'en' },
+    { ...slides, language: 'xx' }, { ...get, instructions: 'bad' }, { ...slides, later: true }]) {
+    assert.equal(studio.safeParse(invalid).success, false);
+  }
+  for (const [language, expected] of [['ZH-cn', 'zh_Hans'], ['zh-TW', 'zh_Hant'], ['es-419', 'es_419'], ['pt-br', 'pt_BR']]) {
+    await f.run('studio', { ...slides, requestId: language, notebookId: long, language, instructions: '提纲', sourceIds: [long] });
+    const req = f.requests.at(-1);
+    assert.equal(req.language, expected);
+    assert.equal(req.instructions, '提纲');
+    assert.deepEqual(req.sourceIds, [long]);
+  }
 });
