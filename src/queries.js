@@ -13,9 +13,9 @@ import { unfinished } from './task-state.js';
 const maxWaitSeconds = 60; // Under the bridge's 75 s for one call and Codex's 90 s.
 // How long the pools that read a real figure are given, all told, inside one allowance query.
 const readQuotaMs = 20_000;
-const poolIds = ['gemini', 'aistudio', 'aimode', 'flowmusic', 'flow'];
+const poolIds = ['gemini', 'aistudio', 'aimode', 'flowmusic', 'flow', 'notebook'];
 // The pools that read a real figure of their own. The others only know what their records say.
-const counted = new Set(['gemini', 'flowmusic', 'flow']);
+const counted = new Set(['gemini', 'flowmusic', 'flow', 'notebook']);
 // Operations that cost no quota: an account left with only these cannot take new work.
 const reads = new Set(['get', 'versions', 'status', 'list', 'history']);
 const noNumbers = 'Google 不提供剩余额度';
@@ -27,7 +27,7 @@ const taskSchema = z.strictObject({
 });
 const quotaSchema = z.strictObject({
   noBrowser: z.boolean().optional().describe('只用现有会话读取最新额度，不启动专用浏览器。会话失效时返回原因。'),
-  pool: z.enum(poolIds).optional().describe('只看一个池：gemini（Gemini 网页版）、aistudio、aimode、flowmusic、flow。不填看全部'),
+  pool: z.enum(poolIds).optional().describe('只看一个池：gemini（Gemini 网页版）、aistudio、aimode、flowmusic、flow、notebook。不填看全部'),
   accountId: z.string().min(1).max(128).optional().describe('只看一个账号，可填本机中文名或原 ID'),
 });
 
@@ -96,7 +96,8 @@ export function createQueries({ home, getTask, store, gemini, logins }, { pollMs
   // the other pools' answers down with it.
   async function recordedAccounts(catalog, pool, enabled, signal, accountId, noBrowser) {
     const tools = catalog.tools.filter(row => row.pool === pool).map(row => store.getTool(row.id));
-    const read = enabled && counted.has(pool) && tools.map(tool => tool?.poolQuota).find(Boolean);
+    const active = pool !== 'notebook' || tools.some(tool => store.isToolEnabled(tool));
+    const read = enabled && active && counted.has(pool) && tools.map(tool => tool?.poolQuota).find(Boolean);
     let rows;
     let note;
     if (read) {
@@ -159,9 +160,9 @@ export function createQueries({ home, getTask, store, gemini, logins }, { pollMs
     // Added to the description of every tool that answers with a task.
     resultHint: '返回任务编号后，用查任务的工具 task.get 取结果。',
     tools: [
-      tool('task.get', '按任务编号查五个池的状态、结果、错误和产物，小图附预览。'
+      tool('task.get', '按任务编号查六个池的状态、结果、错误和产物，小图附预览。'
         + '可以用 waitSeconds 等任务结束；只读，不会发送、重发或取消。', taskSchema, task),
-      tool('quota.status', '看剩余额度，只读，不发生成请求。Gemini 网页版给出每个账号 5 小时和每周的剩余百分比、重置时间、观测时间和能不能用；'
+      tool('quota.status', '看剩余额度，只读，不发生成请求。Gemini 网页版和 Notebook 分别给出每个账号 5 小时和每周的剩余百分比、重置时间、观测时间和能不能用；'
         + 'Flow Music 给出每个账号现在剩多少积分、档位和最近几次发放；'
         + 'Flow 给出每个账号剩余点数、档位和月度刷新时间（实时读取）；'
         + 'AI Studio 和 AI Mode 没有剩余数字，只列账号是否启用、是否在歇、歇到什么时候。', quotaSchema, quota),

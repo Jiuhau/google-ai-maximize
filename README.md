@@ -14,7 +14,7 @@ irm https://raw.githubusercontent.com/Jiuhau/google-ai-maximize/main/install.ps1
 
 安装器检查 Node.js 24.14+、Python 3.13、uv、Chrome。缺软件时会列出相应的 winget 命令。默认下载到 `%LOCALAPPDATA%\Programs\GoogleAI-Maximize`，有 Git 就克隆 main，否则下载 ZIP。安装依赖后设置 Windows 登录自启，启动本机服务，给找到的 Claude Code、Codex 登记 MCP，在当前用户的 PATH 加入 `gmax`。已有同名登记会保留，其他客户端可复制安装器打印的配置。自定义安装目录可先设置 `GAM_INSTALL_DIR`。
 
-重新打开 AI 客户端，在 `/mcp` 看 `google_ai_maximize`。新安装默认显示 **29 个工具**，包括 `gemini_chat`、`flow_image`、`account_login`、`quota_status`。播客默认关闭。关掉的池和工具不会出现。清单表示能请求哪些功能，具体可用范围取决于账号、订阅、授权和剩余额度。
+重新打开 AI 客户端，在 `/mcp` 看 `google_ai_maximize`。新安装默认显示 **33 个工具**，包括 `gemini_chat`、`flow_image`、`account_login`、`quota_status`。播客默认关闭。关掉的池和工具不会出现。清单表示能请求哪些功能，具体可用范围取决于账号、订阅、授权和剩余额度。
 
 ## 登录和开通
 
@@ -33,7 +33,7 @@ Claude Code 对话框还可输入 `! gmax login`。命令遇到非交互环境�
 
 多账号时，运行 `gmax login` 可按序号选择。列表显示本机名、打码邮箱（没有时显示未登记）和上次登录检查结果。非交互调用只列清单，不替你选。用 `gmax accounts` 查看原 ID，再用 `gmax alias Example_A 示例甲` 设置或更换中文名（把 Example_A 换成清单里的原 ID）。名称须含汉字，最多 32 字，可搭配英文字母、数字、下划线和非开头的短横线。不要使用个人信息。中文名仅保存在本机账号配置，登录后保留，原 ID、浏览器、凭据和历史任务不变。登录命令 `gmax login 示例甲`、MCP 登录提示词和工具的 `accountId` 均可使用中文名或原 ID。客户端可能保存展示的名字。
 
-运行 `gmax doctor` 一次检查环境、本机服务连接、上次登录和五个池的开关及可用性。只读本机记录和服务心跳，不打开浏览器。当前在线状态没有记录时显示未知。
+运行 `gmax doctor` 一次检查环境、本机服务连接、上次登录和六个池的开关及可用性。只读本机记录和服务心跳，不打开浏览器。当前在线状态没有记录时显示未知。
 5. AI Studio 条款单独显示网页原文。本人同意才输入 `yes`（大小写均可），直接回车跳过。看末尾「现在能用」清单，然后直接说 **「用 Gemini 用一句话介绍月球。」** AI 调用 `gemini_chat`，用 `task_get` 取回答。
 
 没有登录就调用时会看到「还没登录 Google：跟我说「登录」，或在本机运行 gmax login」。有多个账号时命令会带上本机账号名，例如 `gmax login personal`。只有明确要求登录才打开登录窗口。可用 `gmax status` 检查服务。关闭工具用 `gmax tool gemini.chat off`，关闭整个池用 `gmax pool flow off`，换成 `on` 恢复。
@@ -119,14 +119,16 @@ args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
 
 Flow 的剩余点数、订阅档和每月刷新时间能直接读到实数，`quota.status` 里有。生成靠程序操作网页，有账号被限制的风险。[说明和开通](docs/flow.md)
 
+第六个池是 [Notebook](docs/notebook.md)，复用已启用的直连账号。可管理笔记本（`notebook.manage`）、添加来源（`notebook.sources`）、带引用问答（`notebook.ask`）和生成或取回音频、幻灯片（`notebook.studio`）。
+
 另有一套网页账号（BrowserSkill 操作网页）实现，尚未通过真实账号验收，见[号池接入](docs/pool-connect.md)。
 
 MCP 里还有两个只读查询工具，直接返回内容，不建任务，也不受池和工具开关管（[说明](docs/runtime.md#在-mcp-里查任务和额度)）：
 
 | 工具 | 作用 |
 | --- | --- |
-| 查任务 `task.get` | 按任务编号查状态、结果、错误和产物，五个池都能查；可以最多等 60 秒 |
-| 看额度 `quota.status` | Gemini 网页版每个账号的 5 小时和每周剩余百分比、重置时间；Flow Music 每个账号现在剩多少积分、档位和最近几次发放；Flow 每个账号的剩余点数、档位和刷新时间（当场读实数）；AI Studio 和 AI Mode 没有数字，只列账号是否在歇 |
+| 查任务 `task.get` | 按任务编号查状态、结果、错误和产物，六个池都能查；可以最多等 60 秒 |
+| 看额度 `quota.status` | Gemini 网页版和 Notebook 各自每个账号的 5 小时和每周剩余百分比、重置时间；Flow Music 每个账号现在剩多少积分、档位和最近几次发放；Flow 每个账号的剩余点数、档位和刷新时间（当场读实数）；AI Studio 和 AI Mode 没有数字，只列账号是否在歇 |
 
 ## 出错和收尾
 
@@ -150,7 +152,7 @@ MCP 里还有两个只读查询工具，直接返回内容，不建任务，也�
 
 ## 更多文档
 
-- [功能覆盖表](docs/coverage.md)：五个池每个工具每个操作的实现与真实验证情况
+- [功能覆盖表](docs/coverage.md)：六个池每个工具每个操作的实现与真实验证情况
 - 直连：[账号](docs/direct-accounts.md)、[登录与进程](docs/direct-sdk.md)、[额度读取](docs/direct-quota.md)、[进程适配层](docs/direct-transport.md)
 - [AI Studio 网页额度池](docs/aistudio.md)、[AI Mode 池](docs/aimode.md)、[Flow Music 池](docs/flowmusic.md)、[Flow 池](docs/flow.md)
 - 通用：[账号与未决提交](docs/accounts.md)、[任务与错误码](docs/runtime.md)、[一次性授权](docs/consent.md)、[素材导入](docs/assets.md)
