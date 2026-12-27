@@ -451,7 +451,7 @@ test('256-character remote IDs, language aliases and operation-specific fields r
   assert.equal((await f.run('studio', { ...get, notebookId: long, artifactId: long, download: false })).status, 'succeeded');
   for (const patch of [{ notebookId: long + 'a' }, { conversationId: long + 'a' }, { sourceIds: [long + 'a'] },
     { accountId: long.slice(0, 129) }, { waitSeconds: 1 }]) assert.equal(question.safeParse({ ...input, ...patch }).success, false);
-  for (const invalid of [{ ...get, artifactId: long + 'a' }, { ...slides, download: false }, { ...get, language: 'en' },
+  for (const invalid of [{ ...get, artifactId: long + 'a' }, { ...slides, download: 'false' }, { ...get, language: 'en' },
     { ...slides, language: 'xx' }, { ...get, instructions: 'bad' }, { ...slides, later: true }]) {
     assert.equal(studio.safeParse(invalid).success, false);
   }

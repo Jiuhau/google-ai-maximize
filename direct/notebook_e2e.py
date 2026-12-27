@@ -8,6 +8,9 @@ from unittest.mock import AsyncMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import httpx
 import notebook_session
+import test_notebook_visual as visual
+from test_notebook_documents import deck as pptx
+from notebook_drive_test import reference
 import test_notebook_studio as studio
 from notebook_transport import RPC, UPLOAD_URL, rpc_method
 from test_notebook_core import BOOK, SOURCE, STATE, snapshot, usage
@@ -29,6 +32,12 @@ responses = {
 }
 
 
+report = ["brief", "Summary", 2, [], 3, None, None, ["# Example"]]
+responses[RPC.LIST_QUOTA_SUMMARY][3].extend([[i, True, 3, 2, None, 3] for i in (2, 5, 7, 11)])
+responses[RPC.LIST_ARTIFACTS][0].extend([report, visual.row(3), visual.row(4), visual.row(7)])
+responses[RPC.GET_INTERACTIVE_HTML] = [visual.row(4)]
+
+
 async def wire(transport, request):
     command = request.headers.get("x-goog-upload-command")
     if command == "start":
@@ -37,6 +46,9 @@ async def wire(transport, request):
         assert await request.aread() == "示例资料".encode()
         return httpx.Response(200)
     if request.method == "GET":
+        assert sys.argv[-1] != "metadata"
+        if request.url.path == "/pptx":
+            return httpx.Response(200, stream=httpx.ByteStream(pptx()))
         chain = {
             ("test.googleusercontent.com", "/primary"): "https://lh3.google.com/fixture?media=audio",
             ("lh3.google.com", "/fixture"): "https://example.googleusercontent.com/stream",
@@ -56,6 +68,19 @@ async def wire(transport, request):
         return httpx.Response(200, stream=httpx.ByteStream(data))
     if request.url.params.get("rpcids"):
         method, params = rpc_method(request)
+        if sys.argv[-1] == "recovery":
+            assert method in (RPC.GET_NOTEBOOK, RPC.LIST_ARTIFACTS)
+        if method in (RPC.CHECK_SOURCE_FRESHNESS, RPC.REFRESH_SOURCE) or (
+                method == RPC.ADD_SOURCE and len(params) == 4):
+            assert request.url.params.get_list("source-path") == ["/notebook/" + BOOK]
+            if method == RPC.ADD_SOURCE:
+                responses[RPC.GET_NOTEBOOK][0][1] = [reference()]
+                return reply(method, [[reference()]])
+            assert params == [None, [SOURCE], [2]]
+            if method == RPC.REFRESH_SOURCE:
+                assert responses[RPC.CHECK_SOURCE_FRESHNESS] is False
+                responses[RPC.CHECK_SOURCE_FRESHNESS] = True
+                return reply(method, None)
         if method == RPC.CREATE_ARTIFACT:
             desc = params[2]
             assert desc[3] == [[[SOURCE]]]
@@ -63,8 +88,14 @@ async def wire(transport, request):
                 options = desc[6][1]
                 assert options[0] == "概述" and options[4] == "zh_Hans"
                 return reply(method, [studio.audio(1)])
+            if desc[2] == 2:
+                return reply(method, [report])
+            if desc[2] in (3, 4, 7):
+                return reply(method, [visual.row(desc[2], 1)])
             assert desc[16][0][:2] == ["概述", "zh_Hans"]
-            return reply(method, [studio.slides()])
+            pending = studio.slides()
+            pending[4] = 1
+            return reply(method, [pending])
         return reply(method, responses[method])
     citation = [["part"], [None, None, .5, [[None, 1, 5]], None, [SOURCE]]]
     answer = ["fixture", None, ["test-chat"], None, [None, None, None, [citation], 1]]
@@ -78,6 +109,11 @@ def reply(method, result):
 
 
 if __name__ == "__main__":
+    if sys.argv[-1] in ("driveCheck", "driveSync"):
+        responses[RPC.GET_NOTEBOOK][0][1] = [reference()]
+        responses[RPC.CHECK_SOURCE_FRESHNESS] = False
+    elif sys.argv[-1] == "sourceDrive":
+        responses[RPC.GET_NOTEBOOK][0][1] = []
     auth = notebook_session.authenticated(snapshot(), STATE)
     with patch.object(notebook_session, "credentials", AsyncMock(return_value=auth)), \
             patch.object(httpx.AsyncHTTPTransport, "handle_async_request", wire):

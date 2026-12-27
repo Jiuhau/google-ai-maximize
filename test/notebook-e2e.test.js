@@ -24,10 +24,17 @@ test('Notebook tasks through the isolated worker and SDK to simulated HTTP', { s
   writeFileSync(join(home, 'accounts.json'), JSON.stringify({ accounts }));
   const gemini = { dedicated: () => true, occupy: (_, run) => run() };
   const events = [];
+  const requests = [];
+  let mode = "normal";
   function spawnProcess(exe, args, opts) {
     assert.deepEqual(args.slice(0, 2), ['-I', '-B']);
     assert.match(args[2], /notebook_worker\.py$/);
-    const child = spawn(exe, [...args.slice(0, 2), args[2].replace(/worker\.py$/, 'e2e.py')], opts);
+    const child = spawn(exe, [...args.slice(0, 2), args[2].replace(/worker\.py$/, 'e2e.py'), mode], opts);
+    const end = child.stdin.end.bind(child.stdin);
+    child.stdin.end = (line, ...rest) => {
+      requests.push(JSON.parse(line));
+      return end(line, ...rest);
+    };
     let raw = '';
     child.stdout.on('data', chunk => raw += chunk);
     child.on('close', () => events.push(...raw.trim().split('\n').filter(Boolean).map(JSON.parse)));
@@ -107,4 +114,58 @@ test('Notebook tasks through the isolated worker and SDK to simulated HTTP', { s
   assert.equal(fetched.status, 'succeeded', fetched.error);
   assert.equal(fetched.result.status, 'ready');
   assert.equal(events.length, 1);
+
+  mode = 'metadata';
+  for (const operation of ['audio', 'slides', 'report', 'video', 'infographic', 'mindMap']) {
+    const result = await run('studio', { ...book, operation, requestId: 'metadata-' + operation,
+      instructions: '概述', sourceIds: [source], download: false }, 'artifactId');
+    assert.equal(result.kind, operation);
+    assert.equal(result.status, 'ready');
+    assert.equal(result.artifacts, undefined);
+    assert.equal(requests.at(-1).download, false);
+    assert.equal(requests.at(-1).stagingDir, undefined);
+  }
+  mode = 'sourceDrive';
+  const drive = await run('sources', { ...book, operation: 'addDrive', requestId: 'drive', driveId: 'fixture-doc',
+    mimeType: 'application/vnd.google-apps.document', title: 'Requested' }, 'sourceId');
+  assert.equal(drive.sourceId, source);
+  mode = 'driveCheck';
+  const check = await finish('sources', { ...book, operation: 'checkDrive', requestId: 'check', sourceId: source });
+  assert.equal(check.status, 'succeeded', check.error);
+  assert.equal(check.result.sources[0].driveState, 'stale');
+  mode = 'driveSync';
+  const sync = await finish('sources', { ...book, operation: 'syncDrive', requestId: 'sync', sourceId: source });
+  assert.equal(sync.status, 'succeeded', sync.error);
+  assert.equal(sync.result.synced, true);
+  mode = 'normal';
+  const batch = { ...book, operation: 'batch', items: Array(2).fill({ operation: 'addText', title: 'fixture', text: 'fixture' }) };
+  for (const added of [1, 0]) {
+    const row = await finish('sources', { ...batch, requestId: 'batch-' + added });
+    assert.equal(row.status, 'succeeded', row.error);
+    assert.equal(row.result.added, added);
+    assert.equal(row.result.skipped, 2 - added);
+  }
+  const ppt = await finish('studio', { ...book, operation: 'slides', requestId: 'ppt',
+    format: 'pptx', instructions: '概述', waitSeconds: 0 });
+  assert.equal(ppt.status, 'interrupted', ppt.error);
+  mode = 'recovery';
+  const before = requests.length;
+  tasks.watchPending({ everyMs: 100, delayFor: () => 0 });
+  for (const task of [pending, ppt]) {
+    let row;
+    for (let i = 0; i < 400; i++) {
+      row = tasks.getTask(task.id);
+      if (row.status !== 'interrupted' || row.recovery?.state !== 'fetching') break;
+      await delay(50);
+    }
+    assert.equal(row.status, 'succeeded', row.error);
+    if (task === ppt) assert.match(row.result.artifacts[0].mimeType, /presentationml.presentation$/);
+  }
+  assert.equal(requests.length - before, 2);
+  for (const req of requests.slice(before)) {
+    assert.equal(req.action, 'studioGet');
+    assert.equal(req.noBrowser, true);
+    assert.equal(req.expectedKind, req.artifactId === 'talk' ? 'audio' : 'slides');
+    if (req.expectedKind === 'slides') assert.equal(req.format, 'pptx');
+  }
 });
