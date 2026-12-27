@@ -131,13 +131,26 @@ def protect_process(job, pid):
         handle.Close()
 
 
-def interactive_login(vault, *other_pages):
+def interactive_login(vault, *pages):
     """No debugging port while the owner types a password."""
     from connect import wait_for_owner
     exe, profile = browser_profile(vault, create=True)
     require_closed(exe, profile)
-    launch(exe, profile, "--disable-background-mode", GEMINI, *other_pages)
-    wait_for_owner(exe, profile)
+    # A private, non-inheritable job lives only as long as this login terminal.
+    # Attach only the process we started, never a browser found by name.
+    job = browser_job()
+    try:
+        process = launch(exe, profile, "--disable-background-mode", "--hide-crash-restore-bubble",
+                         *(pages or (GEMINI,)))
+        try:
+            protect_process(job, process.pid)
+        except Exception:
+            with suppress(OSError):
+                process.terminate()
+            raise Failure("BROWSER_UNAVAILABLE", "无法托管本次登录窗口。") from None
+        wait_for_owner(exe, profile)
+    finally:
+        job.Close()
 
 
 async def endpoint(profile):

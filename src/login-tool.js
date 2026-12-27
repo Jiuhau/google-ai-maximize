@@ -1,18 +1,34 @@
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { directAlias, accountReader, directOperations } from './gemini/access/accounts.js';
 import { definitions } from './gemini/contracts.js';
-import { loginMessage } from './login-status.js';
+import { loginMessage, loginCommand } from './login-status.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const reply = (text, isError = false) => ({ content: [{ type: 'text', text }], ...(isError && { isError }) });
 const schema = z.strictObject({
   accountId: directAlias.optional().describe('账号在本机的名字。首次可省略，多个账号时优先 personal，用户指定时按指定名字登录。'),
 });
+
+// MCP results can be retained by the client. Keep the full address in the local console.
+// A profile hint never authorizes a change to a binding.
+function emailHint(home, id) {
+  try {
+    let path = join(home, 'direct');
+    for (const part of ['browser-profiles', id, 'data', 'Default', 'Preferences']) {
+      path = join(path, part);
+      if (lstatSync(path).isSymbolicLink()) return;
+    }
+    const info = JSON.parse(readFileSync(path, 'utf8')).account_info;
+    if (!Array.isArray(info) || info.length !== 1) return;
+    const match = /^([\w.+-])[\w.+-]{0,127}@([\w.-])[\w.-]{0,127}$/.exec(info[0]?.email);
+    if (match) return match[1] + '***@' + match[2] + '***';
+  } catch { /* First login or profile currently being written. */ }
+}
 
 async function launch(home, id) {
   const shell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -46,14 +62,17 @@ export function loginTool(home, { rehearse = false, open = launch } = {}) {
       }
       if (rehearse) return reply('演练模式，未打开登录窗口。本机账号名为 ' + id + '。');
       try {
-        if (!existsSync(join(root, 'direct', '.venv', 'Scripts', 'python.exe'))) {
+        if (open === launch && !existsSync(join(root, 'direct', '.venv', 'Scripts', 'python.exe'))) {
           return reply('登录组件还没装好，请在项目目录运行 .\\install.cmd。', true);
         }
+        const email = emailHint(home, id);
         await open(home, id);
-        return reply('已打开登录窗口。这次登录的 Google 账号在本机叫 ' + id
-          + '。密码和验证码只填在弹出 Chrome 的 Google 页面上。登录后关闭整个专用浏览器窗口，看到终端显示「登录完成」就可以用了，也可以让我查额度确认。');
+        const who = email ? '上次使用 ' + email + '（本机叫 ' + id + '），完整邮箱见终端首行。'
+          : '本机账号名为 ' + id + '。';
+        return reply('已打开 Google AI Maximize 登录窗口。' + who
+          + '先等自动检查。没有弹出 Chrome 就看终端结果。弹出时只做「你要做的」里列的步骤，完成后关掉专用 Chrome。密码只填在 Google 页面上。');
       } catch {
-        return reply('无法打开普通权限的登录窗口，请在本机普通终端运行 .\\login.cmd ' + id + '。', true);
+        return reply('无法打开普通权限的登录窗口，请在本机普通终端运行 ' + loginCommand(id, home) + '。', true);
       }
     },
   };
@@ -101,7 +120,7 @@ export function onboarding(home, store) {
         const id = selected.find(a => a.enabled).id;
         if (tool.pool === 'aistudio') return 'AI Studio 尚未开通，请在本机运行 node src/accounts-cli.js aistudio-setup ' + id + '，亲自阅读并决定是否同意条款。';
         if (tool.pool === 'flowmusic') return 'Flow Music 尚未开通，请跟我说「登录」，在 Flow Music 标签页选择同一个 Google 账号并亲自授权。';
-        return '这个额度池尚未开通，请跟我说「登录」，或在本机运行 .\\login.cmd ' + id + '。';
+        return '这个额度池尚未开通，请跟我说「登录」，或在本机运行 ' + loginCommand(id, home) + '。';
       }
     },
   };

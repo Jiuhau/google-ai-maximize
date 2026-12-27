@@ -337,7 +337,7 @@ test('the stdio bridge offers both lookups under their underscore names', async 
 
 test('every pool reports the same local login command and drops old failures after login', async t => {
   const f = await fixture(t, { signedOut: true });
-  const reason = 'LOGIN_REQUIRED: 还没登录 Google：跟我说「登录」，或在本机运行 .\\login.cmd a';
+  const reason = 'LOGIN_REQUIRED: 还没登录 Google：跟我说「登录」，或在本机运行 gmax login a';
   for (const [name, input] of [['aistudio.generate', { prompt: '写' }], ['aimode.search', { query: '查' }]]) {
     const task = await f.finished(await f.tasks.submit(name, { ...input, requestId: name }));
     assert.ok(task.error.startsWith(reason), task.error);

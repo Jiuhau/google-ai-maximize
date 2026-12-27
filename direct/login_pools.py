@@ -1,4 +1,4 @@
-"""Read-only checks used only by the owner after closing the sign-in window."""
+"""Verify the dedicated profile, then save only sessions bound to the same Google account."""
 
 import asyncio
 import json
@@ -121,6 +121,8 @@ async def check_google(vault, cookies, address, registered, check_gemini):
         raise login_required()
     elif changed and previous.get("googleEmailHash") != digest(address):
         raise Failure("BINDING_CHANGED", "无法核实原账号。")
+    if previous and address and previous.get("googleEmailHash", digest(address)) != digest(address):
+        raise Failure("BINDING_CHANGED", "Google 账号不一致。")
     state = vault.credentials(*cookies, verified_previous=previous["sid"] if changed else None)
     if address:
         if state.get("googleEmailHash", digest(address)) != digest(address):
@@ -137,7 +139,10 @@ async def check_pool(name, vault, sid, address, cdp, session):
         import flowmusic_api as api
         found, key = await music._read(cdp, session)
         if not music.fresh(found, margin=0):
-            raise login_required()
+            # The service can already have renewed a session that Chrome still sees as expired.
+            found = music.load(vault.account, sid)
+            if not music.fresh(found, margin=0):
+                raise login_required()
         state = vault.load()
         if not address or state["sid"] != sid or state.get("googleEmailHash") != digest(address):
             raise Failure("BINDING_CHANGED", "无法核对 Google 账号。")

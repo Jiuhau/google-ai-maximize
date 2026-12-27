@@ -33,6 +33,7 @@ export async function finishLogin(home, id, ready, directProvider, say = console
   const studioOnly = ready.length === 1 && ready[0] === 'aistudio';
   // This callback runs under the same account-edit lock as the registration.
   const poolLines = [];
+  const details = {};
   function activatePools(pending) {
     const opened = [];
     for (const [name, [list, set, label, allowance, tools]] of Object.entries(pools)) {
@@ -45,6 +46,7 @@ export async function finishLogin(home, id, ready, directProvider, say = console
       }
       opened.push(name);
       const shown = tools.map(tool => name + '.' + tool).filter(on);
+      details[name] = { allowance, tools: shown };
       poolLines.push(label + ' | ' + allowance + ' | ' + (shown.join('、') || '工具已关闭'));
     }
     return opened;
@@ -57,20 +59,24 @@ export async function finishLogin(home, id, ready, directProvider, say = console
   say('已开通的额度池 | 使用的额度 | 工具');
   if (!studioOnly && on('gemini')) {
     const names = new Set(report.operations.filter(row => row.callable && on(row.name)).map(row => row.name));
+    details.gemini = { allowance: '订阅的 5 小时和每周额度', tools: [...names],
+      problem: report.paidFallbackState !== 'disabled' ? '请在 Google 订阅设置中确认额外扣费已关闭。'
+        : report.quotaState !== 'available' ? '额度不足或读不到，请稍后让我查额度。' : undefined };
     say('Gemini | 订阅的 5 小时和每周额度 | ' + ([...names].join('、') || '暂时没有可用工具'));
     if (report.paidFallbackState !== 'disabled') say('未确认额外扣费已关闭，请先在 Google 订阅设置中关闭额外扣费。');
     if (report.quotaState !== 'available') say('订阅额度不足或读不到，请让我查额度后再试。');
   }
   for (const line of poolLines) say(line);
-  if (studioOnly) return;
+  if (studioOnly) return details;
   say('已拦住额外扣费路径。额度读不到就不发送，AI Studio 和 AI Mode 没有余额数字，按网页限制执行。');
   say('关闭工具示例：gmax tool gemini.chat off。关闭整个额度池示例：gmax pool flow off。把 off 换成 on 可恢复。');
+  return details;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const [id, ...ready] = process.argv.slice(2);
-    await finishLogin(dataHome(), id, ready);
+    console.log(JSON.stringify(await finishLogin(dataHome(), id, ready, undefined, () => {}) ?? {}));
   } catch {
     console.error('未完成账号登记，请检查网络、本机账号名和数据目录权限后重新运行 gmax login。');
     process.exitCode = 1;

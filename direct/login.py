@@ -19,15 +19,15 @@ if __name__ == "__main__":
 
 import dedicated_browser as browser
 import login_pools as pools
-from vault import Failure, Vault, default_home, shared_file
+from vault import Failure, Vault, default_home, shared_file, login_required
 
 HISTORY_LIMIT = 100
 
 REASONS = {
-    "ENROLL_FAILED": "请检查网络和本机安装，重新运行 gmax login。",
+    "ENROLL_FAILED": "登记没有完成，请检查网络和本机安装。",
     "ACCOUNT_BUSY": "账号仍被占用。请关闭遗留的专用窗口，等当前任务结束后重试。",
     "LOGIN_REQUIRED": "没有检测到 Google 登录。请重试，在专用窗口登录 Google 并等 Gemini 加载完成。",
-    "BINDING_CHANGED": "无法确认是原账号。请核对 Google 账号，无法核实时请用新别名登记。",
+    "BINDING_CHANGED": "无法确认是原账号。请核对 Google 账号，无法核实时请用新的本机账号名登记。",
     "VERIFICATION_REQUIRED": "Google 要求验证。请重试并在专用窗口完成人机验证。",
     "BROWSER_UNAVAILABLE": "无法打开或读取专用浏览器。请检查 Chrome 安装和网络后重试。",
     "INVALID_PROFILE": "专用浏览器目录无效。请核对别名和数据目录。",
@@ -43,6 +43,60 @@ REASONS = {
 
 def say(text):
     print(text, file=sys.__stdout__, flush=True)
+
+
+def frame(*lines):
+    # No escape sequences on older consoles, in redirects or in accessibility tools.
+    import shutil
+    import unicodedata
+
+    def width(line):
+        return sum(2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in line)
+    limit = max(16, shutil.get_terminal_size().columns - 7)
+    wrapped = []
+    for line in lines:
+        part = ""
+        for c in line:
+            if width(part) + width(c) > limit:
+                wrapped.append(part)
+                part = ""
+            part += c
+        wrapped.append(part)
+    size = max(min(54, limit), *(width(line) for line in wrapped))
+    say("")
+    say("╔" + "═" * (size + 4) + "╗")
+    for line in wrapped:
+        say("║  " + line + " " * (size - width(line)) + "  ║")
+    say("╚" + "═" * (size + 4) + "╝")
+    say("")
+
+
+def account_line(vault, address):
+    if address:
+        return f"{address}（本机叫 {vault.account}）"
+    if not vault.path.exists():
+        return "用你想接入的、有 Google AI Pro 或 Ultra 订阅的 Google 账号"
+    return f"请使用本机名为 {vault.account} 的原 Google 账号"
+
+
+def instructions(vault, address, title, music, music_only):
+    if music_only:
+        steps = ["在 Flow Music 点「用 Google 登录」。", "选择上面的账号，亲自确认条款和授权。"]
+    else:
+        steps = ["在 Gemini 登录 Google，密码和验证码只填在 Google 页面。"]
+        if music:
+            steps.append("要用音乐，切到 Flow Music 点「用 Google 登录」并选同一个号。")
+    steps.append(f"看到登录成功后，关闭整个专用 {title} 窗口。")
+    frame(account_line(vault, address), "你要做的" + ("（Google 已登录，只差 Flow Music）" if music_only else ""),
+          *(f"{i}. {step}" for i, step in enumerate(steps, 1)),
+          f"这个窗口别关，关掉 {title} 后会自动继续")
+    if music:
+        say("领取音乐积分需要你同意查看 Google One 会员及福利状态。")
+
+
+def retry_command(vault):
+    ids = pools.accounts(Path(default_home()))
+    return "gmax login" if list(ids) == [vault.account] or not ids and vault.account == "personal" else f"gmax login {vault.account}"
 
 
 class Attempt:
@@ -77,10 +131,9 @@ class Attempt:
                 with contextlib.suppress(OSError):
                     old.unlink()
 
-    def step(self, stage, message):
+    def step(self, stage):
         self.stage = stage
         self.record("INTERRUPTED", REASONS["INTERRUPTED"])
-        say(message)
 
     def failed(self, error, name=None):
         code = error.error["code"] if isinstance(error, Failure) else (
@@ -95,28 +148,43 @@ class Attempt:
         if name == "flowmusic" and code == "BINDING_CHANGED":
             reason = "无法核对 Flow Music 邮箱。请重试，确认 Gemini 和 Flow Music 选的是同一账号。"
         self.errors[name] = (self.stage, code, reason)
-        say(f"{self.stage}未完成。{reason}")
 
-    def finish(self, enabled, ready):
-        if enabled and self.errors:
-            say("额度池 | 登录状态")
-            for name in enabled:
-                status = "已就绪" if name in ready else "未检查"
-                if name in self.errors:
-                    status = self.errors[name][2]
-                say(f"{pools.LABELS[name]} | {status}")
+    def finish(self, enabled, ready, details, skipped):
+        usable = []
+        hints = []
+        for name in enabled:
+            label = pools.LABELS[name]
+            info = details.get(name, {})
+            ok = name in ready and name not in self.errors and None not in self.errors
+            problem = info.get("problem")
+            if info.get("tools") == []:
+                problem = problem or "当前没有开放的工具，请检查工具开关。"
+            if name in skipped:
+                say(f"– {label}  已跳过")
+            elif ok and not problem:
+                usable.append(label)
+                say(f"✓ {label}  {info.get('allowance', '已就绪')}")
+            else:
+                say(f"✗ {label}  " + ("暂不可用" if problem or name in self.errors else "未完成"))
+                if problem:
+                    hints.append(label + "：" + problem)
         if self.errors:
             self.stage, code, reason = next(iter(self.errors.values()))
             self.record(code, reason, final=True)
-            saved = "已保留通过校验的会话。" if ready else "本次没有保存新会话。"
-            if "gemini" in ready and None not in self.errors:
-                say("Google 登录完成，其他已就绪的工具可以直接用。")
-            say(f"{saved}重试请运行 .\\login.cmd {self.vault.account}")
-            return False
-        self.stage = "完成"
-        self.record("OK", "已通过只读校验。", final=True)
-        say("登录完成。服务会自动使用新会话，无需重启。")
-        return True
+            hints.extend((pools.LABELS[key] + "：" if key else "") + message
+                         for key, (_, _, message) in self.errors.items())
+            hints.append("重试请运行 " + retry_command(self.vault))
+        else:
+            self.stage = "完成"
+            self.record("OK", "已通过只读校验。", final=True)
+        if not enabled and not self.errors:
+            hints.append("账号或额度池已停用，原开关保持不变。")
+        if skipped:
+            hints.append("已跳过：" + "、".join(pools.LABELS[n] for n in enabled if n in skipped))
+        title = "登录未完成" if None in self.errors else "登录完成"
+        frame(title, "现在能用：" + ("、".join(usable) or "本次未确认可用工具"),
+              *hints, "可以关闭这个窗口了。")
+        return not self.errors
 
 
 @contextlib.contextmanager
@@ -152,96 +220,117 @@ async def verify(state):
 
 def complete(vault, ready):
     script = Path(__file__).resolve().parent.parent / "src" / "finish-login.js"
-    result = subprocess.run(["node.exe", "--disable-warning=ExperimentalWarning", str(script), vault.account, *sorted(ready)], stdin=subprocess.DEVNULL)
+    result = subprocess.run(["node.exe", "--disable-warning=ExperimentalWarning", str(script),
+                             vault.account, *sorted(ready)], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8")
     if result.returncode:
         raise Failure("ENROLL_FAILED", "")
+    return json.loads(result.stdout)
 
 
 def optional_studio(vault):
     import aistudio_setup
-    say("最后一步可选。正在检查 AI Studio 条款，不上传文件，不发测试消息。")
+    frame("AI Studio 条款（可选）", "其他工具已完成登记。直接回车跳过，不影响其他工具。")
     try:
         aistudio_setup.setup(vault.account, aistudio_setup.ask_owner, say, terms_only=True)
         return True
     except Failure as exc:
         if exc.error["code"] == "CONSENT_REQUIRED":
-            say("已跳过 AI Studio，其他工具照常使用。")
+            return False
         else:
             say("AI Studio 条款页没有准备好，其他工具照常使用。")
-    except (Exception, EOFError):
+    except Exception:
         say("AI Studio 开通中断，其他工具照常使用。")
-    say(f"以后可以运行 node src/accounts-cli.js aistudio-setup {vault.account} 单独开通。")
+    say("稍后可以运行 " + retry_command(vault) + " 再试。")
     return False
 
 
 def enroll(vault, registered, enabled):
     attempt = Attempt(vault)
-    ready = set()
+    ready, skipped, details = set(), set(), {}
     check_gemini = not registered or "gemini" in enabled
+    address = None
 
-    async def read(cdp, session):
-        cookies, address = await pools.google_page(cdp, session)
-        sid = await pools.check_google(vault, cookies, address, registered, check_gemini)
+    async def read(cdp, session, *, silent, music_only):
+        nonlocal address
+        cookies, found = await pools.google_page(cdp, session)
+        if silent and not found:
+            raise login_required()
+        if music_only and (not found or found != address):
+            raise Failure("BINDING_CHANGED", "")
+        sid = await pools.check_google(vault, cookies, found, registered, check_gemini)
+        address = found
         ready.add("gemini")
-        if address:
-            say(f"本机账号 {vault.account} 对应的 Google 邮箱是 {address}（仅本机显示）。")
-        say("Google 登录校验通过，会话已加密保存。")
-        for name in list(enabled):
-            if name in ready or name == "aistudio":
+        for name in enabled:
+            if name in ("gemini", "aistudio") or (music_only and name != "flowmusic"):
                 continue
-            label = pools.LABELS[name]
-            attempt.step(label + " 校验", f"正在只读校验并保存 {label} 会话……")
+            attempt.step(pools.LABELS[name] + " 校验")
             try:
                 await pools.check_pool(name, vault, sid, address, cdp, session)
                 ready.add(name)
             except Exception as exc:
-                if (name == "flowmusic" and isinstance(exc, Failure) and exc.error["code"] == "LOGIN_REQUIRED"
-                        and (not registered or name in registered.get("automatic", {}).get("pendingPools", []))):
-                    say("已跳过 Flow Music。想用时再运行 gmax login，选择同一个 Google 账号并亲自授权。")
-                    enabled.remove(name)
+                missing = (name == "flowmusic" and isinstance(exc, Failure)
+                           and exc.error["code"] == "LOGIN_REQUIRED")
+                if silent and missing:
+                    return "music"
+                if missing and (not registered or name in registered.get("automatic", {}).get("pendingPools", [])):
+                    skipped.add(name)
                 else:
                     attempt.failed(exc, name)
+        return "done"
+
+    def check(*, silent, music_only=False):
+        attempt.step("Google 会话校验")
+        with (open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink)):
+            result = asyncio.run(browser.collect(vault, read=lambda cdp, session: read(
+                cdp, session, silent=silent, music_only=music_only), timeout=240, extra=("--mute-audio",)),
+                loop_factory=asyncio.SelectorEventLoop)
+        if "gemini" not in ready:
+            raise Failure("CHECK_FAILED", "")
+        return result
 
     try:
-        attempt.step("等待账号", "正在检查专用浏览器是否空闲……")
+        attempt.step("等待账号")
         with take(vault) as exe:
             previous = pools.profile_email(vault)
-            if previous:
-                say(f"专用浏览器上次记录的邮箱：{previous}（仅本机显示）")
-            title = "Chrome" if exe.name.lower() == "chrome.exe" else "Edge"
-            attempt.step("Google 登录", f"即将打开专用 {title} 窗口，和平时用的浏览器分开。")
-            say("请在 Gemini 标签页登录 Google。密码只输在 Google 自己的页面上，不要输在终端里。")
-            pages = []
-            if "flowmusic" in enabled:
-                pages.append(pools.music.PAGE)
-                say("可选：要用 Flow Music，请切到同一窗口的 flowmusic.app 标签页，点「用 Google 登录」，选择同一个账号。")
-                say("通常无需再输密码。首次使用请亲自阅读并确认条款和授权。领取订阅积分需要同意查看 Google One 会员及福利状态。")
-            say("等页面显示登录成功后，关闭整个专用窗口。请保留本终端，无需按回车。")
-            browser.interactive_login(vault, *pages)
-            target = "Google 和 Gemini" if check_gemini else "Google"
-            attempt.step("Google 会话校验", f"已检测到窗口关闭，正在只读校验 {target} 登录……")
-            with (open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink),
-                  contextlib.redirect_stderr(sink)):
-                asyncio.run(browser.collect(vault, read=read, timeout=240,
-                                            extra=("--mute-audio",)), loop_factory=asyncio.SelectorEventLoop)
-            if "gemini" not in ready:
-                raise Failure("CHECK_FAILED", "")
+            action = "google"
+            if vault.path.exists() and (vault.profile / "data").is_dir():
+                frame(account_line(vault, previous) if previous else f"本机账号：{vault.account}", "正在检查现有登录，暂时不用操作……")
+                try:
+                    action = check(silent=True)
+                except Failure as exc:
+                    if exc.error["code"] not in ("LOGIN_REQUIRED", "VERIFICATION_REQUIRED") or ready:
+                        raise
+            if action in ("google", "music"):
+                only = action == "music"
+                music = "flowmusic" in enabled
+                title = "Chrome" if exe.name.lower() == "chrome.exe" else "Edge"
+                attempt.step("Flow Music 登录" if only else "Google 登录")
+                instructions(vault, address or previous, title, music, only)
+                pages = [] if only else [browser.GEMINI]
+                if music:
+                    pages.append(pools.music.PAGE)
+                browser.interactive_login(vault, *pages)
+                say("正在核对登录和额度……")
+                check(silent=False, music_only=only)
+            if address and address != previous:
+                say("已确认：" + account_line(vault, address))
         if enabled:
-            attempt.step("账号登记", "正在登记账号并核对订阅额度……")
+            attempt.step("账号登记")
             config = pools.config(Path(default_home()), "aistudio") if "aistudio" in enabled else {}
             if vault.account in config.get("accountIds", [config.get("accountId")]):
                 ready.add("aistudio")
-            complete(vault, ready)
+            details.update(complete(vault, ready) or {})
             if "aistudio" in enabled and "aistudio" not in ready:
-                say("Google 登录完成。上面列出的工具现在就能用。")
+                attempt.step("AI Studio 条款")
                 if optional_studio(vault):
-                    complete(vault, {"aistudio"})
+                    details.update(complete(vault, {"aistudio"}) or {})
                     ready.add("aistudio")
                 else:
-                    enabled = [name for name in enabled if name != "aistudio"]
+                    skipped.add("aistudio")
     except (Exception, KeyboardInterrupt) as exc:
         attempt.failed(exc)
-    return attempt.finish(enabled, ready)
+    return attempt.finish(enabled, ready, details, skipped)
 
 
 def console_input():
@@ -273,24 +362,20 @@ def login():
     os.environ["GAM_HOME"] = default_home()
     home = Path(default_home())
     if not args.check and not args.configure_existing:
-        say("Google AI Maximize · 登录 Google")
-        say("本机账号名只用来区分不同的 Google 账号。")
+        import ctypes
+        if sys.__stdout__.isatty():
+            ctypes.windll.kernel32.SetConsoleTitleW("Google AI Maximize 登录")
         registered = pools.accounts(home)
         account = args.alias or args.account or ("personal" if args.personal else None)
         if not account and "personal" in registered:
             account = "personal"
         if not account and len(registered) > 1:
             say("已登记的账号：" + "、".join(Vault(name).account for name in registered))
-            say("请指定要登录的账号，例如 .\\login.cmd " + next(iter(registered)))
+            say("请指定要登录的账号，例如 gmax login " + next(iter(registered)))
             return False
         vault = Vault(account or next(iter(registered), "personal"))
         row = registered.get(vault.account)
         enabled = pools.enabled(home, vault.account, row)
-        say(f"这次登录的 Google 账号在本机叫 {vault.account}。")
-        if enabled:
-            say("将检查这些服务的登录和额度：" + "、".join(pools.LABELS[name] for name in enabled))
-        else:
-            say("这个账号或所有额度池已停用，本次只保存登录，保留原来的开关。")
         return enroll(vault, row, enabled)
 
     vault = Vault(args.account or args.alias or "personal")

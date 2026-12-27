@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { manageAccounts } from '../src/gemini/onboard.js';
 import { finishLogin } from '../src/finish-login.js';
+import { loginMessage } from '../src/login-status.js';
 import { loginTool, onboarding } from '../src/login-tool.js';
 import { runAccountsCli } from '../src/accounts-cli.js';
 import { accountReader, assess } from '../src/gemini/access/accounts.js';
@@ -334,4 +335,25 @@ test('login tool rejects credentials and shell syntax. Only an explicit call can
   const rehearsal = await loginTool(f.home, { open, rehearse: true }).call({});
   assert.match(rehearsal.content[0].text, /演练模式.*personal/);
   assert.deepEqual(opened, []);
+});
+
+test('login uses a global command, and exposes only a masked local email hint to MCP', async t => {
+  const f = fixture(t);
+  await f.run('direct-add', 'sample');
+  assert.equal(loginMessage('sample', f.home), '还没登录 Google：跟我说「登录」，或在本机运行 gmax login');
+  f.overrides = { identity: 'b'.repeat(64) };
+  await f.run('direct-add', 'second');
+  assert.equal(loginMessage('sample', f.home), '还没登录 Google：跟我说「登录」，或在本机运行 gmax login sample');
+  const profile = path.join(f.home, 'direct', 'browser-profiles', 'sample', 'data', 'Default');
+  fs.mkdirSync(profile, { recursive: true });
+  const file = path.join(profile, 'Preferences');
+  fs.writeFileSync(file, JSON.stringify({ account_info: [{ email: 'example@example.invalid' }] }));
+  const opened = [];
+  const tool = loginTool(f.home, { open: async (_, id) => opened.push(id) });
+  const result = await tool.call({ accountId: 'sample' });
+  assert.deepEqual(opened, ['sample']);
+  assert.match(result.content[0].text, /e\*\*\*@e\*\*\*.*本机叫 sample.*自动检查/);
+  assert.doesNotMatch(JSON.stringify(result), /example/);
+  fs.writeFileSync(file, JSON.stringify({ account_info: [{}, {}] }));
+  assert.doesNotMatch(JSON.stringify(await tool.call({ accountId: 'sample' })), /@/);
 });

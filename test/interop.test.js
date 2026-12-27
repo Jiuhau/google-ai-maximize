@@ -105,7 +105,7 @@ test('CLI and MCP share tasks, artifacts and tool preferences', { timeout: 60000
   }
   const blocked = await first.callTool({ name: 'gemini.chat', arguments: { operation: 'new', prompt: 'hello', requestId: 'first' } });
   assert.equal(blocked.isError, true);
-  assert.equal(blocked.content[0].text, '还没登录 Google：跟我说「登录」，或在本机运行 .\\login.cmd');
+  assert.equal(blocked.content[0].text, '还没登录 Google：跟我说「登录」，或在本机运行 gmax login');
   await cli('pool', 'flow', 'off');
   assert.ok(!(await toolNames(first)).includes('flow.image'));
   await cli('pool', 'flow', 'on');
