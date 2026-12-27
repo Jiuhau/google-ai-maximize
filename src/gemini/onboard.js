@@ -5,7 +5,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { assess, acceptanceSchema, acceptanceBinding, effectiveVerified, directAlias, directOperations, directProbeReason } from './access/accounts.js';
+import { assess, automaticSchema, acceptanceSchema, acceptanceBinding, effectiveVerified, directAlias, directOperations, directProbeReason } from './access/accounts.js';
 import { definitions } from './contracts.js';
 import { loadFeatures, probeNativeModes, supportsTransfer } from './features/index.js';
 import { inspectAccount, eligibility } from './provider.js';
@@ -21,7 +21,7 @@ const schema = z.looseObject({
   accounts: z.array(z.looseObject({
     id: alias, browser: z.string().min(1).max(256).refine(v => v.trim() === v && !/\p{Cc}/u.test(v)).optional(),
     profile: z.string().regex(/^\d+$/).optional(), identity: alias,
-    acceptance: acceptanceSchema.optional(), enabled: z.boolean().optional(), verified: z.record(z.string(), z.array(z.string())).optional(),
+    automatic: automaticSchema.optional(), acceptance: acceptanceSchema.optional(), enabled: z.boolean().optional(), verified: z.record(z.string(), z.array(z.string())).optional(),
   }).refine(a => a.transport === 'gemini-webapi'
     ? !a.browser && !a.profile && directAlias.safeParse(a.id).success && digest.safeParse(a.identity).success
     : Boolean(a.browser))),
@@ -262,7 +262,7 @@ function runConnect(home, id) {
   const python = path.join(root, 'direct', '.venv', 'Scripts', 'python.exe');
   if (!fs.existsSync(python)) fail('Python environment missing. Run: uv sync --frozen --project direct --python 3.13');
   // The same proxy default as direct-check.cmd --login.
-  const env = { ...process.env, GAM_HOME: home, GAM_PROXY: process.env.GAM_PROXY || 'http://127.0.0.1:7897',
+  const env = { ...process.env, GAM_HOME: home,
     PYTHONUTF8: '1' };
   return new Promise((resolve, reject) => {
     const child = spawn(python, ['-I', path.join(root, 'direct', 'connect.py'), '--account', id],
@@ -302,7 +302,7 @@ export async function manageAccounts(home, command, { open = openSession, inspec
     return { id, googleTasks: state };
   }
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-  const lockFile = path.join(home, 'instance-lock.sqlite');
+  const lockFile = path.join(home, ['finish-login', 'migrate'].includes(command.action) ? 'account-edit.sqlite' : 'instance-lock.sqlite');
   regularFile(lockFile);
   const lock = new DatabaseSync(lockFile);
   try {
@@ -310,10 +310,56 @@ export async function manageAccounts(home, command, { open = openSession, inspec
     catch { fail('Account management busy. Stop the service or wait for the other command.'); }
     const source = snapshot(filename);
     const data = load(source);
+    if (command.action === 'migrate') {
+      let changed = 0;
+      for (const account of data.accounts) {
+        if (account.transport !== 'gemini-webapi' || account.automatic || !account.enabled) continue;
+        const prior = effectiveVerified(account);
+        // Old releases did not distinguish revoked operations from operations never tried.
+        // Keep every existing choice, including gaps in a partially opened tool.
+        const excluded = Object.keys(account.verified ?? {}).length ? Object.entries(directOperations).flatMap(([name, ops]) =>
+          ops.filter(op => !prior[name]?.includes(op)).map(op => name + '.' + op)) : [];
+        account.automatic = { binding: acceptanceBinding(account, 'direct', 'automatic'), excluded, pendingPools: [] };
+        changed++;
+      }
+      if (changed) {
+        const backup = path.join(home, 'accounts.before-login-' + Date.now() + '.json');
+        fs.writeFileSync(backup, source, { flag: 'wx', mode: 0o600 });
+        save(filename, source, data);
+      }
+      return changed;
+    }
     const { action, id, browser, profile } = command;
     if (!alias.safeParse(id).success) fail('Invalid account alias.');
     const index = data.accounts.findIndex(a => a.id === id);
     let account = data.accounts[index];
+    if (action === 'finish-login') {
+      if (!directAlias.safeParse(id).success || (account && account.transport !== 'gemini-webapi')) fail('账号名不可用，请换一个名字。');
+      const candidate = account ?? { id, transport: 'gemini-webapi', enabled: true };
+      const sample = await observeDirect(home, candidate, directProvider);
+      if (!account) {
+        account = { ...candidate, identity: sample.identity };
+        const blocked = historyReason(home, account);
+        if (blocked) fail(blocked);
+        account.automatic = {
+          binding: acceptanceBinding(account, 'direct', 'automatic'), excluded: [],
+          pendingPools: ['aimode', 'flow', 'flowmusic', 'aistudio'],
+        };
+        data.accounts.push(account);
+        assertUnique(data.accounts);
+        save(filename, source, data);
+      }
+      if (account.enabled) {
+        const pending = account.automatic?.pendingPools ?? [];
+        const before = snapshot(filename);
+        const opened = command.activatePools(pending);
+        if (pending.some(name => opened.includes(name))) {
+          account.automatic.pendingPools = pending.filter(name => !opened.includes(name));
+          save(filename, before, data);
+        }
+      }
+      return status(account, sample, historyReason(home, account));
+    }
     if (['direct-check', 'direct-add', 'direct-verify'].includes(action)) {
       if (!directAlias.safeParse(id).success) fail('Invalid SDK account alias.');
       if (account && (action === 'direct-add' || account.transport !== 'gemini-webapi')) fail('Account alias already exists.');
@@ -388,6 +434,12 @@ export async function manageAccounts(home, command, { open = openSession, inspec
       } else {
         if (account.verified?.[name]) account.verified[name] = account.verified[name].filter(op => op !== operation);
         if (account.acceptance) delete account.acceptance[key];
+      }
+      if (account.automatic) {
+        const excluded = new Set(account.automatic.excluded);
+        if (action === 'revoke') excluded.add(key);
+        else excluded.delete(key);
+        account.automatic.excluded = [...excluded];
       }
       save(filename, source, data);
       return { id, name, operation, acceptance: action === 'accept' ? 'user-registered' : 'revoked' };

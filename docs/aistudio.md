@@ -18,7 +18,7 @@
 
 ## 开通
 
-前提：账号已按 [README](../README.md#登录和开通) 登录、登记并启用。然后由账号本人在本机终端里运行：
+按 [README](../README.md#登录和开通) 登录时，最后可选同意 AI Studio 欢迎页条款。这个步骤只核对条款，不上传文件也不生成。需要另行开通或接受首次上传声明时，账号本人可以运行下面的维护命令。它会上传一个小文件并发送测试消息。
 
 ```powershell
 uv sync --frozen --project direct --python 3.13   # 旧环境要补装 comtypes
@@ -39,7 +39,7 @@ node src/main.js tools --available                # 应看到 aistudio.generate�
 - **日常请求什么都不会替你同意。** 遇到条款或声明就报 `CONSENT_REQUIRED`，错误里写明要跑的命令。
 - Google 登录、密码和验证码始终由本人在专用浏览器里输入，见 README 的登录步骤。
 
-开通成功的账号加进 AI Studio 的账号清单，排在已有账号后面。`aistudio-off` 关闭整个池（清空清单）；临时停用也可以用 `tool <工具名> off` 或 `pool aistudio off`。清单空着时工具不出现在可用清单里。
+开通成功的账号加进 AI Studio 的账号清单，排在已有账号后面。`aistudio-off` 关闭整个池（清空清单）；临时停用也可以用 `tool <工具名> off` 或 `pool aistudio off`。没有登录时仍会列出 MCP 工具，明确关闭后才隐藏。
 
 ## 多个账号
 
@@ -261,7 +261,7 @@ MCP 里的工具名是 `aistudio_image`。字段见[字段表](cli-tools.md#aist
 
 | 错误码 | 含义 |
 | --- | --- |
-| `LOGIN_REQUIRED` | 账号 personal 的 Google 登录失效了，请在本机终端运行 .\login.cmd personal 重新登录（会打开一个专用 Chrome 窗口）。 |
+| `LOGIN_REQUIRED` | 还没登录 Google：跟我说「登录」，或在本机运行 .\login.cmd personal |
 | `CONSENT_REQUIRED`、`VERIFICATION_REQUIRED` | 有条款或上传声明要本人同意（跑[开通命令](#开通)）、要人机验证 |
 | `PERMISSION_DENIED` | 页面提示权限不足（permission denied）。遇到过一次，隔几分钟自己恢复了 |
 | `MODEL_UNAVAILABLE`、`UNSUPPORTED_SETTING` | 页面上用不了这个模型，或模型没有这个设置、声音或 schema 写法 |

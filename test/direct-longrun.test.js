@@ -140,6 +140,7 @@ function fixture(t, world = {}, options = {}) {
   const access = createAccess(home, { probe() { throw new Error('browser'); } }, definitions,
     { loadDirect: async () => direct, longPollMs: 5, ...options });
   const store = createStore(join(home, 'tasks.sqlite'), access.tools);
+  store.setEnabled('tool', 'gemini.podcast', true);
   const tasks = createTasks(store, home, access);
   t.after(async () => {
     tasks.close();

@@ -227,7 +227,7 @@ test('worker rechecks chat binding and reports a changed identity without remote
 test('missing interpreter and dedicated login have distinct safe diagnostics', async t => {
   const { direct, home } = await fixture(t, 'login');
   await assert.rejects(direct.probe(account), error =>
-    error.code === 'LOGIN_REQUIRED' && directDiagnostic(error) === '账号 test-account 的 Google 登录失效了，请在本机终端运行 .\\login.cmd test-account 重新登录（会打开一个专用 Chrome 窗口）。');
+    error.code === 'LOGIN_REQUIRED' && directDiagnostic(error) === '还没登录 Google：跟我说「登录」，或在本机运行 .\\login.cmd test-account');
   const original = process.env.GAM_DIRECT_PYTHON;
   process.env.GAM_DIRECT_PYTHON = join(home, 'missing-python.exe');
   const absent = createDirectProvider(home);

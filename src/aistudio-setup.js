@@ -10,9 +10,9 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 // True once the account can use AI Studio. The script says itself what went wrong.
 export function runStudioSetup(home, id) {
   const python = process.env.GAM_DIRECT_PYTHON || join(root, 'direct', '.venv', 'Scripts', 'python.exe');
-  if (!existsSync(python)) throw new OnboardError('缺少 Python 环境，请运行 uv sync --frozen --project direct --python 3.13。');
+  if (!existsSync(python)) throw new OnboardError('缺少 Python 环境，请在项目目录运行 .\\install.cmd。');
   // The same proxy default as direct-check.cmd --login.
-  const env = { ...process.env, GAM_HOME: resolve(home), GAM_PROXY: process.env.GAM_PROXY || 'http://127.0.0.1:7897', PYTHONUTF8: '1' };
+  const env = { ...process.env, GAM_HOME: resolve(home), PYTHONUTF8: '1' };
   return new Promise((done, reject) => {
     const child = spawn(python, ['-I', join(root, 'direct', 'aistudio_setup.py'), '--account', id], { cwd: root, env, stdio: 'inherit' });
     child.on('error', () => reject(new OnboardError('开通程序没能启动。')));

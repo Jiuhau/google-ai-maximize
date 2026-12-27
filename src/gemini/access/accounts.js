@@ -61,7 +61,7 @@ export function directProbeReason(error, id = error?.accountId) {
     case 'INVALID_PROFILE': return 'INVALID_PROFILE: 专用浏览器目录无效。';
     case 'IDENTITY_MISMATCH': return 'SDK account identity mismatch';
     case 'NOT_INSTALLED':
-    case 'ERR_MODULE_NOT_FOUND': return 'SDK worker or dependency unavailable';
+    case 'ERR_MODULE_NOT_FOUND': return '缺少直连组件，请在项目目录运行 .\\install.cmd。';
     case 'WORKER_TIMEOUT': return 'WORKER_TIMEOUT: 账号检查超时，没有提交任何内容，稍后会自动再查。';
     case 'AMBIGUOUS': return 'AMBIGUOUS: 找到不止一个相同内容的对话，分不清哪个是这次提交。';
     case 'LOOKALIKE': return 'LOOKALIKE: 提交的同一时刻有一个对不上的新对话或新提醒，不能断定没有提交，需要人工核对。';
@@ -103,7 +103,20 @@ export function acceptanceBinding(account, name, op) {
   ])).digest('hex');
 }
 
+export const automaticSchema = z.strictObject({
+  binding: directIdentity,
+  excluded: z.array(z.string()),
+  pendingPools: z.array(z.enum(['aimode', 'flow', 'flowmusic', 'aistudio'])),
+});
+
 export function effectiveVerified(account) {
+  if (account.transport === 'gemini-webapi' && account.automatic) {
+    const { binding, excluded } = account.automatic;
+    if (binding !== acceptanceBinding(account, 'direct', 'automatic')) return {};
+    return Object.fromEntries(Object.entries(directOperations).map(([name, ops]) => [
+      name, ops.filter(op => !excluded.includes(name + '.' + op)),
+    ]).filter(([, ops]) => ops.length));
+  }
   if (account.transport === 'gemini-webapi' && account.acceptance === undefined) return {};
   if (account.acceptance === undefined) return account.verified ?? {};
   if (account.transport && account.transport !== 'browser' && account.transport !== 'gemini-webapi') return {};
@@ -129,6 +142,7 @@ const accountSchema = z.strictObject({
   identity: label,
   enabled: z.boolean().default(false),
   acceptance: acceptanceSchema.optional(),
+  automatic: automaticSchema.optional(),
   verified: z.record(z.string(), z.array(z.string())).default({}),
 }).refine(a => a.transport === 'local'
   ? Boolean(a.endpoint && a.tokenEnv)

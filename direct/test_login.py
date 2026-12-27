@@ -51,6 +51,7 @@ class LoginTests(unittest.TestCase):
         self.console_check = self.enterContext(patch.object(login, "console_input", return_value=True))
         self.enterContext(patch("builtins.input", side_effect=AssertionError("unexpected prompt")))
         self.enterContext(patch.object(browser, "executable", return_value=Path("chrome.exe")))
+        self.completed = self.enterContext(patch.object(login, "complete"))
         self.closed = self.enterContext(patch.object(browser, "require_closed"))
         self.open = self.enterContext(patch.object(browser, "launch"))
         self.wait = self.enterContext(patch("connect.wait_for_owner", side_effect=self.check_locks))
@@ -117,7 +118,7 @@ class LoginTests(unittest.TestCase):
             {"account_info": [{"email": self.address}]}))
         self.assertTrue(self.invoke(), self.console.getvalue())
         self.assertIn(self.address, self.console.getvalue())
-        self.assertIn("aistudio-setup sample", self.console.getvalue())
+        self.completed.assert_called_once_with(unittest.mock.ANY, set(login.pools.LABELS))
         self.open.assert_called_once_with(exe, folder, "--disable-background-mode", browser.GEMINI,
                                           flowmusic_session.PAGE)
         self.collect.assert_awaited_once()
@@ -128,6 +129,18 @@ class LoginTests(unittest.TestCase):
         self.assertTrue(flowmusic_session.load("sample", self.sid))
         self.assertEqual(self.record()["code"], "OK")
         self.assertEqual(self.vault.load()["googleEmailHash"], digest(self.address))
+
+    def test_first_login_defaults_and_optional_terms(self):
+        self.config("accounts", accounts=[])
+        self.config("aistudio", accountIds=[])
+        self.wait.side_effect = None
+        with patch.object(login, "optional_studio", return_value=False) as terms:
+            self.assertTrue(self.invoke())
+        terms.assert_called_once()
+        self.assertEqual(self.completed.call_args.args[0].account, "personal")
+        self.assertEqual(self.completed.call_args.args[1], {"gemini", "flow", "flowmusic", "aimode"})
+        self.assertIn(self.address, self.console.getvalue())
+        self.open.assert_called_once()
 
     def test_non_console_tty_cannot_launch(self):
         self.console_check.return_value = False

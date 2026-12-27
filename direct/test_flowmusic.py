@@ -225,6 +225,11 @@ class RenewalTests(unittest.TestCase):
     def publish(self, *_):
         fsession.save(self.vault.account, self.sid, a_session(time.time() + 3600))
 
+    def test_quota_without_browser_never_launches_one(self):
+        with patch.object(fsession, "from_browser") as opened, self.assertRaises(Failure):
+            flowmusic.handle({"action": "quota", "accountId": "example", "noBrowser": True}, None)
+        opened.assert_not_called()
+
     def test_disk_wins_even_while_another_process_still_holds_the_lock(self):
         with fsession.renewing(self.vault), patch("time.sleep") as pause:
             self.publish()

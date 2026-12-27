@@ -13,11 +13,11 @@
 - **拆音轨不要钱**：实测拆一次余额和用量流水都不动，所以积分不够也照样能拆。
 - 两地都**买不了** Flow Music 的积分包（接口返回 `is_top_up_available_in_region: false`），服务也不买、不升级，没有花钱的路径。
 - 和 `gemini.music`、`aistudio.music` 是三份互不相干的额度。
-- 池默认关。
+- 登录并亲自授权后自动开通。
 
 ## 开通
 
-先按 [README](../README.md#登录和开通) 登录、登记并启用直连账号。用下面的 `flowmusic-on` 把它加入这个池后，在本机终端运行 **`.\login.cmd personal`**（换成自己的别名）。服务可以继续运行。
+按 [README](../README.md#登录和开通) 登录。首次授权并核对积分后会自动加入，下面的命令用于手动调整。
 
 在专用 Chrome 的 Gemini 标签页确认 Google 已登录，然后切到同一窗口自动打开的 flowmusic.app 标签页，点「用 Google 登录」，选同一个账号，通常不用再输密码。首次使用请自行阅读并确认隐私声明和授权。要拿到订阅送的月度积分，需要勾选「查看您的 Google One 会员及福利状态」。服务不会代点。登录成功后关闭整个专用窗口，程序自动读取并核验积分，再保存独立会话。
 
@@ -148,7 +148,7 @@ Flow Music 不是 Google 的 Boq 应用，它有自己的账号：本人用 Goog
 | --- | --- |
 | `CREDITS_EXHAUSTED` | 积分不够一首（5 个）。错误里写着还剩多少；没有发送 |
 | `REMIX_UNAVAILABLE` | 所在地区或这首歌的改编资格受限，发送前拒绝 |
-| `LOGIN_REQUIRED` | 账号 personal 的 Google 登录失效了，请在本机终端运行 .\login.cmd personal 重新登录（会打开一个专用 Chrome 窗口）。 |
+| `LOGIN_REQUIRED` | 还没登录 Google：跟我说「登录」，或在本机运行 .\login.cmd personal |
 | `NO_SONG` | Flow Music 回了话却没有生成（例如反问风格）。错误里带它说的原话 |
 | `GENERATION_FAILED` | Flow Music 明确说这次没做出来，带它给的原因 |
 | `REPLY_TIMEOUT` | 已发出，到时限还没生成完。错误里带歌曲编号或对话编号，用 `get` 取回 |

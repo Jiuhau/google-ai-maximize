@@ -14,7 +14,7 @@
 
 ## 开通
 
-新安装时账号清单是空的，工具不出现在可用清单里。账号按 [README](../README.md#登录和开通) 登录、登记并启用后：
+新安装即可在 MCP 看到工具。按 [README](../README.md#登录和开通) 登录后自动启用，下面的命令用于手动调整。
 
 ```powershell
 node src/accounts-cli.js aimode-on personal                      # 换成自己的账号别名，服务运行时也能执行
@@ -101,7 +101,7 @@ node src/accounts-cli.js aimode-off                              # 清空清单�
 | `MODEL_UNAVAILABLE` | 菜单里没有这个模型、点不上，或发送前核对不上；没有发送 |
 | `VERIFICATION_REQUIRED` | 人机验证或 unusual traffic，[整池暂停](#人机验证和暂停) |
 | `QUOTA_EXHAUSTED` | 额度用完或被限速。同时还有半截回答时错误里带 `partial`，不换号，账号短时避让 |
-| `LOGIN_REQUIRED` | 账号 personal 的 Google 登录失效了，请在本机终端运行 .\login.cmd personal 重新登录（会打开一个专用 Chrome 窗口）。 页面看不到已登录账号时不发送。 |
+| `LOGIN_REQUIRED` | 还没登录 Google：跟我说「登录」，或在本机运行 .\login.cmd personal 页面看不到已登录账号时不发送。 |
 | `CONSENT_REQUIRED` | 出现“开启个性化智能服务”授权页（按两个按钮认）或其他要本人同意的页面，服务不点任何按钮。见下 |
 | `SEARCH_UNANSWERED` | 回答位置是一句出错提示，或回复区域没有文字。提示原文在错误信息里 |
 | `REPLY_TIMEOUT` | 发出后 3 分钟还没出现回答下方的工具条。那时回答位置上的话在错误信息里（最多 200 字） |

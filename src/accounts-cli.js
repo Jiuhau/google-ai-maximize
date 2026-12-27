@@ -1,3 +1,5 @@
+import { rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
@@ -144,21 +146,28 @@ export async function runAccountsCli(args, {
       stdout(JSON.stringify(change ? setAutoCleanup(home, change) : autoCleanupStatus(home), null, 2));
       return 0;
     }
+    const poolResult = value => {
+      const [pool, action] = command.action.split('-');
+      const marker = join(home, pool + '.off');
+      if (action === 'off') writeFileSync(marker, '');
+      if (action === 'on' || action === 'setup') rmSync(marker, { force: true });
+      stdout(JSON.stringify(value, null, 2));
+    };
     if (command.action.startsWith('aimode-')) {
       const [pause, rest] = ['pause-minutes', 'rest-minutes'].map(name => command[name] && Number(command[name]));
-      stdout(JSON.stringify(manageAiMode(home, command.action, command.ids, pause, rest), null, 2));
+      poolResult(manageAiMode(home, command.action, command.ids, pause, rest));
       return 0;
     }
     if (command.action.startsWith('flowmusic-')) {
-      stdout(JSON.stringify(manageFlowMusic(home, command.action, command.ids), null, 2));
+      poolResult(manageFlowMusic(home, command.action, command.ids));
       return 0;
     }
     if (command.action.startsWith('flow-')) {
-      stdout(JSON.stringify(manageFlow(home, command.action, command.ids), null, 2));
+      poolResult(manageFlow(home, command.action, command.ids));
       return 0;
     }
     if (command.action.startsWith('aistudio-')) {
-      stdout(JSON.stringify(await manageStudio(home, command.action, command.ids, setupStudio), null, 2));
+      poolResult(await manageStudio(home, command.action, command.ids, setupStudio));
       return 0;
     }
     stdout(JSON.stringify(await manageAccounts(home, command,

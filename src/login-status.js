@@ -3,8 +3,8 @@ import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 export function loginMessage(id) {
-  const alias = typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id) ? id : '<别名>';
-  return '账号 ' + alias + ' 的 Google 登录失效了，请在本机终端运行 .\\login.cmd ' + alias + ' 重新登录（会打开一个专用 Chrome 窗口）。';
+  const alias = typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id) ? ' ' + id : '';
+  return '还没登录 Google：跟我说「登录」，或在本机运行 .\\login.cmd' + alias;
 }
 
 const checkpoint = (home, id) => join(home, 'direct', createHash('sha256').update(id).digest('hex') + '.login.json');

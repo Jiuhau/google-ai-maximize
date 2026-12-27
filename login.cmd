@@ -2,10 +2,10 @@
 setlocal
 cd /d "%~dp0"
 chcp 65001 >nul
-if not defined GAM_PROXY set "GAM_PROXY=http://127.0.0.1:7897"
-if not exist "direct\.venv\Scripts\python.exe" (
-  echo Google AI Maximize 登录 Google 需要项目 Python 环境，请先按 README 完成安装。[NOT_INSTALLED]
+where node.exe >nul 2>nul
+if errorlevel 1 (
+  echo 未安装 Node.js，请先运行 .\install.cmd 查看安装命令。
   exit /b 1
 )
-"direct\.venv\Scripts\python.exe" -I direct\login.py -- %*
+node src\main.js login %*
 exit /b %errorlevel%

@@ -1,6 +1,14 @@
 # Stdio MCP 转接
 
-在 Windows 上使用 Node.js 24.14 或更新版本。在项目目录执行 `npm ci`，通过 `npm start` 启动本地服务。支持 stdio 的 MCP 客户端可以运行仓库内的转接入口。
+推荐从项目根目录运行 `.\install.cmd`。新开会话即可发现工具，未登录时也能列出。仅在用户明确要登录时调用 `account_login`（HTTP 名为 `account.login`）。桥接支持 `prompts/list` 和 `prompts/get`，读取 `login` 只返回提示文字。AI 随后调用工具才会打开窗口。普通工具报错不会触发登录。
+
+| 客户端 | 对话框里输入 |
+| --- | --- |
+| [Claude Code](https://code.claude.com/docs/en/mcp#use-mcp-prompts-as-commands) | `/mcp__google_ai_maximize__login` 或 `/google_ai_maximize:login`。也可以用 `! gmax login` 直接运行命令 |
+| [Codex](https://developers.openai.com/codex/cli/slash-commands) | 输入「登录」或「用 google_ai_maximize 登录 personal」。官方命令清单没有从 MCP 提示词生成的斜杠入口，`/mcp login` 处理的是服务器认证 |
+| [VS Code](https://code.visualstudio.com/api/extension-guides/ai/mcp) | Local 会话输入 `/mcp.google_ai_maximize.login`。Copilot 会话没有这个提示词选择器，直接说「登录」 |
+
+以上命令按服务名 `google_ai_maximize` 编写。其他客户端可在普通终端输入 `gmax login`。安装器默认只登记找到的 Claude Code 和 Codex。
 
 客户端配置见 [README](../README.md#用-mcp)。
 

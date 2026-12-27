@@ -9,13 +9,13 @@ import { dataHome } from './data-home.js';
 
 const requestLimit = 1024 * 1024;
 const responseLimit = 4 * 1024 * 1024;
-const unavailable = 'Google AI Maximize unavailable. Check local service status.';
+const unavailable = 'Google AI Maximize 服务未连接，请在项目目录运行 .\\install.cmd，再重新连接 MCP。';
 const methods = new Set([
   'initialize', 'notifications/initialized', 'ping', 'tools/list', 'tools/call',
-  'resources/list', 'resources/templates/list', 'resources/read',
+  'prompts/list', 'prompts/get', 'resources/list', 'resources/templates/list', 'resources/read',
 ]);
 
-async function readConnection(file) {
+export async function readConnection(file) {
   const handle = await open(file, 'r');
   let connection;
   try {
@@ -35,7 +35,7 @@ async function readConnection(file) {
   return { port: Number(match[1]), token };
 }
 
-async function forward(connection, message, version, signal = AbortSignal.timeout(10000)) {
+export async function forward(connection, message, version, signal = AbortSignal.timeout(10000)) {
   const data = JSON.stringify(message);
   const length = Buffer.byteLength(data);
   if (length > requestLimit) throw Error();

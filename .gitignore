@@ -1,4 +1,6 @@
 node_modules/
+.rehearsal/
+.gam-zip
 .worktrees/
 .env*
 *.log

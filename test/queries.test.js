@@ -337,14 +337,14 @@ test('the stdio bridge offers both lookups under their underscore names', async 
 
 test('every pool reports the same local login command and drops old failures after login', async t => {
   const f = await fixture(t, { signedOut: true });
-  const reason = 'LOGIN_REQUIRED: 账号 a 的 Google 登录失效了，请在本机终端运行 .\\login.cmd a 重新登录（会打开一个专用 Chrome 窗口）。';
+  const reason = 'LOGIN_REQUIRED: 还没登录 Google：跟我说「登录」，或在本机运行 .\\login.cmd a';
   for (const [name, input] of [['aistudio.generate', { prompt: '写' }], ['aimode.search', { query: '查' }]]) {
     const task = await f.finished(await f.tasks.submit(name, { ...input, requestId: name }));
     assert.ok(task.error.startsWith(reason), task.error);
     assert.doesNotMatch(task.error, /private detail/);
   }
   const before = await f.call('quota.status', { accountId: 'a' });
-  for (const pool of Object.values(before.pools)) assert.equal(pool.accounts[0].reason, reason);
+  for (const pool of Object.values(before.pools)) assert.equal(pool.accounts[0].reason, reason.slice('LOGIN_REQUIRED: '.length));
   f.signIn();
   mkdirSync(join(f.home, 'direct'), { recursive: true });
   const file = join(f.home, 'direct', createHash('sha256').update('a').digest('hex') + '.login.json');

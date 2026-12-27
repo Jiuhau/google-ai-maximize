@@ -44,7 +44,7 @@ export function createStore(filename, tools) {
   `);
 
   function isEnabled(kind, id) {
-    return readPreference.get(kind, id)?.enabled !== 0;
+    return (readPreference.get(kind, id)?.enabled ?? Number(id !== 'gemini.podcast')) !== 0;
   }
 
   function isToolEnabled(tool) {

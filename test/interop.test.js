@@ -15,7 +15,7 @@ const main = fileURLToPath(new URL('../src/main.js', import.meta.url));
 const exec = promisify(execFile);
 const requestOptions = { timeout: 5000 };
 // Listed whatever the pool and tool switches say.
-const lookups = ['task.get', 'quota.status'];
+const lookups = ['task.get', 'quota.status', 'account.login'];
 
 async function waitFor(description, read, timeout = 10000) {
   const deadline = Date.now() + timeout;
@@ -29,7 +29,7 @@ async function waitFor(description, read, timeout = 10000) {
 
 test('CLI and MCP share tasks, artifacts and tool preferences', { timeout: 60000 }, async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'gam-interop-'));
-  const env = { ...process.env, GAM_HOME: home };
+  const env = { ...process.env, GAM_HOME: home, GAM_LOGIN_REHEARSAL: '1' };
   const clients = new Set();
   const server = spawn(process.execPath, [main, 'serve'], {
     env, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
@@ -88,7 +88,27 @@ test('CLI and MCP share tasks, artifacts and tool preferences', { timeout: 60000
   }
 
   const first = await connect();
-  assert.deepEqual(await toolNames(first), ['test.echo', ...lookups]);
+  const initial = await toolNames(first);
+  assert.equal(initial.length, 29);
+  for (const name of ['gemini.chat', 'flow.image', 'flowmusic.song', 'aistudio.generate', 'aimode.search', ...lookups]) {
+    assert.ok(initial.includes(name), name);
+  }
+  assert.ok(!initial.includes('gemini.podcast'));
+  assert.deepEqual((await first.listPrompts()).prompts.map(p => p.name), ['login']);
+  assert.match((await first.getPrompt({ name: 'login' })).messages[0].content.text, /account_login/);
+  const login = await first.callTool({ name: 'account.login', arguments: {} });
+  assert.equal(login.content[0].text, '演练模式，未打开登录窗口。本机账号名为 personal。');
+  for (const name of ['gemini.chat', 'flow.image', 'flowmusic.song', 'aistudio.generate', 'aimode.search']) {
+    const empty = await first.callTool({ name, arguments: {} });
+    assert.equal(empty.isError, true);
+    assert.match(empty.content[0].text, /^还没登录 Google/);
+  }
+  const blocked = await first.callTool({ name: 'gemini.chat', arguments: { operation: 'new', prompt: 'hello', requestId: 'first' } });
+  assert.equal(blocked.isError, true);
+  assert.equal(blocked.content[0].text, '还没登录 Google：跟我说「登录」，或在本机运行 .\\login.cmd');
+  await cli('pool', 'flow', 'off');
+  assert.ok(!(await toolNames(first)).includes('flow.image'));
+  await cli('pool', 'flow', 'on');
 
   const text = '跨接口验证 — Hello 👋';
   const call = await first.callTool({
@@ -125,7 +145,7 @@ test('CLI and MCP share tasks, artifacts and tool preferences', { timeout: 60000
   assert.equal(looked.content[0].text, resource.contents[0].text);
 
   async function assertUnavailable() {
-    assert.deepEqual(await toolNames(second), lookups);
+    assert.deepEqual(await toolNames(second), initial.filter(name => name !== 'test.echo'));
     await assert.rejects(cli('run', 'test.echo', JSON.stringify({ text: 'disabled' })), error => {
       assert.equal(error.code, 1);
       assert.equal(error.stdout, '');
@@ -143,7 +163,7 @@ test('CLI and MCP share tasks, artifacts and tool preferences', { timeout: 60000
   await cli('pool', 'test', 'off');
   await assertUnavailable();
   await cli('pool', 'test', 'on');
-  assert.deepEqual(await toolNames(second), ['test.echo', ...lookups]);
+  assert.deepEqual(await toolNames(second), initial);
 
   await cli('tool', 'test.echo', 'off');
   await assertUnavailable();
@@ -157,7 +177,7 @@ test('CLI and MCP share tasks, artifacts and tool preferences', { timeout: 60000
   assert.equal(echo.effective, false);
 
   await cli('tool', 'test.echo', 'on');
-  assert.deepEqual(await toolNames(second), ['test.echo', ...lookups]);
+  assert.deepEqual(await toolNames(second), initial);
   const listed = await cli('list');
   assert.deepEqual(listed.tasks.map(({ id, tool, status }) => ({ id, tool, status })),
     [{ id: completed.id, tool: 'test.echo', status: 'succeeded' }]);
