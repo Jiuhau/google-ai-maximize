@@ -17,7 +17,7 @@ _LIST = "请用原账号和原笔记本调用 notebook.studio list 核对，勿�
 
 
 def _id(value):
-    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value)
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,256}", value)
 
 
 def _error(ids, code, message, state="unknown"):
@@ -26,11 +26,16 @@ def _error(ids, code, message, state="unknown"):
     return exc
 
 
-def _options(request):
-    lang = request.get("language", "zh_Hans")
-    code = _LANGUAGES.get(lang.replace("-", "_").casefold()) if isinstance(lang, str) else None
+def normalize_language(value):
+    """Return the same provider code for quota checks and generation."""
+    code = _LANGUAGES.get(value.replace("-", "_").casefold()) if isinstance(value, str) else None
     if not code:
         raise Failure("INVALID_REQUEST", "不支持该语言，请使用 NotebookLM 语言代码，例如 zh_Hans。")
+    return code
+
+
+def _options(request):
+    code = normalize_language(request.get("language", "zh_Hans"))
     instructions = request.get("instructions")
     if "instructions" in request and not valid(instructions):
         raise Failure("INVALID_REQUEST", "请提供非空的资料讲解或幻灯片要求。")
@@ -144,6 +149,7 @@ async def execute(client, request, announce):
         raise _error(ids, "GENERATION_FAILED", "生成失败，请在原笔记本检查来源和用量。", "completed")
     if stage:
         try:
+            announce(**ids, ready=True)
             item["file"] = await download(client.artifacts, stage, notebook, ids["artifactId"], item["kind"])
         except Exception:
             raise _error(ids, "DOWNLOAD_FAILED", "作品已完成，下载或文件格式校验失败。" + _GET, "completed") from None

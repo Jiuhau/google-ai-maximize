@@ -57,9 +57,9 @@ class Studio(unittest.IsolatedAsyncioTestCase):
         self.content = mp4()
 
         async def rpc(method, params, **kwargs):
-            self.assertEqual(params[1], "book")
+            self.assertEqual(params[1], self.client.notebooks.get.return_value.id)
             if method.value == "R7cb6c":
-                self.events.assert_called_once_with(notebookId="book")
+                self.events.assert_called_once_with(notebookId=params[1])
                 return self.receipt
             self.assertEqual(method.value, "gArtLc")
             return [self.rows]
@@ -138,6 +138,37 @@ class Studio(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["file"]["mimeType"], "audio/wav")
         self.assertEqual(self.assets.download_url.call_args.args[0], URL + "fallback")
 
+    async def test_object_id_limits(self):
+        book, source, artifact = ("b" * 256, "s" * 256, "a" * 256)
+        self.client.notebooks.get.return_value.id = book
+        self.client.sources.list.return_value = [SimpleNamespace(id=source, is_ready=True)]
+        self.receipt[0][0] = self.rows[0][0] = artifact
+        err = await self.error("NOT_READY", "unknown", "studioAudio", notebookId=book, sourceIds=[source])
+        self.assertEqual(err["artifactId"], artifact)
+        result = await self.run_action(notebookId=book, artifactId=artifact, download=False)
+        self.assertEqual(result["artifactId"], artifact)
+
+    async def test_reject_oversized_ids(self):
+        oversized = "x" * 257
+        await self.error("INVALID_REQUEST", "notStarted", notebookId=oversized)
+        await self.error("INVALID_REQUEST", "notStarted", artifactId=oversized)
+        await self.error("INVALID_REQUEST", "notStarted", "studioSlides", sourceIds=[oversized])
+        self.events.assert_not_called()
+        self.rpc.rpc_call.assert_not_called()
+        self.receipt[0][0] = oversized
+        err = await self.error("SUBMISSION_UNKNOWN", "unknown", "studioAudio")
+        self.assertNotIn("artifactId", err)
+
+    async def test_language_normalization(self):
+        for value, code in (("zh-CN", "zh_Hans"), ("zh_Hans", "zh_Hans"), ("ja", "ja"), ("pt_BR", "pt_BR")):
+            self.assertEqual(notebook_studio.normalize_language(value), code)
+        for invalid in ("unsupported", "", None, 1):
+            await self.error("INVALID_REQUEST", "notStarted", "studioAudio", language=invalid)
+        self.events.assert_not_called()
+        self.rpc.rpc_call.assert_not_called()
+        await self.error("NOT_READY", "unknown", "studioAudio", language="zh-CN")
+        self.assertEqual(self.rpc.rpc_call.call_args.args[1][2][6][1][4], "zh_Hans")
+
     async def test_invalid_before_write(self):
         for fields in (dict(notebookId="../book"), dict(sourceIds=[]), dict(waitSeconds=True),
                        dict(waitSeconds=901), dict(waitSeconds=-1), dict(instructions=" "),
@@ -215,6 +246,28 @@ class Studio(unittest.IsolatedAsyncioTestCase):
             err = await self.error("DOWNLOAD_FAILED", "completed", artifactId=artifact)
             self.assertEqual(err["artifactId"], artifact)
             self.assertFalse(list(self.stage.iterdir()))
+        self.events.reset_mock()
         self.assets.download_url.side_effect = TimeoutError(URL)
         await self.error("DOWNLOAD_FAILED", "completed", "studioAudio", waitSeconds=1)
         self.assertFalse(list(self.stage.iterdir()))
+        self.assertEqual(self.events.call_args_list, [
+            call(notebookId="book"), call(notebookId="book", artifactId="talk"),
+            call(notebookId="book", artifactId="talk", ready=True),
+        ])
+
+    async def test_get_ready_before_interrupted_download(self):
+        async def interrupt(*args):
+            self.events.assert_called_once_with(notebookId="book", artifactId="talk", ready=True)
+            raise asyncio.CancelledError
+
+        with patch.object(notebook_studio, "download", side_effect=interrupt):
+            with self.assertRaises(asyncio.CancelledError):
+                await self.run_action()
+        self.events.assert_called_once_with(notebookId="book", artifactId="talk", ready=True)
+        self.assertFalse(list(self.stage.iterdir()))
+
+    async def test_get_download_failure_has_ready_evidence(self):
+        self.assets.download_url.side_effect = TimeoutError(URL)
+        err = await self.error("DOWNLOAD_FAILED", "completed", artifactId="deck")
+        self.assertEqual(err["artifactId"], "deck")
+        self.events.assert_called_once_with(notebookId="book", artifactId="deck", ready=True)
