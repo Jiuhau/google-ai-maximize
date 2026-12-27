@@ -220,6 +220,8 @@ async def run(request, send=emit):
     progress = None
     try:
         action = validate(request)
+        request = request.copy()
+        expected_identity = request.pop("expectedIdentity", None)
         vault = Vault(request.get("accountId"))
         progress = Progress(request, send)
         if action == "sourceUrl":
@@ -227,7 +229,7 @@ async def run(request, send=emit):
         for cached in (True, False):
             boundary = None
             try:
-                auth = await credentials(vault, cached)
+                auth = await credentials(vault, cached, expected_identity)
                 boundary = Boundary(action, progress.announce, auth, request.get("notebookId"))
                 with boundary.install(), bind_sources(request.get("notebookId")):
                     async with client_for(auth) as client:
@@ -242,9 +244,11 @@ async def run(request, send=emit):
                 encode(response)
                 return response
             except Exception as exc:
+                # A transport denial is terminal, even if the SDK wrapped it
+                # as a download failure. Progress determines remote completion.
+                if boundary and boundary.failure:
+                    raise boundary.failure from None
                 error = failure(exc)
-                if boundary and boundary.failure and error.error["remoteState"] != "completed":
-                    error = boundary.failure
                 code = error.error["code"]
                 if (cached and not request.get("noBrowser") and not progress.submitted
                         and (code == "SESSION_EXPIRED" or (action not in WRITES and code == "LOGIN_REQUIRED"))):
