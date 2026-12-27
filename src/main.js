@@ -161,6 +161,16 @@ try {
   const args = process.argv.slice(2);
   if (args[0] === 'serve') {
     await serve();
+  } else if (['accounts', 'doctor', 'alias'].includes(args[0])) {
+    // Node 24 emits this warning at the first SQLite import, including transitive imports.
+    const emit = process.emitWarning;
+    process.emitWarning = function (warning, type, ...rest) {
+      if (type === 'ExperimentalWarning' && warning === 'SQLite is an experimental feature and might change at any time') return;
+      return emit.call(this, warning, type, ...rest);
+    };
+    try { await import('node:sqlite'); }
+    finally { process.emitWarning = emit; }
+    await runCli(args);
   } else {
     await runCli(args);
   }

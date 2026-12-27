@@ -20,8 +20,8 @@ import { createFlowTools } from '../src/flow.js';
 const main = fileURLToPath(new URL('../src/main.js', import.meta.url));
 const token = 'test-secret-credential';
 
-async function invoke(home, argv, input = '') {
-  const child = spawn(process.execPath, [main, ...argv], {
+async function invoke(home, argv, input = '', flags = []) {
+  const child = spawn(process.execPath, [...flags, main, ...argv], {
     env: { ...process.env, GAM_HOME: home }, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
   });
   let stdout = '';
@@ -268,4 +268,29 @@ test('a queued task says which task holds its account, to HTTP, CLI and MCP read
   assert.match(tasks.getTask(third.id).queueReason, new RegExp(second.id));
   assert.equal(tasks.cancel(third.id).queueReason, undefined);
   assert.equal(store.get(third.id).queueReason, undefined);
+});
+
+test('local account commands omit only the SQLite warning and doctor explains the saved session', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'gam-local-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const id = 'fake-a';
+  await writeFile(path.join(home, 'accounts.json'), JSON.stringify({ accounts: [
+    { id, enabled: true, identity: 'a'.repeat(64), transport: 'gemini-webapi' },
+  ] }));
+  await writeFile(path.join(home, 'aimode.json'), JSON.stringify({ accountIds: [id] }));
+  await writeFile(path.join(home, 'login-alerts.json'), JSON.stringify([
+    { accountId: id, pool: 'aimode', state: 'refreshNeeded', checkedAt: new Date().toISOString() },
+  ]));
+  const db = createStore(path.join(home, 'tasks.sqlite'), []);
+  db.close();
+  for (const args of [['accounts'], ['alias', id, '示例甲'], ['doctor']]) {
+    const result = await invoke(home, args, '', ['--import=data:text/javascript,process.emitWarning("example","ExperimentalWarning")']);
+    assert.equal(result.code, 0);
+    assert.match(result.stderr, /ExperimentalWarning: example/);
+    assert.doesNotMatch(result.stderr, /SQLite is an experimental feature/);
+    if (args[0] === 'doctor') {
+      assert.match(result.stdout, /示例甲 · AI Mode · 本机保存的会话需要刷新/);
+      assert.doesNotMatch(result.stdout, /AI Mode · .*当前可用性未知/);
+    }
+  }
 });

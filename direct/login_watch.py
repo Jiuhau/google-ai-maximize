@@ -20,17 +20,17 @@ from vault import Vault, digest, session_set, split_key
 def google_status(pool, response, expected):
     location = urlsplit(response.headers.get("location", ""))
     if response.status_code in (301, 302, 303, 307, 308) and location.hostname == "accounts.google.com":
-        if pool == "flow" and re.search(r"/(?:challenge|error|captcha)(?:/|$)", location.path, re.I):
+        if re.search(r"/(?:challenge|error|captcha)(?:/|$)", location.path, re.I):
             return "unknown"
         if re.search(r"/(?:ServiceLogin|signin)(?:/|$)", location.path, re.I):
-            return "loginRequired"
+            return "refreshNeeded"
     if response.status_code != 200:
         return "unknown"
     if pool == "aimode":
         try:
             aimode_read.parse_list(response.text)
         except aimode_read.Stale:
-            return "loginRequired"
+            return "refreshNeeded"
         return "ok"
     body = response.text
     if pool == "flow" and re.search(

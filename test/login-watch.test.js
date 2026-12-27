@@ -16,7 +16,7 @@ function setup(t) {
   const pools = ['gemini', 'aistudio', 'flowmusic', 'flow', 'aimode'].map(id => ({ id, enabled: id !== 'aimode' }));
   const store = {
     describe: () => ({ pools, tools: pools.map(({ id }) => ({ pool: id, id, effective: true })) }),
-    getTool: id => ({ poolAccounts: () => id === 'aistudio' ? tracker.report(accounts) : accounts }),
+    getTool: id => ({ poolAccounts: () => ['aistudio', 'aimode'].includes(id) ? tracker.report(accounts) : accounts }),
   };
   const gemini = { dedicated: id => id === 'fake-a' };
   const messages = [];
@@ -25,7 +25,7 @@ function setup(t) {
     t.after(() => watch.close());
     return watch;
   };
-  return { home, store, gemini, tracker, messages, start };
+  return { home, store, gemini, tracker, messages, start, pools };
 }
 
 test('login watch persists, deduplicates and recovers only with fresh evidence', async t => {
@@ -55,7 +55,7 @@ test('login watch persists, deduplicates and recovers only with fresh evidence',
   assert.match(messages[1], /恢复/);
   value = undefined;
   await watch.check();
-  assert.equal(watch.list('fake-a').find(row => row.pool === 'gemini').state, 'unknown');
+  assert.equal(watch.list('fake-a').find(row => row.pool === 'gemini').state, 'ok');
   assert.equal(messages.length, 2);
   assert.ok(messages.every(m => !m.includes('fake-a')));
 });
@@ -135,4 +135,38 @@ test('quota and doctor match saved notices by original ID and pool after a local
   assert.match(text, /示例甲 · AI Studio · .*登录失效/);
   assert.match(text, /示例甲 · Flow · .*无法确认/);
   assert.doesNotMatch(text, /fake-a|fake-b/);
+});
+
+test('saved AI Mode session can expire without a login alert, including after upgrade', async t => {
+  const { home, start, tracker, messages, pools } = setup(t);
+  pools.forEach(pool => { pool.enabled = pool.id === 'aimode'; });
+  const old = { accountId: 'fake-a', pool: 'aimode', state: 'loginRequired', checkedAt: new Date().toISOString() };
+  writeFileSync(join(home, 'login-alerts.json'), JSON.stringify([old]));
+  assert.equal(loginNotices(home)[0].state, 'unknown');
+  let value = 'refreshNeeded';
+  const read = async () => ({ aimode: value });
+  const watch = start(read);
+  await watch.check();
+  await watch.check();
+  const [notice] = watch.list();
+  assert.equal(notice.state, 'refreshNeeded');
+  assert.equal(notice.message, '本机保存的会话需要刷新，下次使用自动检查，暂时不用重新登录');
+  assert.deepEqual(messages, []);
+  value = 'unknown';
+  await watch.check();
+  assert.deepEqual(watch.list(), [notice]);
+  value = 'refreshNeeded';
+  await assert.rejects(tracker.track('fake-a', Promise.reject(Object.assign(new Error(), { code: 'LOGIN_REQUIRED' }))));
+  await watch.check();
+  watch.close();
+  const restarted = start(read);
+  await restarted.check();
+  assert.equal(restarted.list()[0].state, 'loginRequired');
+  assert.equal(messages.length, 1);
+  await tracker.track('fake-a', Promise.resolve({}));
+  await restarted.check();
+  assert.equal(restarted.list()[0].state, 'ok');
+  assert.match(messages[1], /恢复/);
+  await restarted.check();
+  assert.equal(messages.length, 2);
 });
