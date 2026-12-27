@@ -85,7 +85,7 @@ export async function diagnose(home, { ping = heartbeat, env = process.env,
   for (const row of direct) {
     const state = localLoginState(home, row);
     const name = row.displayName ?? row.id;
-    notes.push(name + ' · ' + state + (/未完成|需要登录/.test(state) ? '，需要登录时运行 gmax login ' + name : ''));
+    notes.push(name + ' · 本机登录记录 · ' + state + (/未完成|需要登录/.test(state) ? '，需要登录时运行 gmax login ' + name : ''));
   }
   const notices = loginNotices(home);
   for (const row of direct) {
@@ -114,7 +114,13 @@ export async function diagnose(home, { ping = heartbeat, env = process.env,
           availability = pause ? pause.reason : '整池暂停，请稍后再查';
         }
         else if (rows.every(row => !row.enabled || row.quotaExhausted)) availability = '额度已用完，请等恢复';
-        else availability = '本机已配置，当前可用性未知';
+        else {
+          const checked = rows.filter(row => row.enabled).map(row =>
+            notices.find(notice => notice.pool === id && notice.accountId === row.id));
+          availability = checked.every(notice => notice && notice.state !== 'unknown')
+            ? '本机已配置，登录情况见上方，额度和服务状态以使用时为准'
+            : '本机已配置，当前可用性未知';
+        }
       }
     } catch { availability = '状态未知，请检查池配置和读取权限'; }
     notes.push(label + ' · ' + toggle + ' · ' + availability);

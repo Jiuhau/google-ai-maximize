@@ -10,6 +10,7 @@ const filename = home => join(home, 'login-alerts.json');
 const key = (pool, id) => JSON.stringify([pool, id]);
 const messages = {
   loginRequired: '上次确认登录失效，尚未确认恢复。请跟我说「登录」，或运行 gmax login。',
+  refreshNeeded: '本机保存的会话需要刷新，下次使用自动检查，暂时不用重新登录',
   unknown: '无法确认登录状态。下次使用时会再检查。',
   ok: '检查时登录有效。',
 };
@@ -21,8 +22,12 @@ export function loginNotices(home, accountId) {
       && typeof row.accountId === 'string' && (!accountId || row.accountId === accountId)
       && Number.isFinite(Date.parse(row.checkedAt))).map(row => {
       const { pool, accountId, checkedAt } = row;
-      const state = row.state === 'ok' && (Date.now() - Date.parse(checkedAt) > 2 * period
-        || loginTime(home, accountId) > Date.parse(checkedAt)) ? 'unknown' : row.state;
+      // Legacy alerts mixed saved-session failures with worker failures.
+      const ambiguous = row.state === 'loginRequired' && row.confirmed !== true
+        && ['aimode', 'flow', 'gemini'].includes(pool);
+      const expired = row.state !== 'loginRequired' && (Date.now() - Date.parse(checkedAt) > 2 * period
+        || loginTime(home, accountId) > Date.parse(checkedAt));
+      const state = ambiguous || expired ? 'unknown' : row.state;
       return { pool, accountId, state, checkedAt, message: messages[state] };
     });
   } catch { return []; }
@@ -67,6 +72,7 @@ export function watchLogins(home, store, gemini, {
   notify = message => console.error(message), read = probe, intervalMs = period,
 } = {}) {
   let previous = new Map(loginNotices(home).map(row => [key(row.pool, row.accountId), row]));
+  const consumed = new WeakSet();
   const lifetime = new AbortController();
   let running = false;
   async function check() {
@@ -75,6 +81,7 @@ export function watchLogins(home, store, gemini, {
     try {
       const next = new Map();
       const changes = [];
+      const receipts = [];
       for (const [accountId, observations] of accounts(home, store, gemini)) {
         const active = [...observations.keys()].filter(pool => pool !== 'aistudio');
         const stamp = loginTime(home, accountId);
@@ -88,13 +95,18 @@ export function watchLogins(home, store, gemini, {
           const id = key(pool, accountId);
           const last = previous.get(id);
           let state = result?.[pool];
-          if (!['ok', 'loginRequired'].includes(state)) {
-            // A worker receipt is evidence once, never a permanent green light.
-            state = seen && seen.at > (Date.parse(last?.checkedAt) || 0) && Date.now() - seen.at < 2 * period
-              ? seen.state : 'unknown';
+          // The worker sees the outcome of automatic retries, unlike the saved-session probe.
+          const fresh = seen && !consumed.has(seen) && seen.at >= (Date.parse(last?.checkedAt) || 0)
+            && Date.now() - seen.at < 2 * period;
+          if (fresh) {
+            state = seen.state;
+            receipts.push(seen);
           }
-          if (stamp !== loginTime(home, accountId)) state = 'unknown';
-          if (state === 'unknown' && last?.state === 'loginRequired') {
+          if (stamp !== loginTime(home, accountId) || !['ok', 'loginRequired', 'refreshNeeded'].includes(state)) {
+            state = 'unknown';
+          }
+          const keepFailure = last?.state === 'loginRequired' && ['unknown', 'refreshNeeded'].includes(state);
+          if (keepFailure || (last && state === 'unknown' && pool !== 'aistudio')) {
             next.set(id, last);
             continue;
           }
@@ -104,9 +116,12 @@ export function watchLogins(home, store, gemini, {
         }
       }
       const file = filename(home);
-      writeFileSync(file + '.tmp', JSON.stringify([...next.values()]), { mode: 0o600 });
+      const saved = [...next.values()].map(({ pool, accountId, state, checkedAt }) =>
+        ({ pool, accountId, state, checkedAt, ...(state === 'loginRequired' && { confirmed: true }) }));
+      writeFileSync(file + '.tmp', JSON.stringify(saved), { mode: 0o600 });
       renameSync(file + '.tmp', file);
       previous = next;
+      receipts.forEach(seen => consumed.add(seen));
       changes.forEach(message => notify(message));
     } catch { /* Preserve the last complete reading on configuration or storage failure. */ }
     finally { running = false; }
