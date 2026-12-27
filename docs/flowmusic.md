@@ -161,7 +161,9 @@ Flow Music 不是 Google 的 Boq 应用，它有自己的账号：本人用 Goog
 | `RATE_LIMITED` | Flow Music 暂时限流（HTTP 429） |
 | `READ_FAILED` | 网络错误、超时或 Flow Music 返回 5xx，可以再试 |
 | `API_CHANGED` | 接口回复和预期不一样，可能改版了 |
-| `BINDING_CHANGED` | Flow Music 邮箱缺失或不匹配，请本人重新登录并选择与 Google 相同的账号 |
+| `GOOGLE_EMAIL_UNAVAILABLE` | 登录时暂时读不到 Google 邮箱。检查网络后运行 `gmax login` 重试，已有的有效 Google 会话无需再输密码 |
+| `MUSIC_EMAIL_UNAVAILABLE` | 音乐服务没有返回邮箱。在 Flow Music 重新选择同一个 Google 账号 |
+| `BINDING_CHANGED` | 登录时查到两个账号不一致，退出 Flow Music 当前账号，选择终端上方的 Google 账号。后台恢复时无法核对身份也会停止 |
 | `ACCOUNT_BUSY` | 登录或续期仍在占用，已发送时按原编号取回，不要重发 |
 | `BROWSER_UNAVAILABLE`、`INVALID_PROFILE`、`INVALID_PROXY` | 只在要重新读登录状态时才会出现 |
 | `WORKER_TIMEOUT`、`WORKER_ERROR`、`NOT_INSTALLED`、`INVALID_REQUEST` | 请求进程、Python 环境或请求内容的问题 |

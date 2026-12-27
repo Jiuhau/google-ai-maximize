@@ -63,12 +63,16 @@ def _claim(token):
         return {}
 
 
+def session_email(session):
+    address = _claim(session["access_token"]).get("email")
+    if isinstance(address, str) and re.fullmatch(r"[\w.+-]{1,128}@[\w.-]{1,128}", address):
+        return address.lower()
+
+
 def check_account(session, expected):
     """Never adopt a browser sign-in without a matching Google binding."""
-    address = _claim(session["access_token"]).get("email")
-    if (not expected or not isinstance(address, str)
-            or not re.fullmatch(r"[\w.+-]{1,128}@[\w.-]{1,128}", address)
-            or digest(address.lower()) != expected):
+    address = session_email(session)
+    if not expected or not address or digest(address) != expected:
         raise Failure("BINDING_CHANGED", "无法确认 Flow Music 与已登记的 Google 账号一致。")
 
 

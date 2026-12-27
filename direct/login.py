@@ -27,6 +27,8 @@ REASONS = {
     "ENROLL_FAILED": "登记没有完成，请检查网络和本机安装。",
     "ACCOUNT_BUSY": "账号仍被占用。请关闭遗留的专用窗口，等当前任务结束后重试。",
     "LOGIN_REQUIRED": "没有检测到 Google 登录。请重试，在专用窗口登录 Google 并等 Gemini 加载完成。",
+    "GOOGLE_EMAIL_UNAVAILABLE": "暂时读不到 Google 邮箱，请检查网络后重试，无需重新输入密码。",
+    "MUSIC_EMAIL_UNAVAILABLE": "音乐服务没有提供邮箱，请在 Flow Music 重新选择同一个 Google 账号。",
     "BINDING_CHANGED": "无法确认是原账号。请核对 Google 账号，无法核实时请用新的本机账号名登记。",
     "VERIFICATION_REQUIRED": "Google 要求验证。请重试并在专用窗口完成人机验证。",
     "BROWSER_UNAVAILABLE": "无法打开或读取专用浏览器。请检查 Chrome 安装和网络后重试。",
@@ -79,9 +81,10 @@ def account_line(vault, address):
     return f"请使用本机名为 {vault.account} 的原 Google 账号"
 
 
-def instructions(vault, address, title, music, music_only):
+def instructions(vault, address, title, music, music_only, *, switch=False):
     if music_only:
-        steps = ["在 Flow Music 点「用 Google 登录」。", "选择上面的账号，亲自确认条款和授权。"]
+        first = "在 Flow Music 退出当前账号，再点「用 Google 登录」。" if switch else "在 Flow Music 点「用 Google 登录」。"
+        steps = [first, "选择上面的账号，亲自确认条款和授权。"]
     else:
         steps = ["在 Gemini 登录 Google，密码和验证码只填在 Google 页面。"]
         if music:
@@ -146,7 +149,7 @@ class Attempt:
         if name == "flowmusic" and code == "LOGIN_REQUIRED":
             reason = "请重试，在 Flow Music 标签页点「用 Google 登录」并完成授权。"
         if name == "flowmusic" and code == "BINDING_CHANGED":
-            reason = "无法核对 Flow Music 邮箱。请重试，确认 Gemini 和 Flow Music 选的是同一账号。"
+            reason = "两个账号不一致，请在 Flow Music 退出当前账号，改选终端上方的 Google 账号。"
         self.errors[name] = (self.stage, code, reason)
 
     def finish(self, enabled, ready, details, skipped):
@@ -254,10 +257,12 @@ def enroll(vault, registered, enabled):
     async def read(cdp, session, *, silent, music_only):
         nonlocal address
         cookies, found = await pools.google_page(cdp, session)
-        if silent and not found:
-            raise login_required()
+        # A missing label is not a sign-out. Authenticate Google independently.
+        # For a music-only retry retain the already verified Google session on any mismatch.
         if music_only and (not found or found != address):
-            raise Failure("BINDING_CHANGED", "")
+            attempt.step("Flow Music 校验")
+            attempt.failed(Failure("BINDING_CHANGED" if found else "GOOGLE_EMAIL_UNAVAILABLE", ""), "flowmusic")
+            return "done"
         sid = await pools.check_google(vault, cookies, found, registered, check_gemini)
         address = found
         ready.add("gemini")
@@ -273,6 +278,9 @@ def enroll(vault, registered, enabled):
                            and exc.error["code"] == "LOGIN_REQUIRED")
                 if silent and missing:
                     return "music"
+                if silent and name == "flowmusic" and isinstance(exc, Failure) and exc.error["code"] in (
+                        "BINDING_CHANGED", "MUSIC_EMAIL_UNAVAILABLE"):
+                    return "switch_music"
                 if missing and (not registered or name in registered.get("automatic", {}).get("pendingPools", [])):
                     skipped.add(name)
                 else:
@@ -301,12 +309,12 @@ def enroll(vault, registered, enabled):
                 except Failure as exc:
                     if exc.error["code"] not in ("LOGIN_REQUIRED", "VERIFICATION_REQUIRED") or ready:
                         raise
-            if action in ("google", "music"):
-                only = action == "music"
+            if action in ("google", "music", "switch_music"):
+                only = action != "google"
                 music = "flowmusic" in enabled
                 title = "Chrome" if exe.name.lower() == "chrome.exe" else "Edge"
                 attempt.step("Flow Music 登录" if only else "Google 登录")
-                instructions(vault, address or previous, title, music, only)
+                instructions(vault, address or previous, title, music, only, switch=action == "switch_music")
                 pages = [] if only else [browser.GEMINI]
                 if music:
                     pages.append(pools.music.PAGE)

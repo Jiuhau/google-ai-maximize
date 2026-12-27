@@ -27,7 +27,7 @@ irm https://raw.githubusercontent.com/Jiuhau/google-ai-maximize/main/install.ps1
 Claude Code 对话框还可输入 `! gmax login`。命令遇到非交互环境会请本机服务另开普通权限的终端。Codex 请直接输入「登录」，或开终端执行 `gmax login`。Codex 的 `/mcp login` 用于服务器授权，不能代替这里的 Google 网页登录。[各客户端说明](docs/stdio.md)
 
 1. 看标题为「Google AI Maximize 登录」的终端。第一行显示本机账号名和已知邮箱。完整邮箱只在本机终端显示，MCP 返回部分遮挡的邮箱提示。程序先自动检查登录，同一个账号仍然有效就直接显示结果，无需操作。
-2. 只差 Flow Music 时只打开它的页面。点「用 Google 登录」，选择上面这个号，亲自确认条款和授权。领取订阅积分需要同意查看 Google One 会员及福利状态。
+2. 只差 Flow Music 时只打开它的页面。点「用 Google 登录」，选择上面这个号，亲自确认条款和授权。领取订阅积分需要同意查看 Google One 会员及福利状态。若终端提示暂时读不到 Google 邮箱，先检查网络，再运行 `gmax login`，无需重复输入密码。
 3. 第一次使用或 Google 登录过期时，在专用 Chrome 的 Gemini 标签页登录有 Google AI Pro 或 Ultra 订阅的 Google 账号。密码和验证码只填在 Google 页面上。要用 Flow Music 再切到对应标签页，选择同一个账号授权。
 4. **这个窗口别关，关掉 Chrome 后会自动继续。** 若中途关掉登录终端，本次启动的专用浏览器会一起退出，重新运行 `gmax login` 即可。首次默认的本机账号名是 personal。新增账号可用 `gmax login work`。
 5. AI Studio 条款单独显示网页原文。本人同意才输入 `yes`（大小写均可），直接回车跳过。看末尾「现在能用」清单，然后直接说 **「用 Gemini 用一句话介绍月球。」** AI 调用 `gemini_chat`，用 `task_get` 取回答。
