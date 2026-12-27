@@ -125,6 +125,14 @@ test('Notebook tasks through the isolated worker and SDK to simulated HTTP', { s
     assert.equal(requests.at(-1).download, false);
     assert.equal(requests.at(-1).stagingDir, undefined);
   }
+  for (const [operation, mime] of [['report', 'text/markdown'], ['mindMap', 'application/json'],
+    ['video', 'video/mp4'], ['infographic', 'image/png']]) {
+    mode = operation;
+    const result = await run('studio', { ...book, operation, requestId: operation,
+      instructions: '概述', sourceIds: [source] }, 'artifactId');
+    assert.equal(result.artifacts[0].mimeType, mime);
+    assert.equal(readFileSync(result.artifacts[0].path).length, result.artifacts[0].sizeBytes);
+  }
   mode = 'sourceDrive';
   const drive = await run('sources', { ...book, operation: 'addDrive', requestId: 'drive', driveId: 'fixture-doc',
     mimeType: 'application/vnd.google-apps.document', title: 'Requested' }, 'sourceId');
@@ -145,13 +153,28 @@ test('Notebook tasks through the isolated worker and SDK to simulated HTTP', { s
     assert.equal(row.result.added, added);
     assert.equal(row.result.skipped, 2 - added);
   }
+  const exportSlides = { ...book, operation: 'slides', format: 'pptx', instructions: '概述' };
+  for (const [scenario, code] of [['denied', 'VERIFICATION_REQUIRED'], ['bad-file', 'DOWNLOAD_FAILED']]) {
+    mode = scenario;
+    const row = await finish('studio', { ...exportSlides, requestId: scenario });
+    assert.equal(row.remoteState, 'completed', row.error);
+    assert.equal(row.progress.artifactId, 'deck');
+    assert.match(row.error, new RegExp(code));
+    assert.equal(row.recovery, undefined);
+  }
+  mode = 'timeout';
+  const timed = await finish('studio', { ...exportSlides, requestId: 'timeout' });
+  assert.equal(timed.remoteState, 'completed', timed.error);
+  assert.match(timed.error, /DOWNLOAD_TIMEOUT/);
+  assert.equal(timed.recovery.state, 'fetching');
+  mode = 'normal';
   const ppt = await finish('studio', { ...book, operation: 'slides', requestId: 'ppt',
     format: 'pptx', instructions: '概述', waitSeconds: 0 });
   assert.equal(ppt.status, 'interrupted', ppt.error);
   mode = 'recovery';
   const before = requests.length;
   tasks.watchPending({ everyMs: 100, delayFor: () => 0 });
-  for (const task of [pending, ppt]) {
+  for (const task of [pending, ppt, timed]) {
     let row;
     for (let i = 0; i < 400; i++) {
       row = tasks.getTask(task.id);
@@ -161,7 +184,10 @@ test('Notebook tasks through the isolated worker and SDK to simulated HTTP', { s
     assert.equal(row.status, 'succeeded', row.error);
     if (task === ppt) assert.match(row.result.artifacts[0].mimeType, /presentationml.presentation$/);
   }
-  assert.equal(requests.length - before, 2);
+  assert.equal(requests.length - before, 3);
+  for (const req of requests) {
+    assert.equal(req.expectedIdentity, accounts.find(a => a.id === req.accountId).identity);
+  }
   for (const req of requests.slice(before)) {
     assert.equal(req.action, 'studioGet');
     assert.equal(req.noBrowser, true);

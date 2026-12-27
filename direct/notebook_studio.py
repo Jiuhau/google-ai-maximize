@@ -3,6 +3,8 @@
 import asyncio
 import re
 
+import httpx
+from notebooklm.exceptions import AuthError, RateLimitError, RPCTimeoutError
 from notebooklm._app.language import SUPPORTED_LANGUAGES
 from notebooklm._web.rows.artifacts import ArtifactRow, decode_artifact
 from notebooklm.types import Artifact
@@ -58,37 +60,56 @@ async def _sources(client, notebook, request):
     return ids
 
 
-async def _items(api, notebook, kind=None, pptx=False):
-    rows = []
-    if kind in (None, "audio"):
-        rows.extend(await api.list_audio(notebook))
-    pptx_ids = set()
-    if kind in (None, "slides"):
-        if pptx:
-            # The SDK's public slide URL only projects PDF. A completed deck
-            # with just a PowerPoint URL is also available for this request.
-            for raw in await api._list_raw(notebook):
-                slide = ArtifactRow(raw)
-                if slide.type_code == 8:
-                    rows.append(decode_artifact(Artifact, raw))
-                    if slide.slide_deck_pptx_url:
-                        pptx_ids.add(slide.id)
-        else:
-            rows.extend(await api.list_slide_decks(notebook))
-    if kind in (None, "report"):
-        rows.extend(await api.list_reports(notebook))
-    if kind is None or kind in _VISUAL.values():
-        import notebook_visual
-        rows.extend(await notebook_visual.rows(api, notebook, kind))
+def _classified(exc, ids, state, *, downloading=False):
+    # The SDK may wrap HTTP errors. Never put URLs or raw SDK messages in a task.
+    timed_out = False
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, Failure):
+            return _error(ids, exc.error["code"], exc.error["message"], state)
+        status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
+        if status == 403:
+            return _error(ids, "PERMISSION_DENIED", "访问被拒绝，请本人核对权限。", state)
+        if isinstance(exc, AuthError) or status == 401:
+            return _error(ids, "LOGIN_REQUIRED", "请本人确认 Notebook 登录状态。", state)
+        if isinstance(exc, RateLimitError) or status == 429:
+            return _error(ids, "RATE_LIMITED", "Notebook 限流，请稍后只读核对。", state)
+        timed_out |= isinstance(exc, (TimeoutError, httpx.TimeoutException, RPCTimeoutError))
+        exc = exc.__cause__
+    if downloading and timed_out:
+        return _error(ids, "DOWNLOAD_TIMEOUT", "作品已完成，取件超时。" + _GET, state)
+
+
+async def _items(api, notebook, kind=None, pptx=False, target=None, sources=None):
+    # Use one owned Studio snapshot per poll. The SDK rechecks before downloading.
     items = {}
-    for row in rows:
+    seen = set()
+    for raw in await api._list_raw(notebook):
+        entry = ArtifactRow(raw)
+        if entry.type_code not in (1, 2, 3, 4, 7, 8):
+            continue
+        if type(entry.type_code) is not int or len(raw) < 5 or type(raw[4]) is not int:
+            raise Failure("INVALID_RESPONSE", "作品类型或状态异常，请在原笔记本核对作品。")
+        row = decode_artifact(Artifact, raw)
+        if not _id(row.id) or row.id in seen:
+            raise Failure("INVALID_RESPONSE", "作品编号异常，请在原笔记本核对作品。")
+        seen.add(row.id)
+        if entry.type_code == 4 and not row.is_interactive_mind_map:
+            continue
         actual = _KINDS.get(row.kind)
-        if not actual or (kind and kind != actual) or not _id(row.id) or row.id in items:
-            raise Failure("INVALID_RESPONSE", "作品类型或编号异常，请在原笔记本核对作品。")
+        if not actual or (kind and kind != actual):
+            continue
         status = row.status_str
-        # Match SDK polling: the terminal status can precede the media URL.
+        if row.id == target and sources and row.source_ids and set(row.source_ids) != set(sources):
+            raise Failure("SOURCE_MISMATCH", "作品来源与所选来源不符，请在原笔记本核对，勿重复生成。",
+                          "completed" if status in ("completed", "failed") else "unknown")
         if status == "completed":
-            available = actual in ("report", "mindMap") or row.url or row.id in pptx_ids
+            available = actual in ("report", "mindMap") or row.url
+            if actual == "slides" and pptx:
+                if row.id == target and row.url and not entry.slide_deck_pptx_url:
+                    raise Failure("FORMAT_UNAVAILABLE", "幻灯片已完成，暂无 PowerPoint 地址。" + _GET, "completed")
+                available = entry.slide_deck_pptx_url
             status = "ready" if available else "in_progress"
         item = dict(artifactId=row.id, kind=actual, status=status)
         if valid(row.title) and not re.search(r"(?i)://|www\.|@|[\x00-\x1f]", row.title):
@@ -97,12 +118,12 @@ async def _items(api, notebook, kind=None, pptx=False):
     return items
 
 
-async def _wait(api, ids, kind, seconds, expected, pptx):
+async def _wait(api, ids, kind, seconds, expected, pptx, sources):
     """A get always reads once. Only a positive budget authorizes further polling."""
     async with asyncio.timeout(seconds or 30):
         delay = 2
         while True:
-            items = await _items(api, ids["notebookId"], kind, pptx)
+            items = await _items(api, ids["notebookId"], kind, pptx, ids["artifactId"], sources)
             item = items.get(ids["artifactId"])
             if item and (item["status"] in ("ready", "failed") or (expected and item["kind"] != expected)):
                 return item
@@ -133,8 +154,10 @@ async def _submit(client, request, ids, kind, announce):
             raise ValueError
         ids["artifactId"] = receipt.task_id
         announce(**ids)
-        return receipt.status
-    except Exception:
+        return receipt.status, sources
+    except Exception as exc:
+        if error := _classified(exc, ids, "unknown"):
+            raise error from None
         hint = _GET if "artifactId" in ids else _LIST
         raise _error(ids, "SUBMISSION_UNKNOWN", "提交后未能确认生成结果。" + hint) from None
 
@@ -166,17 +189,26 @@ async def execute(client, request, announce):
         return dict(**ids, items=list((await _items(client.artifacts, notebook)).values()))
 
     stage = stage_for(request.get("stagingDir")) if fetch else None
+    sources = request.get("expectedSourceIds")
+    if sources is not None and (action != "studioGet" or not isinstance(sources, list)
+                                or not sources or not all(map(_id, sources))):
+        raise Failure("INVALID_REQUEST", "请核对原任务的来源编号。")
     if kind:
-        status = await _submit(client, request, ids, kind, announce)
+        status, sources = await _submit(client, request, ids, kind, announce)
         if status == "failed":
             raise _error(ids, "GENERATION_FAILED", "生成失败，请在原笔记本检查来源和用量。", "completed")
         if not seconds and status != "completed":
             raise _error(ids, "NOT_READY", "已提交，作品尚未就绪。" + _GET)
     try:
-        item = await _wait(client.artifacts, ids, kind, seconds, expected, request.get("format") == "pptx")
+        item = await _wait(client.artifacts, ids, kind, seconds, expected, request.get("format") == "pptx", sources)
     except TimeoutError:
         item = None
-    except Exception:
+    except Failure as exc:
+        exc.error.update(ids)
+        raise
+    except Exception as exc:
+        if error := _classified(exc, ids, "unknown"):
+            raise error from None
         raise _error(ids, "STATUS_UNKNOWN", "暂时无法读取作品状态。" + _GET) from None
     if not item:
         raise _error(ids, "NOT_READY", "本笔记本中尚未查到就绪作品。" + _GET)
@@ -193,6 +225,8 @@ async def execute(client, request, announce):
                 item["file"] = await notebook_visual.download(*args)
             else:
                 item["file"] = await download(*args, request.get("format", "pdf"))
-        except Exception:
+        except Exception as exc:
+            if error := _classified(exc, ids, "completed", downloading=True):
+                raise error from None
             raise _error(ids, "DOWNLOAD_FAILED", "作品已完成，下载或文件格式校验失败。" + _GET, "completed") from None
     return dict(notebookId=notebook, **item)

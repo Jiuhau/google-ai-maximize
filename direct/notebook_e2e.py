@@ -47,6 +47,15 @@ async def wire(transport, request):
         return httpx.Response(200)
     if request.method == "GET":
         assert sys.argv[-1] != "metadata"
+        if str(request.url) == visual.URL:
+            data = {"video": visual.video, "infographic": visual.png}[sys.argv[-1]]()
+            return httpx.Response(200, stream=httpx.ByteStream(data))
+        if sys.argv[-1] == "denied":
+            return httpx.Response(403, stream=httpx.ByteStream(b""))
+        if sys.argv[-1] == "bad-file":
+            return httpx.Response(200, stream=httpx.ByteStream(b"invalid"))
+        if sys.argv[-1] == "timeout":
+            raise httpx.ReadTimeout("fixture")
         if request.url.path == "/pptx":
             return httpx.Response(200, stream=httpx.ByteStream(pptx()))
         chain = {
@@ -68,6 +77,8 @@ async def wire(transport, request):
         return httpx.Response(200, stream=httpx.ByteStream(data))
     if request.url.params.get("rpcids"):
         method, params = rpc_method(request)
+        if sys.argv[-1] == "metadata":
+            assert method != RPC.GET_INTERACTIVE_HTML
         if sys.argv[-1] == "recovery":
             assert method in (RPC.GET_NOTEBOOK, RPC.LIST_ARTIFACTS)
         if method in (RPC.CHECK_SOURCE_FRESHNESS, RPC.REFRESH_SOURCE) or (
@@ -78,8 +89,8 @@ async def wire(transport, request):
                 return reply(method, [[reference()]])
             assert params == [None, [SOURCE], [2]]
             if method == RPC.REFRESH_SOURCE:
-                assert responses[RPC.CHECK_SOURCE_FRESHNESS] is False
-                responses[RPC.CHECK_SOURCE_FRESHNESS] = True
+                assert responses[RPC.CHECK_SOURCE_FRESHNESS] == [[None, False, [SOURCE]]]
+                responses[RPC.CHECK_SOURCE_FRESHNESS] = [[None, True, [SOURCE]]]
                 return reply(method, None)
         if method == RPC.CREATE_ARTIFACT:
             desc = params[2]
@@ -111,7 +122,7 @@ def reply(method, result):
 if __name__ == "__main__":
     if sys.argv[-1] in ("driveCheck", "driveSync"):
         responses[RPC.GET_NOTEBOOK][0][1] = [reference()]
-        responses[RPC.CHECK_SOURCE_FRESHNESS] = False
+        responses[RPC.CHECK_SOURCE_FRESHNESS] = [[None, False, [SOURCE]]]
     elif sys.argv[-1] == "sourceDrive":
         responses[RPC.GET_NOTEBOOK][0][1] = []
     auth = notebook_session.authenticated(snapshot(), STATE)

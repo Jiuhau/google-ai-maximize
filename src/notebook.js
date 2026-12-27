@@ -176,7 +176,8 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
       return await completion;
     } catch (error) {
       if (ready && error.remoteState !== 'completed') {
-        const interrupted = failure('DOWNLOAD_FAILED', 'completed', undefined, ids);
+        const code = error.code === 'WORKER_TIMEOUT' ? error.code : 'DOWNLOAD_FAILED';
+        const interrupted = failure(code, 'completed', undefined, ids);
         interrupted.unsettled = true;
         throw interrupted;
       }
