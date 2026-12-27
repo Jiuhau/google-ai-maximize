@@ -1,5 +1,11 @@
 import { DatabaseSync } from 'node:sqlite';
 
+export function interruptBatch(task) {
+  if (task.tool !== 'notebook.sources' || task.input?.operation !== 'batch' || !Array.isArray(task.progress?.items)) return task;
+  const items = task.progress.items.map(item => item?.status === 'running' ? { ...item, status: 'unknown' } : item);
+  return { ...task, progress: { ...task.progress, items } };
+}
+
 export function createStore(filename, tools) {
   const db = new DatabaseSync(filename);
   db.exec(`
@@ -42,11 +48,15 @@ export function createStore(filename, tools) {
   const replace = db.prepare(`UPDATE tasks SET data = ? WHERE id = ?
     AND json_extract(data, '$.notebookFetch.version') = ?
     AND json_extract(data, '$.status') = 'interrupted'`);
+  // Rewrite child states in the same atomic update that interrupts their parent.
+  db.function('interrupt_batch', data => JSON.stringify(interruptBatch(JSON.parse(data))));
   const interruptTasks = db.prepare(`
     UPDATE tasks
     SET data = json_set(
       CASE WHEN json_extract(data, '$.accountId') IS NOT NULL
-        THEN json_set(data, '$.remoteState',
+        THEN json_set(CASE WHEN json_extract(data, '$.tool') = 'notebook.sources'
+            AND json_extract(data, '$.input.operation') = 'batch' THEN interrupt_batch(data)
+            ELSE data END, '$.remoteState',
           CASE WHEN json_extract(data, '$.status') = 'queued' THEN 'notStarted'
             WHEN json_extract(data, '$.tool') = 'notebook.studio'
               AND json_type(data, '$.progress.ready') = 'true'
