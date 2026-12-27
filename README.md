@@ -22,16 +22,17 @@ irm https://raw.githubusercontent.com/Jiuhau/google-ai-maximize/main/install.ps1
 | --- | --- | --- |
 | 跟 AI 说 | Claude Code、Codex 等客户端的对话框 | 登录 |
 | 斜杠命令 | Claude Code 对话框 | `/mcp__google_ai_maximize__login` 或 `/google_ai_maximize:login` |
-| 终端命令 | 新开的 PowerShell 或 CMD | `gmax login`，在项目根目录也可用 `.\login.cmd` |
+| 终端命令 | 新开的 PowerShell 或 CMD | `gmax login` |
 
 Claude Code 对话框还可输入 `! gmax login`。命令遇到非交互环境会请本机服务另开普通权限的终端。Codex 请直接输入「登录」，或开终端执行 `gmax login`。Codex 的 `/mcp login` 用于服务器授权，不能代替这里的 Google 网页登录。[各客户端说明](docs/stdio.md)
 
-1. 首次登录的账号在本机叫 `personal`。在弹出的专用 Chrome 里打开 Gemini 标签页，登录 Google。**密码和验证码只填在 Google 自己的页面上。** 邮箱只在本机终端显示。需要另一个账号时可指定新名字，例如 `gmax login work`。
-2. 要用 Flow Music，可在同一个窗口切到 flowmusic.app，点「用 Google 登录」，选同一个账号，首次条款和授权由你亲自决定。不用可以跳过。
-3. 看到登录成功后关闭整个专用浏览器窗口，保留终端。程序自动检查登录、登记账号、开启可用功能并列出各自使用的额度。遇到 AI Studio 条款会显示网页原文。本人同意才输入 `yes`（大小写均可），直接回车跳过。登录不上传测试文件，也不发送测试消息。
-4. 看到「登录完成」后直接说 **「用 Gemini 用一句话介绍月球。」** AI 调用 `gemini_chat`，用 `task_get` 取回答。想先确认额度就说「帮我查 Google 各池的剩余额度」，无需生成。登录保存在本机，通常无需重复登录。
+1. 看标题为「Google AI Maximize 登录」的终端。第一行显示本机账号名和已知邮箱。完整邮箱只在本机终端显示，MCP 返回部分遮挡的邮箱提示。程序先自动检查登录，同一个账号仍然有效就直接显示结果，无需操作。
+2. 只差 Flow Music 时只打开它的页面。点「用 Google 登录」，选择上面这个号，亲自确认条款和授权。领取订阅积分需要同意查看 Google One 会员及福利状态。
+3. 第一次使用或 Google 登录过期时，在专用 Chrome 的 Gemini 标签页登录有 Google AI Pro 或 Ultra 订阅的 Google 账号。密码和验证码只填在 Google 页面上。要用 Flow Music 再切到对应标签页，选择同一个账号授权。
+4. **这个窗口别关，关掉 Chrome 后会自动继续。** 若中途关掉登录终端，本次启动的专用浏览器会一起退出，重新运行 `gmax login` 即可。首次默认的本机账号名是 personal。新增账号可用 `gmax login work`。
+5. AI Studio 条款单独显示网页原文。本人同意才输入 `yes`（大小写均可），直接回车跳过。看末尾「现在能用」清单，然后直接说 **「用 Gemini 用一句话介绍月球。」** AI 调用 `gemini_chat`，用 `task_get` 取回答。
 
-没有登录就调用时会看到「还没登录 Google：跟我说「登录」，或在本机运行 .\login.cmd」。只有明确要求登录才打开登录窗口。可用 `gmax status` 检查服务。关闭工具用 `gmax tool gemini.chat off`，关闭整个池用 `gmax pool flow off`，换成 `on` 恢复。
+没有登录就调用时会看到「还没登录 Google：跟我说「登录」，或在本机运行 gmax login」。有多个账号时命令会带上本机账号名，例如 `gmax login personal`。只有明确要求登录才打开登录窗口。可用 `gmax status` 检查服务。关闭工具用 `gmax tool gemini.chat off`，关闭整个池用 `gmax pool flow off`，换成 `on` 恢复。
 
 Gemini 需确认额外扣费关闭、订阅额度有效才发送。Flow 检查点数和报价，Flow Music 检查积分。AI Studio 和 AI Mode 不提供剩余额度数字，各按原网页限制执行，AI Studio 不使用付费密钥。Agent、计划任务、Google Tasks 和首次上传等仍需相应的本人授权。
 

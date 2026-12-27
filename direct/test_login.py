@@ -53,6 +53,8 @@ class LoginTests(unittest.TestCase):
         self.enterContext(patch.object(browser, "executable", return_value=Path("chrome.exe")))
         self.completed = self.enterContext(patch.object(login, "complete"))
         self.closed = self.enterContext(patch.object(browser, "require_closed"))
+        self.job = self.enterContext(patch.object(browser, "browser_job"))
+        self.protect = self.enterContext(patch.object(browser, "protect_process"))
         self.open = self.enterContext(patch.object(browser, "launch"))
         self.wait = self.enterContext(patch("connect.wait_for_owner", side_effect=self.check_locks))
         self.collect = self.enterContext(patch.object(browser, "collect", side_effect=self.collect_page))
@@ -86,7 +88,7 @@ class LoginTests(unittest.TestCase):
         self.assertEqual(self.record()["stage"], "Google 登录")
 
     async def collect_page(self, vault, *, read, **kwargs):
-        await read(self, "tab")
+        return await read(self, "tab")
 
     async def call(self, method, params, session):
         if method == "Network.getCookies":
@@ -119,8 +121,9 @@ class LoginTests(unittest.TestCase):
         self.assertTrue(self.invoke(), self.console.getvalue())
         self.assertIn(self.address, self.console.getvalue())
         self.completed.assert_called_once_with(unittest.mock.ANY, set(login.pools.LABELS))
-        self.open.assert_called_once_with(exe, folder, "--disable-background-mode", browser.GEMINI,
-                                          flowmusic_session.PAGE)
+        self.open.assert_not_called()
+        self.assertNotIn("你要做的", self.console.getvalue())
+        self.assertIn("现在能用：Gemini、AI Mode、Flow、Flow Music、AI Studio", self.console.getvalue())
         self.collect.assert_awaited_once()
         for check in [self.threads, self.balance, self.credits]:
             check.assert_called_once()
@@ -142,6 +145,53 @@ class LoginTests(unittest.TestCase):
         self.assertIn(self.address, self.console.getvalue())
         self.open.assert_called_once()
 
+        self.assertIn("用你想接入的、有 Google AI Pro 或 Ultra 订阅的 Google 账号", self.console.getvalue())
+        self.assertIn("这个窗口别关，关掉 Chrome 后会自动继续", self.console.getvalue())
+        self.assertEqual(self.open.call_args.args[-2:], (browser.GEMINI, flowmusic_session.PAGE))
+
+    def test_only_music_needs_consent(self):
+        _, folder = browser.browser_profile(self.vault, create=True)
+        folder.mkdir()
+        self.music.side_effect = [(None, None), self.music.return_value]
+        self.wait.side_effect = None
+        self.assertTrue(self.invoke(), self.console.getvalue())
+        self.assertEqual(self.open.call_count, 1)
+        self.assertEqual(self.open.call_args.args[-1], flowmusic_session.PAGE)
+        self.assertNotIn(browser.GEMINI, self.open.call_args.args)
+        self.assertNotIn("在 Gemini 登录", self.console.getvalue())
+        self.assertIn("Google 已登录，只差 Flow Music", self.console.getvalue())
+        self.assertEqual(self.collect.await_count, 2)
+        self.balance.assert_called_once()
+        self.credits.assert_called_once()
+
+    def test_silent_mismatch_never_saves_or_prompts_for_credentials(self):
+        _, folder = browser.browser_profile(self.vault, create=True)
+        folder.mkdir()
+        with self.vault.locked():
+            self.vault.save(dict(self.original, googleEmailHash=digest("another@example.invalid")))
+        before = self.vault.path.read_bytes()
+        self.assertFalse(self.invoke())
+        self.assertEqual(self.record()["code"], "BINDING_CHANGED")
+        self.assertEqual(before, self.vault.path.read_bytes())
+        self.open.assert_not_called()
+        self.completed.assert_not_called()
+
+    def test_expired_google_opens_once_then_verifies(self):
+        _, folder = browser.browser_profile(self.vault, create=True)
+        folder.mkdir()
+        count = 0
+        async def check(*args, **kwargs):
+            nonlocal count
+            count += 1
+            if count == 1:
+                raise Failure("LOGIN_REQUIRED", "")
+            return await self.collect_page(*args, **kwargs)
+        self.collect.side_effect = check
+        self.assertTrue(self.invoke())
+        self.assertEqual(count, 2)
+        self.open.assert_called_once()
+        self.assertIn("在 Gemini 登录", self.console.getvalue())
+
     def test_non_console_tty_cannot_launch(self):
         self.console_check.return_value = False
         with self.assertRaises(Failure) as exc:
@@ -152,7 +202,8 @@ class LoginTests(unittest.TestCase):
     def test_interrupted_login_leaves_other_pools_unchecked(self):
         self.wait.side_effect = KeyboardInterrupt()
         self.assertFalse(self.invoke())
-        self.assertIn("Flow Music | 未检查", self.console.getvalue())
+        self.assertIn("✗ Flow Music  未完成", self.console.getvalue())
+        self.job.return_value.Close.assert_called_once()
         self.assertNotIn("请先完成 Google 登录", self.console.getvalue())
 
     def test_history_is_bounded_and_keeps_unrelated_files(self):
@@ -219,6 +270,15 @@ class LoginTests(unittest.TestCase):
             self.assertFalse(self.invoke())
         self.assertEqual(self.record()["code"], "ACCOUNT_BUSY")
         self.open.assert_not_called()
+
+    def test_browser_token_expired_but_service_still_has_a_verified_session(self):
+        _, folder = browser.browser_profile(self.vault, create=True)
+        folder.mkdir()
+        flowmusic_session.save("sample", self.sid, self.music.return_value[0])
+        self.music.return_value = (None, None)
+        self.assertTrue(self.invoke())
+        self.open.assert_not_called()
+        self.credits.assert_called_once()
 
     def test_missing_music_does_not_undo_google(self):
         self.music.return_value = (None, None)

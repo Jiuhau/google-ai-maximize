@@ -1,10 +1,20 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { dataHome } from './data-home.js';
 
-export function loginMessage(id) {
-  const alias = typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id) ? ' ' + id : '';
-  return '还没登录 Google：跟我说「登录」，或在本机运行 .\\login.cmd' + alias;
+export function loginCommand(id, home = dataHome()) {
+  if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) return 'gmax login';
+  try {
+    const config = JSON.parse(readFileSync(join(home, 'accounts.json'), 'utf8').replace(/^\uFEFF/, ''));
+    const ids = config.accounts.filter(a => a.transport === 'gemini-webapi');
+    if (ids.length === 1 && ids[0].id === id) return 'gmax login';
+  } catch { /* Keep the explicit account if the list cannot be read. */ }
+  return 'gmax login ' + id;
+}
+
+export function loginMessage(id, home) {
+  return '还没登录 Google：跟我说「登录」，或在本机运行 ' + loginCommand(id, home);
 }
 
 const checkpoint = (home, id) => join(home, 'direct', createHash('sha256').update(id).digest('hex') + '.login.json');
@@ -41,7 +51,7 @@ export function loginTracker(home) {
     },
     report(rows) {
       return rows.map(row => row.enabled && failed.get(row.id) === loginTime(home, row.id)
-        ? { ...row, reason: 'LOGIN_REQUIRED: ' + loginMessage(row.id) } : row);
+        ? { ...row, reason: 'LOGIN_REQUIRED: ' + loginMessage(row.id, home) } : row);
     },
   };
 }

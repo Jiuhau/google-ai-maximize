@@ -258,7 +258,7 @@ def ask_owner(title, words, remark):
     print(f"\n==== {title}（网页原文）====\n{words}\n==== 原文完 ====", flush=True)
     if remark:
         print(remark, flush=True)
-    return input("由账号本人决定。同意请输入 yes（不分大小写），直接回车或其他输入跳过：").strip().casefold() == "yes"
+    return input("直接回车跳过。本人同意以上内容才输入 yes（不分大小写）：").strip().casefold() == "yes"
 
 
 def main():

@@ -261,7 +261,7 @@ MCP 里的工具名是 `aistudio_image`。字段见[字段表](cli-tools.md#aist
 
 | 错误码 | 含义 |
 | --- | --- |
-| `LOGIN_REQUIRED` | 还没登录 Google：跟我说「登录」，或在本机运行 .\login.cmd personal |
+| `LOGIN_REQUIRED` | 还没登录 Google：跟我说「登录」，或在本机运行 gmax login personal |
 | `CONSENT_REQUIRED`、`VERIFICATION_REQUIRED` | 有条款或上传声明要本人同意（跑[开通命令](#开通)）、要人机验证 |
 | `PERMISSION_DENIED` | 页面提示权限不足（permission denied）。遇到过一次，隔几分钟自己恢复了 |
 | `MODEL_UNAVAILABLE`、`UNSUPPORTED_SETTING` | 页面上用不了这个模型，或模型没有这个设置、声音或 schema 写法 |

@@ -81,10 +81,44 @@ class BrowserTests(unittest.TestCase):
     def test_interactive_launch_has_no_debug_or_headless_flags(self):
         with (patch.object(browser, "require_closed"),
               patch.object(browser, "launch") as launch,
+              patch.object(browser, "browser_job") as job,
+              patch.object(browser, "protect_process") as protect,
               patch("connect.wait_for_owner") as wait):
             browser.interactive_login(self.vault)
-        launch.assert_called_once_with(self.exe, self.vault.profile / "data", "--disable-background-mode", browser.GEMINI)
+        launch.assert_called_once_with(self.exe, self.vault.profile / "data", "--disable-background-mode",
+                                       "--hide-crash-restore-bubble", browser.GEMINI)
+        protect.assert_called_once_with(job.return_value, launch.return_value.pid)
+        job.return_value.Close.assert_called_once()
         wait.assert_called_once_with(self.exe, self.vault.profile / "data")
+
+    def test_interrupted_window_closes_its_job_only(self):
+        with (patch.object(browser, "require_closed"),
+              patch.object(browser, "launch") as launch,
+              patch.object(browser, "browser_job") as job,
+              patch.object(browser, "protect_process") as protect,
+              patch("connect.wait_for_owner", side_effect=KeyboardInterrupt),
+              self.assertRaises(KeyboardInterrupt)):
+            browser.interactive_login(self.vault, "https://example.invalid/")
+        self.assertNotIn(browser.GEMINI, launch.call_args.args)
+        protect.assert_called_once_with(job.return_value, launch.return_value.pid)
+        job.return_value.Close.assert_called_once()
+
+    def test_windows_job_closes_only_its_own_child(self):
+        import subprocess
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                                 creationflags=subprocess.CREATE_NO_WINDOW)
+        job = browser.browser_job()
+        try:
+            try:
+                browser.protect_process(job, child.pid)
+                self.assertIsNone(child.poll())
+            finally:
+                job.Close()
+            self.assertIsNotNone(child.wait(timeout=5))
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
 
     def test_browser_uses_project_proxy_without_credentials(self):
         cases = (

@@ -42,11 +42,11 @@ irm https://raw.githubusercontent.com/Jiuhau/google-ai-maximize/main/install.ps1
    codex mcp add google_ai_maximize -- node "<仓库>\src\stdio.js"
    ```
 
-5. 把项目 `bin` 目录加入当前用户的 PATH。重开终端后可在任意目录运行 `gmax status`、`gmax login`。用原始命令手动维护时，`node src/main.js status` 和 `.\login.cmd` 仍然可用。
+5. 把项目 `bin` 目录加入当前用户的 PATH。重开终端后可在任意目录运行 `gmax status`、`gmax login`。用原始命令手动维护时，`node src/main.js status` 和 `gmax login` 仍然可用。
 
 ## 第一次使用
 
-重新打开 AI 客户端，在 `/mcp` 检查工具。全新安装有 29 项，包括 12 个 Gemini、6 个 AI Studio、5 个 Flow、AI Mode、Flow Music、登录、两个查询和本地回显。播客关闭。在 Claude Code 输入 `/mcp__google_ai_maximize__login`，或在 Codex、Claude Code 说「登录」。密码和验证码只在专用浏览器的 Google 页面输入。关掉整个专用窗口后自动登记和启用，不要求记录编号。Flow Music 的首次同意由本人操作，AI Studio 展示条款原文后输入 yes 才同意，直接回车跳过。建提醒另需本人关联 Google Tasks。见[登录步骤](../README.md#登录和开通)和[手动命令参考](direct-accounts.md)。
+重新打开 AI 客户端，在 `/mcp` 检查工具。全新安装有 29 项，包括 12 个 Gemini、6 个 AI Studio、5 个 Flow、AI Mode、Flow Music、登录、两个查询和本地回显。播客关闭。在 Claude Code 输入 `/mcp__google_ai_maximize__login`，或在 Codex、Claude Code 说「登录」。先无头核对现有登录，同号且各池已就绪时无需操作。只差 Flow Music 时只打开该页。需要登录时，密码和验证码只在 Google 页面输入，关掉专用浏览器后自动登记和启用。Flow Music 的首次同意由本人操作，AI Studio 展示条款原文后输入 yes 才同意，直接回车跳过。建提醒另需本人关联 Google Tasks。见[登录步骤](../README.md#登录和开通)和[手动命令参考](direct-accounts.md)。
 
 ## 只读核对
 

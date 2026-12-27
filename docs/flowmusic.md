@@ -133,7 +133,7 @@ node src/accounts-cli.js flowmusic-off                           # 清空清单�
 Flow Music 不是 Google 的 Boq 应用，它有自己的账号：本人用 Google 登录后，由 Supabase 发一个一小时有效的令牌，连同续期令牌和站点公开的 `apikey` 一起放在专用浏览器的两片 cookie 里。
 
 - 登录命令或后台恢复会话时**无头**打开专用浏览器（带 `--mute-audio`，Flow Music 会自动放歌），把这三样读出来，用当前 Windows 用户的 DPAPI 单独加密存成数据目录下 `flowmusic\<账号摘要>.dpapi`。文件名不含账号别名，内容不进日志、不进报错、不进命令行。正式服务的直连金库只读不改。
-- 交互登录和后台从浏览器恢复时，都要核对 Flow Music 令牌里的邮箱和金库中已确认的 Google 邮箱摘要。邮箱缺失或不一致就拒绝保存。旧金库没有摘要时只允许继续使用原有加密会话及其续期，无法从浏览器自动换入新会话。请本人运行 `.\login.cmd personal` 确认同一账号并补齐摘要。
+- 交互登录和后台从浏览器恢复时，都要核对 Flow Music 令牌里的邮箱和金库中已确认的 Google 邮箱摘要。邮箱缺失或不一致就拒绝保存。旧金库没有摘要时只允许继续使用原有加密会话及其续期，无法从浏览器自动换入新会话。请本人运行 `gmax login personal` 确认同一账号并补齐摘要。
 - 之后每次用之前检查有效期，**不到十分钟就先续期**（`POST https://sb.flowmusic.app/auth/v1/token?grant_type=refresh_token`），续期成功就存下新的一对令牌，全程不开浏览器。
 - 续不上（续期令牌作废、本人退出登录）才去专用浏览器再读一次；再读不到就报 `LOGIN_REQUIRED`，提示本人去重新登录。服务不点授权页。
 - **已知取舍：** Supabase 每次续期都会轮换续期令牌，专用浏览器 cookie 里那一份会落后。浏览器下次自己需要续期时可能被判作废而退出登录；反过来，本人在浏览器里重新登录也会让服务这边的令牌作废。两条路互为备份（先续期，续不上读浏览器），正常情况不会两条同时断。真断了就按上面重新登录一次。
@@ -148,7 +148,7 @@ Flow Music 不是 Google 的 Boq 应用，它有自己的账号：本人用 Goog
 | --- | --- |
 | `CREDITS_EXHAUSTED` | 积分不够一首（5 个）。错误里写着还剩多少；没有发送 |
 | `REMIX_UNAVAILABLE` | 所在地区或这首歌的改编资格受限，发送前拒绝 |
-| `LOGIN_REQUIRED` | 还没登录 Google：跟我说「登录」，或在本机运行 .\login.cmd personal |
+| `LOGIN_REQUIRED` | 还没登录 Google：跟我说「登录」，或在本机运行 gmax login personal |
 | `NO_SONG` | Flow Music 回了话却没有生成（例如反问风格）。错误里带它说的原话 |
 | `GENERATION_FAILED` | Flow Music 明确说这次没做出来，带它给的原因 |
 | `REPLY_TIMEOUT` | 已发出，到时限还没生成完。错误里带歌曲编号或对话编号，用 `get` 取回 |
