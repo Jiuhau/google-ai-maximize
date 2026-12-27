@@ -60,7 +60,7 @@ const script = `
     // Stops with the balance read and the prompt not yet sent: the stretch held one at a time.
     if (how === 'HOLDSEND') while (!fs.existsSync(path.join(home, 'go-' + request.accountId))) await new Promise(r => setTimeout(r, 15));
     // Spaced out on purpose: the reader must not depend on how the worker spells the line.
-    if (['create', 'remix'].includes(request.action)) process.stdout.write('{"event": "submitted", "conversationId": "conv-1"}' + '\\n');
+    if (['create', 'remix', 'extend', 'replace'].includes(request.action)) process.stdout.write('{"event": "submitted", "conversationId": "conv-1"}' + '\\n');
     if (how === 'HOLD') while (!fs.existsSync(path.join(home, 'go-' + request.accountId))) await new Promise(r => setTimeout(r, 15));
     if (how === 'LOST') process.exit(1);
     if (how === 'SLOW') return error('REPLY_TIMEOUT', 'unknown', '歌曲编号 clip-late');
@@ -473,6 +473,30 @@ test('two songs on one account do not read the same credits and both send', asyn
   f.go('a');
   assert.equal((await f.done(held)).status, 'succeeded');
   assert.equal((await f.done(beside)).status, 'succeeded');
+});
+
+test('music edits validate seconds and preserve account, interval and recovery information', async t => {
+  const f = fixture(t);
+  const base = { accountId: 'a', clipId: 'fake-source', prompt: '器乐', operation: 'replace', requestId: 'fake-edit' };
+  const send = changes => f.tasks.submit('flowmusic.song', { ...base, ...changes });
+  await assert.rejects(send({ startSeconds: 3, endSeconds: 4 }), /2 秒/);
+  await assert.rejects(send({ operation: 'extend', addSeconds: 1.5 }));
+  await assert.rejects(send({ operation: 'extend', addSeconds: 8, endSeconds: 8 }));
+  await assert.rejects(send({ startSeconds: 3, endSeconds: 7, accountId: undefined }));
+  await assert.rejects(send({ startSeconds: 3, endSeconds: 7, model: 'lyria-3.5' }));
+  assert.equal(f.requests().length, 0);
+  const first = await f.done(await send({ startSeconds: 3, endSeconds: 7 }));
+  assert.equal(first.status, 'succeeded');
+  const input = { operation: 'extend', addSeconds: 10, requestId: 'fake-extend', clipId: 'fake-SLOW' };
+  const second = await f.done(await send(input));
+  assert.equal(second.progress.conversationId, 'conv-1');
+  assert.equal(second.remoteState, 'unknown');
+  assert.equal((await send(input)).id, second.id);
+  assert.match(f.requests()[0].prompt, /seconds 3 to 7/);
+  assert.match(f.requests()[1].prompt, /10 seconds/);
+  assert.deepEqual(f.requests().map(r => [r.action, r.accountId, r.startSeconds, r.endSeconds, r.addSeconds]), [
+    ['replace', 'a', 3, 7, undefined], ['extend', 'a', undefined, undefined, 10],
+  ]);
 });
 
 test('remix uses the chosen account, forwards the source and prompt, and delivers the new song', async t => {

@@ -47,7 +47,7 @@ function geminiAccount({ id, enabled, quotaState, supportedOperations, reason, w
   };
 }
 
-export function createQueries({ home, getTask, store, gemini }, { pollMs = 500, freshWaitMs = 8000 } = {}) {
+export function createQueries({ home, getTask, store, gemini, logins }, { pollMs = 500, freshWaitMs = 8000 } = {}) {
   const lifetime = new AbortController();
 
   // False once there is no point in waiting any longer.
@@ -117,18 +117,24 @@ export function createQueries({ home, getTask, store, gemini }, { pollMs = 500, 
     } catch (error) { throw new McpError(ErrorCode.InvalidParams, error.message); }
     const catalog = store.describe();
     const pools = {};
+    const notices = logins?.list(accountId) ?? [];
     for (const id of pool ? [pool] : poolIds) {
       const on = catalog.pools.find(item => item.id === id)?.enabled === true;
       const { accounts, note } = id === 'gemini' ? await geminiAccounts(signal, accountId, noBrowser) : await recordedAccounts(catalog, id, on, signal, accountId, noBrowser);
       const shown = accountId === undefined ? accounts : accounts.filter(account => account.accountId === accountId);
       for (const account of shown) {
+        const alert = notices.find(row => row.pool === id && row.accountId === account.accountId);
+        if (on && alert && account.enabled) account.loginNotice = names.show(alert);
         if (account.reason?.startsWith('LOGIN_REQUIRED: ')) account.reason = account.reason.slice('LOGIN_REQUIRED: '.length);
       }
+      const missing = notices.filter(row => row.pool === id && row.state === 'loginRequired'
+        && !shown.some(account => account.accountId === row.accountId));
       const empty = accountId === undefined ? '没有开通账号' : '这个池里没有这个账号';
       pools[id] = {
         enabled: on,
         ...(!counted.has(id) && { remaining: noNumbers }),
         accounts: shown.map(names.show),
+        ...(on && missing.length && { loginNotices: missing.map(names.show) }),
         ...((note || !shown.length) && { note: note ?? empty }),
       };
     }

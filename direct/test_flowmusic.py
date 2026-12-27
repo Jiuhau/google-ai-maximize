@@ -534,6 +534,43 @@ class WorkerTests(unittest.TestCase):
                 "/mono/conversation": {"job_id": "job-1"},
                 "/mono/conversations/conv-1": conversation_with("clip-2")}
 
+    def test_music_edit_receipt_interval_and_ledger(self):
+        for action, options in [("extend", {"addSeconds": 10}), ("replace", {"startSeconds": 3, "endSeconds": 7})]:
+            plan = self.remix_plan()
+            plan["/users/me"]["is_top_up_available_in_region"] = False
+            result = plan["/clips"]["clips"]["clip-2"]
+            if action == "extend":
+                result["duration"] = {"status": "completed", "value": "29.51"}
+
+            def accept(body):
+                call = body["parts"][0]
+                plan["/mono/conversations/conv-1"]["messages"].insert(0, {"parts": [call]})
+                result["operation"] = {"source_clip_ids": ["clip-1"], "edit_regions": call["args"]["region_edits"]}
+                return {"job_id": "fake-job"}
+
+            plan["/mono/conversation"] = accept
+            plan["/billing/summary"]["events"][0]["amount"] = 72
+            balances = iter([credits_of(100), credits_of(94)])
+            plan["/billing/credits"] = lambda: next(balances)
+            reply, told = self.run_worker(self.create(action=action, clipId="clip-1", **options), plan)
+            self.assertTrue(reply["ok"], reply)
+            self.assertEqual(told, ["conv-1"])
+            self.assertEqual(reply["result"]["tokensSpent"], 72)
+            self.assertEqual(reply["result"]["edit"]["operation"], action)
+
+    def test_music_edit_refuses_or_stays_unknown_and_never_resends(self):
+        request = self.create(action="extend", clipId="clip-1", addSeconds=10)
+        plan = self.remix_plan()
+        reply, told = self.run_worker(request, plan)
+        self.assertEqual(reply["error"]["remoteState"], "notStarted")
+        self.assertFalse(told)
+        plan["/users/me"]["is_top_up_available_in_region"] = False
+        plan["/mono/conversation"] = api.Stale()
+        reply, told = self.run_worker(request, plan)
+        self.assertEqual(reply["error"]["remoteState"], "unknown")
+        self.assertEqual(told, ["conv-1"])
+        self.assertEqual(sum(row[1] == "/mono/conversation" for row in self.log), 1)
+
     def test_remix_attaches_only_the_owned_source_and_waits_for_tokens(self):
         plan = self.remix_plan()
         reply, told = self.run_worker(self.create(action="remix", clipId="clip-1"), plan)

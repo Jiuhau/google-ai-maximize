@@ -82,29 +82,41 @@ const operations = {
     ...common,
   },
 };
+const addSeconds = z.number().int().min(1).max(164).describe('从曲尾延长几秒，模型会调整过渡和实际长度');
+const startSeconds = z.number().int().min(0).describe('局部替换起点，整数秒');
+const endSeconds = z.number().int().min(2).describe('局部替换终点，整数秒，至少比起点晚 2 秒');
+const edit = { ...operations.remix, prompt: z.string().min(1).max(5000).refine(filled, '请输入编辑要求') };
+operations.extend = { ...edit, addSeconds };
+operations.replace = { ...edit, startSeconds, endSeconds };
 const songSchema = z.strictObject({
   operation: z.enum(Object.keys(operations)).optional()
     .describe('create（默认）生成一首；get 只按编号取回已经生成好的，不发送、不扣积分；'
-      + 'stems 把一首已有的歌拆成人声、鼓、贝斯和其余乐器四条音轨，不扣积分；remix 用原曲编号和改编要求生成新版本，需指定原曲账号'),
+      + 'stems 把一首已有的歌拆成人声、鼓、贝斯和其余乐器四条音轨，不扣积分；remix 用原曲编号和改编要求生成新版本，需指定原曲账号。extend 延长曲尾，replace 局部替换，也要指定原曲账号'),
   ...common,
+  addSeconds: addSeconds.optional(),
+  startSeconds: startSeconds.optional(),
+  endSeconds: endSeconds.optional(),
   // No default on the field: `stems` has no format, and a default would put one in its input.
   // The transform at the bottom fills it in for the other operations instead, so that leaving it out
   // and writing `wav` stay the same request, the way they were before splitting existed.
   format: saveAs.optional(),
-  prompt: operations.create.prompt.optional().describe('生成要求或 remix 的改编要求'),
+  prompt: operations.create.prompt.optional().describe('生成、改编、延长或替换要求'),
   lyrics: operations.create.lyrics,
   instrumental: operations.create.instrumental,
   title: operations.create.title,
   // Without the default here: `get` takes no model, and a default would put one in its input.
   model: z.enum(Object.keys(models)).optional(),
   waitSeconds: operations.create.waitSeconds,
-  clipId: operations.get.clipId.describe('歌曲编号，remix 时填该账号自己的原曲编号'),
+  clipId: operations.get.clipId.describe('歌曲编号，改编、延长、替换时填该账号自己的原曲编号'),
   conversationId: operations.get.conversationId,
   tracks: operations.stems.tracks,
 }).superRefine((value, ctx) => {
   const { operation = 'create', ...input } = value;
   const result = z.strictObject(operations[operation]).safeParse(input);
   if (!result.success) for (const issue of result.error.issues) ctx.addIssue(issue);
+  if (operation === 'replace' && input.endSeconds - input.startSeconds < 2) {
+    ctx.addIssue({ code: 'custom', path: ['endSeconds'], message: '替换区间不足 2 秒，请调整起止时间' });
+  }
   if (operation === 'create' && input.instrumental === true && input.lyrics !== undefined) {
     ctx.addIssue({ code: 'custom', path: ['lyrics'], message: '纯音乐不能同时给歌词' });
   }
@@ -118,9 +130,10 @@ const songSchema = z.strictObject({
 }).transform(value => ((value.operation ?? 'create') === 'stems' || value.format !== undefined
   ? value : { ...value, format: 'wav' }));
 // A new song and a remix both cost credits. A split costs nothing.
-const spends = input => ['create', 'remix'].includes(input.operation ?? 'create');
+const spends = input => ['create', 'remix', 'extend', 'replace'].includes(input.operation ?? 'create');
 
 const reasons = {
+  UNCONFIRMED_EDIT: '未能核实音乐编辑结果。',
   REMIX_UNAVAILABLE: '此账号或原曲无法改编。',
   LOGIN_REQUIRED: '',
   ACCOUNT_BUSY: '该账号正在登录或续期。',
@@ -258,7 +271,7 @@ function spawnWorker(home, request, accepts, signal, spawnProcess, onSubmitted) 
 export function createFlowMusicTools(home, gemini, { spawnProcess = spawn, timeoutMs } = {}) {
   const logins = loginTracker(home);
   const runWorker = (home, request, ...rest) =>
-    logins.track(request.accountId, spawnWorker(home, request, ...rest));
+    logins.track(request.accountId, spawnWorker(home, request, ...rest), request.action !== 'quota');
   function unavailable() {
     const ids = flowMusicAccounts(home);
     if (!ids.length) return 'Flow Music 未开通：运行 node src/accounts-cli.js flowmusic-on <账号别名...>';
@@ -367,6 +380,7 @@ export function createFlowMusicTools(home, gemini, { spawnProcess = spawn, timeo
     ...(result.sourceClipId && { sourceClipId: result.sourceClipId,
       tokensBefore: result.tokensBefore, tokensLeft: result.tokensLeft,
       ...(typeof result.tokensSpent === 'number' && { tokensSpent: result.tokensSpent }) }),
+    ...(result.edit && { edit: result.edit }),
     title: result.title ?? null,
     durationSeconds: result.durationSeconds ?? null,
     ...(durationMs !== undefined && { durationMs }),
@@ -469,7 +483,8 @@ export function createFlowMusicTools(home, gemini, { spawnProcess = spawn, timeo
       + '和 gemini.music、aistudio.music 的额度分开算，一首 5 个积分。'
       + 'operation 不填就是生成；get 按歌曲编号只读取回已经生成好的，不发送、不扣积分；'
       + 'stems 把一首已有的歌拆成人声、鼓、贝斯和其余乐器四条音轨（M4A），不扣积分；'
-      + 'remix 用 accountId、clipId、prompt 改编该账号自己的整首歌，生成新版本，实测 5 积分。',
+      + 'remix 用 accountId、clipId、prompt 改编该账号自己的整首歌，生成新版本，实测 5 积分。'
+      + 'extend 延长曲尾，replace 替换局部，按整数秒指定，均需原曲账号，实测各一次 5 积分，实际区间看 edit。',
     operations: Object.keys(operations),
     viewOf: operation => ({ shape: operations[operation] }),
     inputSchema: songSchema,
@@ -493,6 +508,16 @@ export function createFlowMusicTools(home, gemini, { spawnProcess = spawn, timeo
         return deliver({ action: 'get', format: input.format ?? 'wav',
           ...(input.clipId ? { clipId: input.clipId } : { conversationId: input.conversationId }) },
         context, 'flowmusic-get');
+      }
+      if (['extend', 'replace'].includes(input.operation)) {
+        const { operation, clipId, addSeconds, startSeconds, endSeconds, waitSeconds } = input;
+        return deliver({ action: operation, clipId, format: input.format ?? 'wav',
+          prompt: songPrompt({ prompt: (operation === 'extend'
+            ? `Extend the attached song by ${addSeconds} seconds from the end. `
+            : `Replace only seconds ${startSeconds} to ${endSeconds} of the attached song. `) + input.prompt.trim() }),
+          model: models['lyria-4'],
+          ...(operation === 'extend' ? { addSeconds } : { startSeconds, endSeconds }),
+          ...(waitSeconds && { waitSeconds }) }, context, 'flowmusic-' + operation);
       }
       if (input.operation === 'remix') {
         // The same closing line a new song gets: without it the producer may answer a loose

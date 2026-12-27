@@ -226,9 +226,19 @@ class Requests(unittest.TestCase):
                           [r"C:\Users\someone\ref-1.png"], ["../ref-1.png"], ["ref-1.exe"], "ref-1.png"):
                 with self.assertRaises(Failure):
                     flow.check({**VIDEO, "stagingDir": folder, "referenceFiles": files})
-            # A picture is one thing a video takes; the picture tool does not take them.
-            with self.assertRaises(Failure):
-                flow.check({**PICTURE, "stagingDir": folder, "referenceFiles": ["ref-1.png"]})
+            image = {**PICTURE, "stagingDir": folder, "referenceFiles": ["ref-1.png"]}
+            flow.check(image)
+            self.assertIn("1 张图片为参考", flow.sentence(image))
+            flow.check({**image, **VIDEO, "frameMode": "first"})
+            for request in ({**image, "frameMode": "first"}, {**image, **VIDEO, "frameMode": "firstLast"},
+                            {**image, **VIDEO, "frameMode": "last"}):
+                with self.assertRaises(Failure):
+                    flow.check(request)
+            chip = Node(flow.GROUP, "", cls="chip-container")
+            flow.check_material([*library(), chip], image)
+            for page in (library(), [*library(), chip, chip], [*editor(), chip]):
+                with self.assertRaises(Failure):
+                    flow.check_material(page, image)
 
     def test_the_sentence_names_everything_that_was_asked_for(self):
         said = flow.sentence(VIDEO)
@@ -656,6 +666,40 @@ class Confirming(unittest.TestCase):
         window = FakeWindow([self.said(request), *lines])
         told = []
         return window, told, lambda: flow.confirm_video(window, request, lambda: told.append(1), before)
+
+    def test_veo_ingredients_need_eight_seconds(self):
+        request = {**VIDEO, "model": "veo-3.1-lite", "referenceFiles": ["input.png"]}
+        del request["durationSeconds"], request["resolution"]
+        self.assertIn("8 秒", flow.sentence(request))
+        question = "要消耗 3 个点数，开始生成这 1 个视频吗？"
+        for duration in ("4 秒", "18 秒", ""):
+            _, told, run = self.confirm(request, ["Veo 3.1 - Lite 16:9 参考图 " + duration, question])
+            with self.assertRaises(Failure):
+                run()
+            self.assertFalse(told)
+        _, _, run = self.confirm(request, ["Veo 3.1 - Lite 16:9 参考图 8 秒", question])
+        self.assertEqual(run()[0], 3)
+
+    def test_frames_need_positive_ordered_confirmation(self):
+        request = {**VIDEO, "frameMode": "firstLast", "referenceFiles": ["first.png", "last.png"]}
+        base = "Omni 1.2 Flash 16:9 3 秒 360p "
+        roles = "第1张图作为首帧，第2张图作为尾帧"
+        question = "要消耗 3 个点数，开始生成这 1 个视频吗？"
+        self.assertIn("第2张图作为尾帧", flow.sentence(request))
+        self.assertTrue(flow.confirms_frames("第一张图片用作首帧", "first"))
+        for line in ("", base, base + "第二张图作为首帧，第一张图作为尾帧", base + "不能" + roles,
+                     base + roles + "，只作参考", base + "第1张图作为首帧"):
+            window, told, run = self.confirm(request, [line, question])
+            with self.assertRaises(Failure):
+                run()
+            self.assertFalse(told)
+            self.assertNotIn("批准", window.pressed)
+        _, _, run = self.confirm(request, [base + roles, question])
+        self.assertEqual(run()[0], 3)
+        _, told, run = self.confirm({**request, "maxCredits": 2}, [base + roles, question])
+        with self.assertRaises(Failure):
+            run()
+        self.assertFalse(told)
 
     def test_a_plain_question_is_read_and_approved(self):
         window, told, run = self.confirm(

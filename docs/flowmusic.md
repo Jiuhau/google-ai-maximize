@@ -34,7 +34,7 @@ node src/accounts-cli.js flowmusic-off                           # 清空清单�
 
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
-| `operation` | 否 | `create`（默认）生成一首；`get` [按编号取回](#取回已经生成好的get)，不发送、不扣积分；`remix` [改编整首歌](#改编整首歌remix)；`stems` [拆音轨](#拆音轨stems)，不扣积分 |
+| `operation` | 否 | `create`（默认）生成一首；`extend` 延长曲尾、`replace` 局部替换；`get` [按编号取回](#取回已经生成好的get)，不发送、不扣积分；`remix` [改编整首歌](#改编整首歌remix)；`stems` [拆音轨](#拆音轨stems)，不扣积分 |
 | `prompt` | `create`、`remix` 必填 | 改编要求或要什么样的音乐：风格、乐器、情绪、速度、语言，最多 5000 字符 |
 | `lyrics` | 否 | 歌词，最多 5000 字符。和 `instrumental` 不能同时填 |
 | `instrumental` | 否 | 纯音乐，不要人声 |
@@ -66,13 +66,21 @@ node src/accounts-cli.js flowmusic-off                           # 清空清单�
 '{"requestId":"flowmusic-001","prompt":"安静的独奏钢琴小品，大约 20 秒","instrumental":true}' | node src/main.js run flowmusic.song - --wait
 ```
 
+## 延长与局部替换
+
+`operation=extend` 从曲尾延长，传 `addSeconds`（整数秒，工具接收 1–164）。`operation=replace` 只替换一段，传原曲内的 `startSeconds`、`endSeconds`（整数秒，至少相隔 2 秒，不能覆盖整曲）。两种操作都要填 `accountId`、`clipId`、`prompt` 和新的 `requestId`，只用 Lyria 4。可选 `format` 和 `waitSeconds`。
+
+只处理本账号已完成、允许改编的原曲。无法排除购买积分或余额未达到实测的 60 token 时不发送。实测每种操作各一次，各扣 60 token（5 积分）。这不是固定报价。看新对话的用量流水和前后余额，尚未对上会给 `creditsSettled=false`。结果不明只用原账号、`progress.conversationId` 和 `operation=get` 取回，不要重发。
+
+结果的 `edit.requestedRegion` 是传给网站的秒数区间。延长会把曲尾 2 秒放进过渡区，模型还会调整。工具允许过渡区比请求最多再提前 2 秒开始、终点偏移最多 2 秒。局部替换要求原样命中所选区间。核对不通过时保留原对话供取回，不重发。成品实际改动范围看 `edit.startSeconds` 和 `edit.endSeconds`。例如原曲约 43.85 秒，要求加 10 秒，实际从 39.9 秒开始衔接，总长 54.32 秒。局部替换实测 12–22 秒，成品时长不变。
+
 ## 改编整首歌（remix）
 
 ```powershell
 '{"requestId":"flowmusic-004","operation":"remix","accountId":"<result.accountId>","clipId":"<result.clipId>","prompt":"保留旋律，改成轻柔的木琴独奏，生成一个新版本"}' | node src/main.js run flowmusic.song - --wait
 ```
 
-- 填原曲所属的 `accountId`、原曲的 `clipId`、改编要求 `prompt` 和新的 `requestId`。可选 `format`、`waitSeconds` 和 `model=lyria-4`。只支持网页 Remix 的整首模式。局部替换、延长和裁剪的扣点还没实测。
+- 填原曲所属的 `accountId`、原曲的 `clipId`、改编要求 `prompt` 和新的 `requestId`。可选 `format`、`waitSeconds` 和 `model=lyria-4`。整曲用 `remix`。延长及局部替换见下文。
 - 发送前查账号、原曲归属、改编资格和余额。原曲必须已完成，至少剩 5 积分（60 token）。每次新开对话，把原曲和提示词一起交给制作人。风格和时长按提示词尽量满足。
 - `sourceClipId` 是原曲，`clipId` 是新版本。音频在 `artifacts`。结果不明时用同一账号和这次的 `conversationId` 走 `get`。
 - 改编要求也会接上「现在就生成一首，不要反问」那句固定说明，和 `create` 一样；制作人仍然只反问不生成时，报 `NO_SONG` 并带上它的原话。

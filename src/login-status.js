@@ -52,23 +52,37 @@ export function lastFailure(home, id) {
 
 // One tracker per pool. AI Studio and AI Mode have no quota probe, so report the
 // last worker's sign-in failure until a successful call or another local login.
+export const sessionChecked = Symbol('sessionChecked');
+
 export function loginTracker(home) {
+  const observations = new Map();
   const failed = new Map();
   return {
-    async track(id, work) {
+    async track(id, work, observe = true) {
       const stamp = loginTime(home, id);
       try {
         const result = await work;
         failed.delete(id);
+        if (observe) observations.set(id, { stamp, at: Date.now(), state: 'ok' });
         return result;
       } catch (error) {
-        if (error?.code === 'LOGIN_REQUIRED') failed.set(id, stamp);
+        if (error?.code === 'LOGIN_REQUIRED') {
+          failed.set(id, stamp);
+          if (observe) observations.set(id, { stamp, at: Date.now(), state: 'loginRequired' });
+        }
         throw error;
       }
     },
     report(rows) {
-      return rows.map(row => row.enabled && failed.get(row.id) === loginTime(home, row.id)
-        ? { ...row, reason: 'LOGIN_REQUIRED: ' + loginMessage(row.id, home) } : row);
+      return rows.map(row => {
+        if (!row.enabled) return row;
+        const stamp = loginTime(home, row.id);
+        const shown = failed.get(row.id) === stamp
+          ? { ...row, reason: 'LOGIN_REQUIRED: ' + loginMessage(row.id, home) } : { ...row };
+        const observation = observations.get(row.id);
+        if (observation?.stamp === stamp) Object.defineProperty(shown, sessionChecked, { value: observation });
+        return shown;
+      });
     },
   };
 }

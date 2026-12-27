@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { accountReader } from './gemini/access/accounts.js';
 import { definitions } from './gemini/contracts.js';
 import { readConnection } from './stdio.js';
+import { loginNotices } from './login-watch.js';
 import { localLoginState } from './login-status.js';
 
 export function localAccountStatus(home) {
@@ -85,6 +86,15 @@ export async function diagnose(home, { ping = heartbeat, env = process.env,
     const state = localLoginState(home, row);
     const name = row.displayName ?? row.id;
     notes.push(name + ' · ' + state + (/未完成|需要登录/.test(state) ? '，需要登录时运行 gmax login ' + name : ''));
+  }
+  const notices = loginNotices(home);
+  for (const row of direct) {
+    if (!row.enabled) continue;
+    for (const notice of notices) {
+      if (notice.accountId !== row.id) continue;
+      const label = pools.find(([id]) => id === notice.pool)?.[1] ?? notice.pool;
+      notes.push([row.displayName ?? row.id, label, notice.message].join(' · '));
+    }
   }
   const enabled = id => direct.some(row => row.id === id && row.enabled);
   const settings = switches(home);

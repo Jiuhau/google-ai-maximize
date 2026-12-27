@@ -4,6 +4,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { readInput } from './cli-input.js';
+import { loginNotices } from './login-watch.js';
 import { dataHome } from './data-home.js';
 import { unfinished as pending } from './task-state.js';
 
@@ -434,9 +435,14 @@ export async function runCli(argv) {
   if (command === 'status') {
     const { localAccountStatus } = await import('./doctor.js');
     const accounts = localAccountStatus(dataHome());
+    const notices = loginNotices(dataHome()).map(row => {
+      const displayName = accounts.find(account => account.id === row.accountId)?.displayName;
+      return displayName ? { displayName, ...row } : row;
+    });
     result = {
       ...result,
       ...(accounts.length && { accounts }),
+      loginNotices: notices,
       mcpUrl: connection.url + '/mcp',
       connectionFile: connection.connectionFile,
     };

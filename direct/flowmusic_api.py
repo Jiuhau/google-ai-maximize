@@ -108,7 +108,8 @@ class Client:
 
     def post(self, path, body, what, state=None):
         try:
-            reply = self.http.post(BASE + path, data=json.dumps(body).encode("utf-8"), timeout=TIMEOUT)
+            reply = self.http.post(BASE + path, data=json.dumps(body).encode("utf-8"), timeout=TIMEOUT,
+                                   allow_redirects=path != "/mono/conversation")
         except Exception:
             raise failed("READ_FAILED", f"连不上 Flow Music（{what}）。", state or self.state) from None
         return self._answer(reply, what)
@@ -243,10 +244,11 @@ def remix_parts(clip):
             {**event, "part_kind": "tool-return", "content": None}]
 
 
-def ask(client, conversation_id, text, model, *, source=None):
+def ask(client, conversation_id, text, model, *, source=None, edit_parts=None):
     """Send the prompt. From here on the request has left this machine."""
+    attached = edit_parts if edit_parts is not None else remix_parts(source) if source else []
     body = {
-        "parts": [*(remix_parts(source) if source else []), {"content": text, "part_kind": "user-prompt"}],
+        "parts": [*attached, {"content": text, "part_kind": "user-prompt"}],
         "reply_to": None,
         "onboarding_pick_version": None,
         "client_context": client_context(model),
@@ -262,7 +264,7 @@ def ask(client, conversation_id, text, model, *, source=None):
     try:
         answer = client.asking("/mono/conversation", body, "发送")
     except Stale:
-        if source is None:
+        if source is None and edit_parts is None:
             raise
         # A remix is never submitted twice, even on a refused token.
         raise failed("LOGIN_REQUIRED", "改编请求已发出，登录被拒，请按对话编号核对。", "unknown") from None
