@@ -583,7 +583,11 @@ export function createTasks(store, home, gemini, access) {
     const task = store.get(id);
     if (!task || !['queued', 'running'].includes(task.status) || closed) return task;
     const stopped = task.accountId && task.status === 'running'
-      ? transition(task, 'interrupted', { remoteState: 'unknown', retryable: false, cancelledAt: new Date().toISOString() })
+      ? transition(task, 'interrupted', {
+        remoteState: task.tool === 'notebook.studio' && task.progress?.ready === true
+          && task.progress.notebookId && task.progress.artifactId ? 'completed' : 'unknown',
+        retryable: false, cancelledAt: new Date().toISOString(),
+      })
       : transition(task, 'cancelled',
         task.accountId ? { remoteState: task.attempts?.length ? 'completed' : 'notStarted' } : {});
     const entry = active.get(id);

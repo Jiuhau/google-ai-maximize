@@ -62,7 +62,8 @@ export function runWorker(home, request, { signal, spawnProcess = spawn, progres
       if (final || !message || typeof message !== 'object') throw Error();
       if (message.event === 'submitted') {
         submitted = true;
-        progress(knownIds.parse(message));
+        if (message.ready !== undefined && typeof message.ready !== 'boolean') throw Error();
+        progress(knownIds.parse(message), { submitted: true, ready: message.ready === true });
       } else if (typeof message.ok === 'boolean') final = message;
       else throw Error();
     }
@@ -88,7 +89,8 @@ export function runWorker(home, request, { signal, spawnProcess = spawn, progres
         const { code, message, remoteState } = final.error;
         if (!['notStarted', 'unknown', 'completed'].includes(remoteState)) throw Error();
         const ids = knownIds.parse(final.error);
-        if (Object.keys(ids).length) progress(ids);
+        // Preflight failures echo the input IDs. They are not submission receipts.
+        if ((submitted || remoteState !== 'notStarted') && Object.keys(ids).length) progress(ids);
         const state = code === 'NOT_READY' || submitted && remoteState === 'notStarted' ? 'unknown' : remoteState;
         reject(failure(code, state, code === 'LOGIN_REQUIRED' ? loginMessage(request.accountId, home) : message, ids));
       } catch { reject(failure('INVALID_RESPONSE', uncertain)); }

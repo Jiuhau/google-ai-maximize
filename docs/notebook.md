@@ -16,6 +16,7 @@ Notebook 使用本人订阅的独立用量。已有启用的直连账号会自�
 写操作必须带新的 `requestId`。重试同一请求沿用原编号，返回原任务。只读操作可省略，想看远端最新结果时不要复用旧编号。
 
 - 查本机任务用 `task_get` 或 `gmax get <任务号>`。服务重启后也能查。运行中可查看 `progress`。
+- 下载中断时，若 `progress.ready=true` 且 `remoteState=completed`，远端成品已就绪，本地尚未确认保存成功。请用原账号和进度中的编号执行 `get`，不要重新生成。
 - Studio 返回 `interrupted` 和 `unknown` 时，保留原账号和笔记本编号。已有 `progress.artifactId` 就用 `notebook.studio` 的 `get` 查询，没有就用 `list` 核对。不要换号或重发生成。
 - `get` 默认下载，`download=false` 只查状态。就绪后从 `result.artifacts` 取 M4A、WAV 或 PDF 本机文件。每个文件最多 256 MiB。成品已存在但保存失败时 `remoteState` 为 `completed`，用 `get` 再取。
 - 问答中断请在原账号的笔记本内核对。添加来源或新建中断先查列表，服务不会自动重发。
