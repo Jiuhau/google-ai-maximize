@@ -9,6 +9,9 @@ import { unfinished as pending } from './task-state.js';
 
 const usage = [
   'login [account]',
+  'accounts',
+  'alias <id> <中文名>',
+  'doctor',
   'tools [--available]',
   'pool <id> on|off',
   'tool <id> on|off',
@@ -297,10 +300,11 @@ async function get(args) {
   return print(task, connection);
 }
 
-function summary({ id, tool, input, accountId, status, createdAt, queueReason, recovery }) {
+function summary({ id, tool, input, displayName, accountId, status, createdAt, queueReason, recovery }) {
   return {
     id, tool,
     ...(input?.operation !== undefined && { operation: input.operation }),
+    ...(displayName && { displayName }),
     ...(accountId !== undefined && { account: accountId }),
     status,
     // Local time, to the second.
@@ -356,6 +360,27 @@ export async function runCli(argv) {
   let endpoint;
   let body;
   switch (command) {
+    case 'doctor': {
+      if (argv.length !== 1) throw invalidCommand();
+      const { diagnose } = await import('./doctor.js').catch(() => {
+        throw Error('诊断组件加载失败，请检查 Node.js 版本并在项目目录运行 .\\install.cmd。');
+      });
+      return console.log((await diagnose(dataHome())).join('\n'));
+    }
+    case 'accounts':
+    case 'alias': {
+      if (argv.length !== (command === 'alias' ? 3 : 1)) throw invalidCommand();
+      const { manageAccounts, OnboardError } = await import('./gemini/onboard.js');
+      try {
+        const rows = await manageAccounts(dataHome(), { action: command === 'alias' ? 'alias' : 'list', id, name: option });
+        if (!rows) return console.log('已设置本机中文名。原 ID 和历史任务保持不变。');
+        return console.log(rows.map(row => (row.displayName ? row.displayName + '（' + row.id + '）' : row.id)
+          + (row.enabled ? ' 已启用' : ' 已停用')).join('\n') || '尚未登记账号，运行 gmax login 登录。');
+      } catch (error) {
+        if (error instanceof OnboardError && /[\u4e00-\u9fff]/.test(error.message)) throw error;
+        throw Error('无法处理本机账号，请检查配置、权限和重名，等待其他账号操作结束后再试。');
+      }
+    }
     case 'login': {
       const { runLogin } = await import('./login-cli.js');
       return runLogin(argv.slice(1));
@@ -404,11 +429,14 @@ export async function runCli(argv) {
     const held = (result.accounts ?? []).filter(account => account.pending);
     result = { tools: result.tools.filter(tool => tool.effective),
       // Accounts an unresolved submission keeps from sending, and why.
-      ...(held.length && { pendingAccounts: held.map(({ id, reason, pending }) => ({ id, reason, ...pending })) }) };
+      ...(held.length && { pendingAccounts: held.map(({ displayName, id, reason, pending }) => ({ ...(displayName && { displayName }), id, reason, ...pending })) }) };
   }
   if (command === 'status') {
+    const { localAccountStatus } = await import('./doctor.js');
+    const accounts = localAccountStatus(dataHome());
     result = {
       ...result,
+      ...(accounts.length && { accounts }),
       mcpUrl: connection.url + '/mcp',
       connectionFile: connection.connectionFile,
     };

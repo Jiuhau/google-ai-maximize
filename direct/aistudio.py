@@ -25,6 +25,7 @@ if __name__ == "__main__":
     sys.modules["aistudio"] = sys.modules[__name__]  # for the modules that build on this one
 
 import dedicated_browser as browser
+from submission_risk import ACTIVITY
 from vault import Failure, Vault, valid
 
 HOST = "aistudio.google.com"
@@ -145,6 +146,7 @@ def sources(nodes):
 
 
 NOTICES = [
+    ("VERIFICATION_REQUIRED", ACTIVITY),
     ("VERIFICATION_REQUIRED", re.compile(
         r"unusual traffic|not a robot|verify (?:you.re|that you are) human|verify it.s you|异常流量|进行人机身份验证|验证您的身份", re.I)),
     ("STUDIO_QUOTA_EXHAUSTED", re.compile(

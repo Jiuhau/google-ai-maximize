@@ -1,3 +1,5 @@
+import { createInterface } from 'node:readline/promises';
+import { loginSelection } from './login-tool.js';
 import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -8,16 +10,30 @@ import { readConnection, forward } from './stdio.js';
 const root = fileURLToPath(new URL('../', import.meta.url));
 
 export async function runLogin(args) {
-  const [accountId] = args;
-  if (args.length > 1 || (args.length && !/^[a-zA-Z0-9_-]{1,128}$/.test(accountId))) {
+  const interactive = process.stdin.isTTY && process.stdout.isTTY && process.stderr.isTTY;
+  if (args.length > 1) {
     throw Error('用法为 gmax login 或 gmax login 本机账号名。密码和验证码只填在 Google 页面上。');
   }
-  if (process.stdin.isTTY && process.stdout.isTTY && process.stderr.isTTY) {
-    const env = { ...process.env, PYTHONUTF8: '1' };
+  const home = dataHome();
+  let selection = loginSelection(home, { accountId: args[0] });
+  if (selection.menu) {
+    if (!interactive || process.env.GAM_LOGIN_WINDOW) throw Error(selection.menu);
+    const terminal = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      const answer = await terminal.question(selection.menu + '\n输入序号，回车取消：');
+      if (!answer) return;
+      const row = /^[1-9]\d*$/.test(answer) && selection.rows[Number(answer) - 1];
+      if (!row) throw Error('序号无效，未打开登录窗口。请重新运行 gmax login 选择。');
+      selection = loginSelection(home, { accountId: row.id }, row);
+    } finally { terminal.close(); }
+  }
+  const { id: accountId, name } = selection;
+  if (interactive) {
+    const env = { ...process.env, GAM_LOGIN_NAME: name, PYTHONUTF8: '1' };
     for (const key of Object.keys(env)) if (/^(https?_proxy|all_proxy)$/i.test(key)) delete env[key];
     if (existsSync(join(dataHome(), 'legacy-proxy'))) env.GAM_PROXY ||= 'http://127.0.0.1:7897';
     const result = spawnSync(join(root, 'direct', '.venv', 'Scripts', 'python.exe'),
-      ['-I', join(root, 'direct', 'login.py'), '--', ...args], { cwd: root, env, stdio: 'inherit' });
+      ['-I', join(root, 'direct', 'login.py'), '--', accountId], { cwd: root, env, stdio: 'inherit' });
     if (result.error) throw Error('登录组件未安装，请在项目目录运行 .\\install.cmd。');
     process.exitCode = result.status ?? 1;
     return;
@@ -33,5 +49,5 @@ export async function runLogin(args) {
   const text = reply?.result?.content?.[0]?.text;
   if (!text) throw Error('登录服务未连接，请在项目目录运行 .\\install.cmd 后再试。');
   if (reply.result.isError) throw Error(text);
-  console.log(text.startsWith('演练模式') ? text : '已在新窗口打开登录');
+  console.log(text.startsWith('演练模式') ? text : '已在新窗口打开登录，本机账号为 ' + name);
 }

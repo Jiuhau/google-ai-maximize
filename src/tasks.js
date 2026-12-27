@@ -1,3 +1,4 @@
+import { localNames } from './account-names.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -114,12 +115,15 @@ export function createTasks(store, home, gemini, access) {
       row.operations = row.effective ? detail.operations : [];
       if (!row.effective) row.reason ??= detail?.reason || 'Gemini unavailable';
     }
+    let names;
+    try { names = localNames(home); } catch { /* Account diagnostics remain available. */ }
+    const show = names?.show ?? (row => row);
     for (const pool of catalog.pools) {
       const ask = catalog.tools.filter(row => row.pool === pool.id).map(row => store.getTool(row.id).poolAccounts).find(Boolean);
       const accounts = ask?.();
-      if (accounts?.length) pool.accounts = accounts;
+      if (accounts?.length) pool.accounts = accounts.map(show);
     }
-    catalog.accounts = state?.accounts ?? [];
+    catalog.accounts = (state?.accounts ?? []).map(show);
     catalog.registryVersion = createHash('sha256').update(JSON.stringify(catalog)).digest('hex');
     return catalog;
   }
@@ -488,6 +492,10 @@ export function createTasks(store, home, gemini, access) {
     if (closed) throw requestError('Task scheduler is closed', 503);
     const tool = store.getTool(name);
     if (!tool) throw requestError('Tool unavailable', 404);
+    if (typeof input?.accountId === 'string' && tool.pool !== 'test') {
+      try { input = { ...input, accountId: localNames(home).resolve(input.accountId) }; }
+      catch (error) { throw requestError(error.message, 400); }
+    }
     // The full schema is stable even when a previously accepted operation is hidden.
     const result = tool.inputSchema.safeParse(input);
     if (!result.success) {
@@ -526,7 +534,13 @@ export function createTasks(store, home, gemini, access) {
 
   // What a queued task is waiting for, or whether an unknown result is still being fetched.
   // Derived when read, never stored.
-  function annotate(task) {
+  function annotate(task, names) {
+    if (task?.accountId) {
+      try {
+        names ??= localNames(home);
+        task = names.show(task);
+      } catch { /* A damaged account list must not prevent historical retrieval. */ }
+    }
     if (task?.status === 'interrupted' && task.accountId && !active.has(task.id) && !cancelledByCaller(task)) {
       const recovery = gemini?.recovery?.(task);
       return recovery ? { ...task, recovery } : task;
@@ -534,13 +548,13 @@ export function createTasks(store, home, gemini, access) {
     // Only account work ever waits for another task; local tools start at once.
     if (task?.status !== 'queued' || !task.accountId || active.get(task.id)?.concurrent) return task;
     const ids = [...active.get(task.id)?.places.keys() ?? []];
-    const reasons = (ids.length ? ids : [task.accountId]).map(id => waitingFor(task, id));
+    const reasons = (ids.length ? ids : [task.accountId]).map(id => waitingFor(task, id, names?.name(id) ?? id));
     // One of its accounts is free: it is about to start.
     if (!reasons.every(Boolean)) return task;
     return { ...task, queueReason: reasons.join('') + (reasons.length > 1 ? '哪个账号先空出来就用哪个。' : '') };
   }
 
-  function waitingFor(task, accountId) {
+  function waitingFor(task, accountId, label) {
     const holder = holders.get(accountId);
     let ahead = 0;
     for (const entry of active.values()) {
@@ -549,10 +563,10 @@ export function createTasks(store, home, gemini, access) {
     }
     if (holder && holder.task.id !== task.id) {
       const doing = active.get(holder.task.id) === holder ? '正在执行任务' : '正在结束已取消的任务';
-      return `账号 ${accountId} ${doing} ${holder.task.id}（${holder.task.tool}）`
+      return `账号 ${label} ${doing} ${holder.task.id}（${holder.task.tool}）`
         + (ahead ? `，它后面还有 ${ahead} 个任务排在本任务前面` : '') + '。';
     }
-    if (ahead) return `账号 ${accountId} 前面还有 ${ahead} 个任务在排队。`;
+    if (ahead) return `账号 ${label} 前面还有 ${ahead} 个任务在排队。`;
   }
 
   function getTask(id) {
@@ -560,7 +574,9 @@ export function createTasks(store, home, gemini, access) {
   }
 
   function listTasks() {
-    return store.list().map(annotate);
+    let names;
+    try { names = localNames(home); } catch { /* Fall back to the original ids. */ }
+    return store.list().map(task => annotate(task, names));
   }
 
   function cancel(id) {

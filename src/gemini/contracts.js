@@ -334,7 +334,7 @@ export const definitions = [
       domains, dateFrom: date, dateTo: date, maxSources: positive, sourceRefs,
     }) }, (value, ctx) => ordered(value, ctx, 'dateFrom', 'dateTo')),
   }),
-  define('research', '对话调研', '制定、确认和执行深度调研计划，查询或导出报告。', {
+  define('research', '对话调研', '运行深度调研、追问、查看进度或取回报告。', {
     run: op({ topic: text, ...opt({ requirements: text, model: text }) }),
     followUp: op({ researchId: text, expectedTurnId: text, prompt: text, ...opt({ model: text }) }),
     plan: op({ topic: text, ...materials, ...modelLanguage, ...opt({
@@ -364,7 +364,7 @@ export const definitions = [
       ...opt({ aspectRatio: ratio, size: text, count: positive, model: text }) }),
     get: query({ imageId: text }),
   }),
-  define('video', '创作', '生成、编辑视频或原生 GIF。', {
+  define('video', '创作', '生成视频或按视频编号取回成片。', {
     generate: op({ prompt: text, ...opt({ imageRefs: refs, aspectRatio: ratio, durationSeconds: positive, resolution: text, withAudio: z.boolean(), model: text }) }),
     edit: op({ videoRef: text, prompt: text, ...opt({ imageRefs: refs, timeRange, durationSeconds: positive, resolution: text, expectedVersionId: text }) }),
     gif: op({ mode: choice('generate', 'edit'), prompt: text, ...opt({
@@ -394,7 +394,7 @@ export const definitions = [
     get: query({ canvasId: text, ...opt({ versionId: text }) }),
     versions: query({ canvasId: text, ...pagination }),
   }),
-  define('slides', '创作', '创建、修改和导出演示文稿。', {
+  define('slides', '创作', '创建演示文稿或按演示文稿编号取回。', {
     create: op({ prompt: text, ...materials, ...modelLanguage, ...opt({ title: text, slideCount: positive, theme: text }) }),
     update: op({ presentationId: text, ...version, instructions: text, ...opt({ slideIds: refs, inputRefs: refs }) }),
     get: query({ presentationId: text, ...opt({ versionId: text }) }),

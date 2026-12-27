@@ -29,6 +29,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import flow_session as session
+from submission_risk import ACTIVITY
 from vault import Failure, Vault, login_required
 
 BASE = "https://flow.google.com"
@@ -96,7 +97,7 @@ class Client:
             location = response.headers.get("location") or ""
         except Exception:
             raise unreadable("网络错误或超时") from None
-        if status == 429 or "/sorry/" in location:
+        if status == 429 or "/sorry/" in location or (status >= 400 and ACTIVITY.search(body)):
             raise challenged()
         if status == 200:
             return body
