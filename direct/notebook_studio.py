@@ -149,7 +149,7 @@ async def execute(client, request, announce):
         raise _error(ids, "GENERATION_FAILED", "生成失败，请在原笔记本检查来源和用量。", "completed")
     if stage:
         try:
-            announce(**ids, ready=True)
+            announce(**ids, ready=True, media_kind=item["kind"])
             item["file"] = await download(client.artifacts, stage, notebook, ids["artifactId"], item["kind"])
         except Exception:
             raise _error(ids, "DOWNLOAD_FAILED", "作品已完成，下载或文件格式校验失败。" + _GET, "completed") from None

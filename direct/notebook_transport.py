@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from contextlib import contextmanager
 from urllib.parse import parse_qs
 from unittest.mock import patch
@@ -101,6 +102,24 @@ def matches(action, expected, method, params):
     return [expected["url"]] in (entry[2], entry[7])
 
 
+def content_host(host):
+    labels = host.split(".")
+    return (len(host) <= 253 and host.endswith(".googleusercontent.com")
+            and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                    and not label.startswith("xn--") for label in labels))
+
+
+def media_path(path):
+    # HTTPX has already decoded one layer. Reject ambiguous encodings and
+    # interactive routes even under a locale or product prefix.
+    return (path.strip("/") and not path.startswith("//")
+            and not re.search(r"[%\\\x00-\x20\x7f]", path)
+            and not re.search(r"(?:^|/)(?:accounts?|servicelogin|signin|login|challenge|verify|verification|"
+                              r"consent|oauth2?|auth|authorize|authorization|captcha|recaptcha)(?:[./;_-]|$)",
+                              path, re.I)
+            and not any(part in (".", "..") for part in path.split("/")))
+
+
 class Boundary:
     def __init__(self, action, announce, auth, book=None):
         self.action = action
@@ -116,15 +135,17 @@ class Boundary:
         self.expected = None
         self.remaining = MAX_DOWNLOAD
         self.download_ready = False
+        self.audio_ready = False
         self.media_redirect = None
 
-    def studio_progress(self, **event):
+    def studio_progress(self, *, media_kind=None, **event):
         # Studio reports readiness only after matching the artifact in the
         # owned notebook. Let Progress validate the IDs before enabling GET.
         self.announce(**event)
         if (event.get("ready") is True and event.get("artifactId")
                 and self.book and event.get("notebookId") == self.book):
             self.download_ready = True
+            self.audio_ready = media_kind == "audio" and self.action in ("studioGet", "studioAudio")
 
     def authorize(self, request):
         if self.expected is not None or request.get("notebookId") != self.book:
@@ -134,19 +155,28 @@ class Boundary:
     def check(self, request):
         redirect, self.media_redirect = self.media_redirect, None
         ticket = request.extensions.pop("notebook_media_redirect", None)
+        if (redirect or ticket is not None) and request.method != "GET":
+            raise blocked()
         url = request.url
         if url.scheme != "https" or url.port is not None or url.userinfo or url.fragment:
             raise blocked()
         host = url.host
         if request.method == "GET":
-            if host == "lh3.google.com":
-                if (not self.download_ready or not redirect or ticket is not redirect[0]
-                        or str(url) != redirect[1] or url.path.strip("/") == ""
-                        or url.path.lower().strip("/").split("/")[0] in (
-                            "accounts", "servicelogin", "signin", "login", "challenge", "oauth2")):
+            if redirect or ticket is not None:
+                if (not self.audio_ready or not redirect or ticket is not redirect[0]
+                        or str(url) != redirect[1] or not media_path(url.path)):
+                    raise blocked()
+                hop = redirect[2]
+                if hop == 3:
+                    for name in ("cookie", "authorization", "proxy-authorization", "x-goog-authuser", "referer"):
+                        request.headers.pop(name, None)
+                request.headers["Accept-Encoding"] = "identity"
+                return hop
+            if self.audio_ready and host.endswith(".googleusercontent.com"):
+                if not content_host(host) or not media_path(url.path):
                     raise blocked()
                 request.headers["Accept-Encoding"] = "identity"
-                return
+                return 0
             if (self.action in ("studioGet", "studioAudio", "studioSlides")
                     and url.path != "/" and "%" not in host and "\\" not in host and (
                 host in ("notebook.google.com", "notebooklm.google.com", "drive.usercontent.google.com",
@@ -211,7 +241,7 @@ class Boundary:
             raise self.failure
         try:
             try:
-                self.check(request)
+                hop = self.check(request)
             except (ValueError, IndexError, KeyError, TypeError, httpx.RequestNotRead):
                 raise blocked() from None
             response = await transport.handle_async_request(request)
@@ -227,14 +257,19 @@ class Boundary:
                 response.stream = LimitedStream(response.stream, self)
                 # HTTPX carries extensions into its redirect request. Bind this
                 # single hop to both the originating chain and exact Location.
-                if (self.download_ready and self.action in ("studioGet", "studioAudio")
-                        and request.url.host.endswith(".googleusercontent.com")
-                        and status in (301, 302, 303, 307, 308)):
+                if self.audio_ready and status in (301, 302, 303, 307, 308):
                     locations = response.headers.get_list("location")
-                    if len(locations) == 1 and locations[0].startswith("https://lh3.google.com/"):
-                        ticket = object()
-                        request.extensions["notebook_media_redirect"] = ticket
-                        self.media_redirect = (ticket, locations[0])
+                    target = (re.fullmatch(r"https://([a-z0-9.-]+)/[^#\\\s]+", locations[0])
+                              if len(locations) == 1 else None)
+                    host = target[1] if target else ""
+                    if not ((hop == 0 and host == "lh3.google.com")
+                            or (hop == 1 and content_host(host))
+                            or (hop == 2 and host == "drum.usercontent.google.com")):
+                        await response.aclose()
+                        raise blocked()
+                    ticket = object()
+                    request.extensions["notebook_media_redirect"] = ticket
+                    self.media_redirect = (ticket, locations[0], hop + 1)
             if request.method == "POST" and 300 <= status < 400:
                 await response.aclose()
                 raise blocked()

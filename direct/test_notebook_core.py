@@ -404,7 +404,7 @@ class Core(unittest.IsolatedAsyncioTestCase):
         origin = "https://test.googleusercontent.com/audio"
         target = "https://lh3.google.com/media?example=1"
         gate = Boundary("studioGet", worker.Progress(REQUEST, self.events.append).announce, self.auth, BOOK)
-        gate.studio_progress(notebookId=BOOK, artifactId="talk", ready=True)
+        gate.studio_progress(notebookId=BOOK, artifactId="talk", ready=True, media_kind="audio")
         self.redirect = target
         with gate.install():
             async with httpx.AsyncClient() as client:
@@ -437,7 +437,7 @@ class Core(unittest.IsolatedAsyncioTestCase):
         for start, ready, location in cases:
             gate = Boundary("studioGet", worker.Progress(REQUEST, self.events.append).announce, self.auth, BOOK)
             if ready:
-                gate.studio_progress(notebookId=BOOK, artifactId="talk", ready=True)
+                gate.studio_progress(notebookId=BOOK, artifactId="talk", ready=True, media_kind="audio")
             self.redirect = location
             self.calls.clear()
             with gate.install():
@@ -447,7 +447,7 @@ class Core(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.calls, ["download"])
 
         gate = Boundary("studioAudio", worker.Progress(REQUEST, self.events.append).announce, self.auth, BOOK)
-        gate.studio_progress(notebookId=BOOK, artifactId="talk", ready=True)
+        gate.studio_progress(notebookId=BOOK, artifactId="talk", ready=True, media_kind="audio")
         self.redirect = target
         self.calls.clear()
         with gate.install():
@@ -457,6 +457,47 @@ class Core(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(Failure):
                     await client.send(first.next_request, follow_redirects=True)
         self.assertEqual(self.calls, ["download", "download"])
+
+    async def test_audio_content_chain_is_bounded_and_cannot_be_forged(self):
+        origin = "https://test.googleusercontent.com/audio"
+        first = "https://lh3.google.com/media"
+        second = "https://example.googleusercontent.com/stream"
+        last = "https://drum.usercontent.google.com/media?example=1"
+
+        async def rejected(chain, count, kind="audio", start=origin):
+            calls = []
+
+            async def wire(transport, request):
+                calls.append(request.url.host)
+                return httpx.Response(302, headers={"Location": chain[len(calls) - 1]},
+                                      stream=httpx.ByteStream(b""))
+
+            progress = worker.Progress(REQUEST, self.events.append)
+            gate = Boundary("studioGet", progress.announce, self.auth, BOOK)
+            gate.studio_progress(notebookId=BOOK, artifactId="talk", ready=True, media_kind=kind)
+            with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", wire), gate.install():
+                async with httpx.AsyncClient(follow_redirects=True) as client:
+                    with self.assertRaises(Failure):
+                        await client.get(start)
+            self.assertEqual(len(calls), count)
+
+        await rejected([], 0, start=last)
+        await rejected([last], 1)
+        await rejected([first, last], 2)
+        await rejected([first], 1, kind="slides")
+        await rejected([first, second, last, origin], 4)
+        for host in ("other", "sub.drum", "-fake", "fake-", "fake..test", "fake_test", "a" * 64, "xn--test"):
+            await rejected([first, second, f"https://{host}.usercontent.google.com/media"], 3)
+        for host in ("-fake", "fake-", "fake..test", "fake_test", "a" * 64, "xn--test"):
+            await rejected([first, f"https://{host}.googleusercontent.com/media"], 2)
+        for bad in ("https://usercontent.google.com/media", "https://fakeusercontent.google.com/media",
+                    "https://drum.usercontent.google.com.example.invalid/media",
+                    "https://accounts.google.com/signin", last.replace("https:", "http:"),
+                    last.replace(".com/", ".com:443/"), last.replace("drum", "user@drum")):
+            await rejected([first, second, bad], 3)
+        for path in ("", "v2/signin", "a/ServiceLogin", "oauth2/auth", "challenge", "verification",
+                     "accounts", "login", "consent", "%61uthorize", "%252Flogin"):
+            await rejected([first, second, "https://drum.usercontent.google.com/" + path], 3)
 
     async def test_block_untrusted_download_and_size(self):
         for url in ("https://evil.invalid/x", "http://test.googleusercontent.com/x",

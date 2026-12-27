@@ -52,7 +52,7 @@ test('Notebook tasks through the isolated worker and SDK to simulated HTTP', { s
       row = tasks.getTask(id);
     } while (['queued', 'running'].includes(row.status));
     assert.equal((await tasks.submit(name, input)).id, id);
-    assert.doesNotMatch(JSON.stringify(row), /googleusercontent|fake-sid/);
+    assert.doesNotMatch(JSON.stringify(row), /googleusercontent|usercontent\.google\.com|fake-sid/);
     return row;
   }
 
@@ -98,6 +98,10 @@ test('Notebook tasks through the isolated worker and SDK to simulated HTTP', { s
   assert.equal(pending.status, 'interrupted');
   assert.match(pending.error, /NOT_READY/);
   assert.equal(pending.progress.artifactId, 'talk');
+  const audio = await finish('studio', { ...book, operation: 'get', requestId: 'get-audio',
+    artifactId: pending.progress.artifactId });
+  assert.equal(audio.status, 'succeeded', audio.error);
+  assert.equal(audio.result.artifacts[0].mimeType, 'audio/mp4');
   const fetched = await finish('studio', { ...book, operation: 'get', requestId: 'read-only',
     artifactId: pending.progress.artifactId, download: false });
   assert.equal(fetched.status, 'succeeded', fetched.error);

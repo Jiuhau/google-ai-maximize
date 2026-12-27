@@ -252,22 +252,22 @@ class Studio(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(list(self.stage.iterdir()))
         self.assertEqual(self.events.call_args_list, [
             call(notebookId="book"), call(notebookId="book", artifactId="talk"),
-            call(notebookId="book", artifactId="talk", ready=True),
+            call(notebookId="book", artifactId="talk", ready=True, media_kind="audio"),
         ])
 
     async def test_get_ready_before_interrupted_download(self):
         async def interrupt(*args):
-            self.events.assert_called_once_with(notebookId="book", artifactId="talk", ready=True)
+            self.events.assert_called_once_with(notebookId="book", artifactId="talk", ready=True, media_kind="audio")
             raise asyncio.CancelledError
 
         with patch.object(notebook_studio, "download", side_effect=interrupt):
             with self.assertRaises(asyncio.CancelledError):
                 await self.run_action()
-        self.events.assert_called_once_with(notebookId="book", artifactId="talk", ready=True)
+        self.events.assert_called_once_with(notebookId="book", artifactId="talk", ready=True, media_kind="audio")
         self.assertFalse(list(self.stage.iterdir()))
 
     async def test_get_download_failure_has_ready_evidence(self):
         self.assets.download_url.side_effect = TimeoutError(URL)
         err = await self.error("DOWNLOAD_FAILED", "completed", artifactId="deck")
         self.assertEqual(err["artifactId"], "deck")
-        self.events.assert_called_once_with(notebookId="book", artifactId="deck", ready=True)
+        self.events.assert_called_once_with(notebookId="book", artifactId="deck", ready=True, media_kind="slides")
