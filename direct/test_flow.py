@@ -245,6 +245,23 @@ class Requests(unittest.TestCase):
 
 
 class Pages(unittest.TestCase):
+    def test_activity_response_does_not_ask_for_another_login(self):
+        client = unittest.mock.Mock()
+        client.http.request.return_value = unittest.mock.Mock(
+            status_code=403, headers={}, text="PUBLIC_ERROR_UNUSUAL_ACTIVITY")
+        with self.assertRaises(Failure) as caught:
+            flow_read.Client._send(client, "GET", "https://example.invalid/")
+        self.assertEqual(caught.exception.error["code"], "VERIFICATION_REQUIRED")
+        client.http.request.assert_called_once()
+
+    def test_activity_notices_are_not_content_failures_or_prompt_echoes(self):
+        for words in ("PUBLIC_ERROR_UNUSUAL_ACTIVITY", "Unusual activity", "检测到异常活动", "不寻常的活动"):
+            page = [root(), text(words), Node(flow.GROUP, "", cls="feed-scroller"), text("生成失败")]
+            self.assertEqual(flow.failure_notice(page)[0], "VERIFICATION_REQUIRED")
+            self.assertIsNone(flow.failure_notice([root(), text(words)], {words}))
+        self.assertEqual(flow.failure_notice([root(), text("违反内容政策")])[0], "FLOW_REFUSED")
+
+
     def test_the_credit_question_is_read_as_a_number(self):
         found = flow.COST.search("要消耗 3 个点数，开始生成这 1 个视频吗？")
         self.assertEqual(found.group(1), "3")

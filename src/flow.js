@@ -1,3 +1,4 @@
+import { submissionGate } from './submission-gate.js';
 import { loginMessage, loginTracker, loginTime } from './login-status.js';
 // The Flow pool: videos and pictures made with the subscription's Google Flow credits.
 // Credits are read straight over HTTP (direct/flow_read.py); generating works the page in the
@@ -323,13 +324,15 @@ function spawnWorker(home, script, request, accepts, signal, spawnProcess, onSub
       if (reply.ok) return resolveResult(reply.result);
       const { code, remoteState, message } = reply.error;
       // Once the spend is approved nobody may say it never was: that would allow a second one.
-      fail(code, submitted && remoteState === 'notStarted' ? 'unknown' : remoteState, message);
+      fail(code === 'PUBLIC_ERROR_UNUSUAL_ACTIVITY' ? 'VERIFICATION_REQUIRED' : code,
+        submitted && remoteState === 'notStarted' ? 'unknown' : remoteState, message);
     });
     child.stdin.end(JSON.stringify(request) + '\n', 'utf8');
   });
 }
 
 export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs } = {}) {
+  const gate = submissionGate(home, 'flow');
   const logins = loginTracker(home);
   const runWorker = (home, script, request, ...rest) =>
     logins.track(request.accountId, spawnWorker(home, script, request, ...rest));
@@ -375,6 +378,7 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
   const fits = (id, input) => !longVideo(input) || tierOf(home, id) !== 'pro';
 
   function bind(input, pictures) {
+    gate.check();
     const reason = unavailable();
     if (reason) throw refusal(404, reason);
     const ids = flowAccounts(home);
@@ -427,21 +431,26 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
   async function send(request, context, accountId, action, prepare) {
     const startedAt = Date.now();
     let started = false;
+    function checkAccount() {
+      context.assertEnabled?.();
+      // It may have waited for hours: the pool can be off or on other accounts by now.
+      if (!gemini.dedicated(accountId) || !flowAccounts(home).includes(accountId)) {
+        throw Object.assign(new Error('Flow 已关闭或换了账号，没有发送。'), { statusCode: 409 });
+      }
+    }
     try {
-      return await gemini.occupy(accountId, async () => {
-        context.assertEnabled?.();
-        // It may have waited for hours: the pool can be off or on other accounts by now.
-        if (!gemini.dedicated(accountId) || !flowAccounts(home).includes(accountId)) {
-          throw Object.assign(new Error('Flow 已关闭或换了账号，没有发送。'), { statusCode: 409 });
-        }
-        const before = await prepare?.();
+      return await gemini.occupy(accountId, () => gate.run(context.signal, async before => {
+        checkAccount();
         started = true;
         const result = await runWorker(home, worker, { accountId, ...request }, isWork,
           AbortSignal.any([AbortSignal.timeout(timeoutMs ?? budgetMs), ...(context.signal ? [context.signal] : [])]),
           spawnProcess,
           () => context.onProgress?.({ submittedAt: new Date().toISOString(), sentTo: accountId }));
         return { ...result, ...(before && await charged(accountId, before, context.signal)) };
-      });
+      }, () => {
+        checkAccount();
+        return prepare?.();
+      }));
     } catch (error) {
       // Without a worker nothing can have been sent.
       throw started ? error : Object.assign(error, { remoteState: 'notStarted' });
@@ -465,14 +474,14 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
   }
 
   const common = { pool: 'flow', unavailable,
-    poolAccounts: () => logins.report(flowStatus(home, id => Boolean(gemini.dedicated(id)))),
+    poolAccounts: () => gate.report(logins.report(flowStatus(home, id => Boolean(gemini.dedicated(id))))),
     // Reading nothing at all is reported, so the answer can say its figures are from the last
     // time rather than from now.
     async poolQuota(signal, only, noBrowser) {
       const ids = flowAccounts(home).filter(id => (!only || id === only) && gemini.dedicated(id));
       const tried = await Promise.allSettled(ids.map(id => readBalance(id, { signal, noBrowser, force: noBrowser })));
       if (ids.length && tried.every(one => one.status === 'rejected')) throw tried[0].reason;
-      return logins.report(flowStatus(home, id => Boolean(gemini.dedicated(id))));
+      return gate.report(logins.report(flowStatus(home, id => Boolean(gemini.dedicated(id)))));
     } };
 
   const video = {
@@ -527,7 +536,10 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
             ...(thinking && { thinking }), stagingDir: stage }, context, context.accountId, 'flow-image',
           // A picture costs no credits. The figures are still read on both sides, so the result
           // can show it really cost nothing rather than say so.
-          () => readBalance(context.accountId, { signal: context.signal, force: true }).catch(() => null));
+          () => readBalance(context.accountId, { signal: context.signal, force: true }).catch(error => {
+            if (error.code === 'VERIFICATION_REQUIRED') throw error;
+            return null;
+          }));
         } catch (error) {
           if (error?.code === 'FLOW_IMAGE_QUOTA_EXHAUSTED') {
             notePictures(home, context.accountId, error.detail, nextPacificDay());
@@ -553,6 +565,7 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
     || (savedBalance(home, id)?.models?.upsample4k ?? tierOf(home, id) !== 'pro');
 
   function bindUpscale(input) {
+    gate.check();
     const reason = unavailable();
     if (reason) throw refusal(404, reason);
     const ids = flowAccounts(home);
@@ -622,6 +635,7 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
   // Which account may take this: only the one that holds the piece, and for a long new piece
   // only an Ultra plan. A plan not read yet is tried all the same; the page has the last word.
   function bindChange(input) {
+    gate.check();
     const reason = unavailable();
     if (reason) throw refusal(404, reason);
     const ids = flowAccounts(home);

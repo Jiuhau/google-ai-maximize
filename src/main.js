@@ -91,7 +91,7 @@ async function serve() {
     tasks.watchPending();
     // Deletes the conversations this service opened once they are done with, if that is turned on.
     autoCleanup = watchAutoCleanup(home, tasks.removeConversations);
-    queries = createQueries({ getTask: tasks.getTask, store, gemini });
+    queries = createQueries({ home, getTask: tasks.getTask, store, gemini });
     queries.tools.push(loginTool(home, { rehearse: process.env.GAM_LOGIN_REHEARSAL === '1' }));
     const mcp = createMcpHandler({
       listTools: access.catalog,

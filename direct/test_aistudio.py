@@ -86,6 +86,11 @@ class PageTests(unittest.TestCase):
         broken = page(ASKED, [*full, Node(TEXT, "An internal error has occurred.")])
         self.assertEqual(studio.notice(broken, replied=True)[0], "STUDIO_ERROR")
 
+    def test_risk_is_distinct_from_a_content_error(self):
+        for words in ("Unusual activity", "PUBLIC_ERROR_UNUSUAL_ACTIVITY", "检测到异常行为"):
+            self.assertEqual(studio.notice([root(), Node(TEXT, words)])[0], "VERIFICATION_REQUIRED")
+        self.assertEqual(studio.notice([root(), Node(TEXT, "Content blocked")])[0], "STUDIO_ERROR")
+
     def test_error_messages_are_recognised_and_cleaned(self):
         for words, code in [("权限遭拒", "PERMISSION_DENIED"), ("The caller does not have permission", "PERMISSION_DENIED"),
                             ("已达到 Google AI Pro 每日限额，8 小时后重置", "STUDIO_QUOTA_EXHAUSTED"),

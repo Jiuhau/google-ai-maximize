@@ -1,3 +1,4 @@
+import { directory } from '../../account-names.js';
 import { loginMessage } from '../../login-status.js';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -133,6 +134,7 @@ export function effectiveVerified(account) {
 
 const accountSchema = z.strictObject({
   id: label,
+  displayName: z.string().optional(),
   transport: z.enum(['browser', 'local', 'gemini-webapi']).default('browser'),
   browser: z.string().min(1).max(256).regex(/^[^\p{Cc}]+$/u).refine(v => v.trim() === v).optional(),
   endpoint: z.string().regex(/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/)
@@ -159,6 +161,7 @@ export function accountReader(home, definitions) {
 
   function parse(source) {
     const { accounts } = configSchema.parse(JSON.parse(source.replace(/^\uFEFF/, '')));
+    directory(accounts);
     const ids = new Set();
     const identities = new Set();
     for (const account of accounts) {

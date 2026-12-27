@@ -1,3 +1,4 @@
+import { submissionGate } from './submission-gate.js';
 import { loginMessage, loginTracker } from './login-status.js';
 // The AI Studio web pool: text generation and speech on the subscription's own AI Studio allowance,
 // through the page in the account's dedicated browser. See docs/aistudio.md and direct/aistudio.py.
@@ -246,13 +247,17 @@ function spawnWorker(home, request, accepts, signal, spawnProcess, script = work
       try { reply = parseReply(Buffer.concat(chunks).toString('utf8').trimEnd().split('\n').at(-1), accepts); }
       catch { return fail('WORKER_ERROR'); }
       if (reply.ok) resolveResult(reply.result);
-      else fail(reply.error.code, reply.error.remoteState, reply.error.message, reply.error.partial === true && { partial: true });
+      else {
+        const { code, remoteState, message, partial } = reply.error;
+        fail(code, submitted && remoteState === 'notStarted' ? 'unknown' : remoteState, message, partial === true && { partial: true });
+      }
     });
     child.stdin.end(JSON.stringify(request) + '\n', 'utf8');
   });
 }
 
 export function createStudioTools(home, gemini, { spawnProcess = spawn, timeoutMs } = {}) {
+  const gate = submissionGate(home, 'aistudio');
   const logins = loginTracker(home);
   const runWorker = (home, request, ...rest) =>
     logins.track(request.accountId, spawnWorker(home, request, ...rest));
@@ -264,6 +269,7 @@ export function createStudioTools(home, gemini, { spawnProcess = spawn, timeoutM
 
   // Refused before anything is queued.
   function bind(input) {
+    gate.check();
     const reason = unavailable();
     if (reason) throw refusal(404, reason);
     const ids = studioAccounts(home);
@@ -298,7 +304,7 @@ export function createStudioTools(home, gemini, { spawnProcess = spawn, timeoutM
     const startedAt = Date.now();
     let worker;
     try {
-      return await gemini.occupy(accountId, () => {
+      return await gemini.occupy(accountId, () => gate.run(signal, () => {
         assertEnabled?.();
         // It may have waited for hours: the pool can be off or on another account by now.
         if (!gemini.dedicated(accountId) || !studioAccounts(home).includes(accountId)) {
@@ -307,7 +313,7 @@ export function createStudioTools(home, gemini, { spawnProcess = spawn, timeoutM
         worker = runWorker(home, { accountId, ...request }, accepts,
           AbortSignal.any([AbortSignal.timeout(timeoutMs ?? budget), ...(signal ? [signal] : [])]), spawnProcess, script);
         return worker;
-      });
+      }));
     } catch (error) {
       // Without a worker nothing can have been sent.
       throw worker ? error : Object.assign(error, { remoteState: 'notStarted' });
@@ -348,7 +354,7 @@ export function createStudioTools(home, gemini, { spawnProcess = spawn, timeoutM
           accountId = await changeAccount(next);
           continue;
         }
-        if (!left.length) throw error;
+        if (!left.length || ['VERIFICATION_REQUIRED', 'PERMISSION_DENIED'].includes(error.code)) throw error;
         throw Object.assign(new StudioError(error.code, error.remoteState, error.detail, accountId,
           `这是账号 ${accountId} 的结果，之前因 ${left.map(item => `${item.accountId} ${item.code}`).join('、')} 换过号。`), error.partial && { partial: true });
       }
@@ -402,7 +408,7 @@ export function createStudioTools(home, gemini, { spawnProcess = spawn, timeoutM
   createImageTool(home, { common, work, StudioError, requestId, accountId, budgetMs: longBudgetMs })];
   return tools.map(tool => ({
     ...tool,
-    poolAccounts: () => logins.report(studioStatus(home, id => Boolean(gemini.dedicated(id)))),
+    poolAccounts: () => gate.report(logins.report(studioStatus(home, id => Boolean(gemini.dedicated(id))))),
     accounts: input => accounts(tool.name, input),
     // The account the task belongs to, so that it queues with everything else done with it.
     bind(input) {

@@ -1,3 +1,4 @@
+import { directory, validName } from '../account-names.js';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -32,6 +33,7 @@ function targetKey(account) {
 }
 
 function assertUnique(accounts) {
+  try { directory(accounts); } catch (error) { fail(error.message); }
   for (const keys of [accounts.map(a => a.id), accounts.map(a => a.identity), accounts.filter(a => a.transport !== 'gemini-webapi').map(targetKey)]) {
     if (new Set(keys).size !== keys.length) fail('Duplicate account alias, identity or browser/profile binding.');
   }
@@ -107,7 +109,7 @@ function historyReason(home, account) {
 function localStatus(account) {
   const enabled = account.enabled === true;
   const verified = Object.values(effectiveVerified(account)).some(ops => ops.length);
-  return { id: account.id, transport: account.transport ?? 'browser', enabled, reason: !enabled ? 'Disabled'
+  return { ...(account.displayName && { displayName: account.displayName }), id: account.id, transport: account.transport ?? 'browser', enabled, reason: !enabled ? 'Disabled'
     : !verified ? 'No verified operation available' : 'Run check for current quota and eligibility' };
 }
 
@@ -302,7 +304,7 @@ export async function manageAccounts(home, command, { open = openSession, inspec
     return { id, googleTasks: state };
   }
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-  const lockFile = path.join(home, ['finish-login', 'migrate'].includes(command.action) ? 'account-edit.sqlite' : 'instance-lock.sqlite');
+  const lockFile = path.join(home, ['finish-login', 'migrate', 'alias'].includes(command.action) ? 'account-edit.sqlite' : 'instance-lock.sqlite');
   regularFile(lockFile);
   const lock = new DatabaseSync(lockFile);
   try {
@@ -310,6 +312,17 @@ export async function manageAccounts(home, command, { open = openSession, inspec
     catch { fail('Account management busy. Stop the service or wait for the other command.'); }
     const source = snapshot(filename);
     const data = load(source);
+    if (command.action === 'alias') {
+      if (!directAlias.safeParse(command.id).success) fail('请用 gmax accounts 核对本机账号原 ID。');
+      const original = directory(data.accounts).resolve(command.id);
+      const account = data.accounts.find(row => row.id === original && row.transport === 'gemini-webapi');
+      if (!account) fail('找不到这个直连账号，请用 gmax accounts 查看原 ID。');
+      if (!validName(command.name)) fail('请使用含汉字的本机名，最多 32 字，可搭配英文字母、数字、下划线和非开头的短横线。');
+      account.displayName = command.name;
+      assertUnique(data.accounts);
+      save(filename, source, data);
+      return;
+    }
     if (command.action === 'migrate') {
       let changed = 0;
       for (const account of data.accounts) {

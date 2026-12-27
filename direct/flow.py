@@ -51,6 +51,7 @@ if __name__ == "__main__":
 import aistudio
 import dedicated_browser as browser
 from aistudio import BUTTON, EDIT, LINK, MENU_ITEM, TEXT, clean, find, has, opened, wait_for
+from submission_risk import ACTIVITY
 from vault import Failure, Vault, valid
 
 HOST = "flow.google.com"
@@ -371,6 +372,10 @@ def image_outputs(nodes):
 
 def failure_notice(nodes, before=frozenset()):
     """A line of the conversation that says this went wrong, if there is one."""
+    # A failure may be a toast outside the conversation, following a generic error.
+    for node in nodes:
+        if node.type == TEXT and ACTIVITY.search(node.name) and node.name.strip() not in before:
+            return "VERIFICATION_REQUIRED", "Google 检测到异常活动。"
     for line in turn_text(nodes):
         if line in before:
             continue
@@ -704,9 +709,11 @@ def confirm_video(window, request, announce, before, unread="notStarted"):
     """
     def ready():
         nodes = window.nodes()
+        seen = failure_notice(nodes, before)
+        if seen and seen[0] == "VERIFICATION_REQUIRED":
+            raise Failure(seen[0], seen[1], unread)
         if awaiting_choice(nodes):
             return nodes
-        seen = failure_notice(nodes, before)
         if seen:
             raise Failure(seen[0], seen[1], "notStarted")
         return None
