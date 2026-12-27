@@ -101,7 +101,7 @@ node src/accounts-cli.js aimode-off                              # 清空清单�
 | `MODEL_UNAVAILABLE` | 菜单里没有这个模型、点不上，或发送前核对不上；没有发送 |
 | `VERIFICATION_REQUIRED` | 人机验证或 unusual traffic，[整池暂停](#人机验证和暂停) |
 | `QUOTA_EXHAUSTED` | 额度用完或被限速。同时还有半截回答时错误里带 `partial`，不换号，账号短时避让 |
-| `LOGIN_REQUIRED` | 要重新登录，或页面没有显示已登录的账号（没登录时 AI Mode 也会回答，但不走订阅，所以不发） |
+| `LOGIN_REQUIRED` | 账号 personal 的 Google 登录失效了，请在本机终端运行 .\login.cmd personal 重新登录（会打开一个专用 Chrome 窗口）。 页面看不到已登录账号时不发送。 |
 | `CONSENT_REQUIRED` | 出现“开启个性化智能服务”授权页（按两个按钮认）或其他要本人同意的页面，服务不点任何按钮。见下 |
 | `SEARCH_UNANSWERED` | 回答位置是一句出错提示，或回复区域没有文字。提示原文在错误信息里 |
 | `REPLY_TIMEOUT` | 发出后 3 分钟还没出现回答下方的工具条。那时回答位置上的话在错误信息里（最多 200 字） |

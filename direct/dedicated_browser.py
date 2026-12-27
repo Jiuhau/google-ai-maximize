@@ -131,13 +131,13 @@ def protect_process(job, pid):
         handle.Close()
 
 
-def interactive_login(vault):
+def interactive_login(vault, *other_pages):
+    """No debugging port while the owner types a password."""
+    from connect import wait_for_owner
     exe, profile = browser_profile(vault, create=True)
     require_closed(exe, profile)
-    launch(exe, profile, GEMINI)
-    print("请在新开的专用浏览器中亲自登录 Gemini，登录后关闭该窗口。", flush=True)
-    input("关闭专用窗口后按回车继续只读校验：")
-    require_closed(exe, profile)
+    launch(exe, profile, "--disable-background-mode", GEMINI, *other_pages)
+    wait_for_owner(exe, profile)
 
 
 async def endpoint(profile):
@@ -221,7 +221,7 @@ def session_cookies(cookies):
     return values["__Secure-1PSID"], values.get("__Secure-1PSIDTS", ""), expires, values
 
 
-async def collect(vault, url=None, read=None, extra=()):
+async def collect(vault, url=None, read=None, extra=(), *, timeout=None):
     """Visit `url` headlessly in the account's own profile.
 
     Returns the session cookies, or what `read(cdp, session)` makes of the page. `extra` adds
@@ -240,7 +240,7 @@ async def collect(vault, url=None, read=None, extra=()):
         process = launch(exe, profile, "--headless", "--remote-debugging-address=127.0.0.1",
                          "--remote-debugging-port=0", "--disable-background-networking", *extra,
                          "about:blank")
-        async with asyncio.timeout(32 if read is None else 60):
+        async with asyncio.timeout(timeout or (32 if read is None else 60)):
             address = await endpoint(profile)
             owned = owned_processes(exe, profile)
             pids = {item.ProcessId for item in owned}

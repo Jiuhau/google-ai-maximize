@@ -1,0 +1,47 @@
+import { createHash } from 'node:crypto';
+import { readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+
+export function loginMessage(id) {
+  const alias = typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id) ? id : '<别名>';
+  return '账号 ' + alias + ' 的 Google 登录失效了，请在本机终端运行 .\\login.cmd ' + alias + ' 重新登录（会打开一个专用 Chrome 窗口）。';
+}
+
+const checkpoint = (home, id) => join(home, 'direct', createHash('sha256').update(id).digest('hex') + '.login.json');
+
+export function loginTime(home, id) {
+  try { return statSync(checkpoint(home, id)).mtimeMs; } catch { return 0; }
+}
+
+export function lastFailure(home, id) {
+  try {
+    const { account, stage, code, reason } = JSON.parse(readFileSync(checkpoint(home, id), 'utf8'));
+    if (account === id && code !== 'OK' && /^[A-Z_]{2,48}$/.test(code)
+        && [stage, reason].every(s => typeof s === 'string' && s.length <= 160 && !/[\p{Cc}@]/u.test(s))) {
+      return '上次登录未完成（' + id + '）' + stage + ' [' + code + '] ' + reason;
+    }
+  } catch { /* No prior attempt. */ }
+}
+
+// One tracker per pool. AI Studio and AI Mode have no quota probe, so report the
+// last worker's sign-in failure until a successful call or another local login.
+export function loginTracker(home) {
+  const failed = new Map();
+  return {
+    async track(id, work) {
+      const stamp = loginTime(home, id);
+      try {
+        const result = await work;
+        failed.delete(id);
+        return result;
+      } catch (error) {
+        if (error?.code === 'LOGIN_REQUIRED') failed.set(id, stamp);
+        throw error;
+      }
+    },
+    report(rows) {
+      return rows.map(row => row.enabled && failed.get(row.id) === loginTime(home, row.id)
+        ? { ...row, reason: 'LOGIN_REQUIRED: ' + loginMessage(row.id) } : row);
+    },
+  };
+}

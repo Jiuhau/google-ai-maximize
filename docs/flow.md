@@ -221,7 +221,8 @@ Flow 里作图**不花点数**，走 Flow 自己的每日图片额度（Google �
 | `UNSUPPORTED_SETTING` | 智能体设置面板里没有所选的项，或没能切过去 |
 | `CONSENT_REQUIRED` | Flow 弹了要本人处理的窗口（上传参考图前的“此图片的使用权”就是一个）。服务只关“最新资讯”和“新手引导”两种，别的一律停下 |
 | `READ_FAILED` | 没读到点数，可以稍后再试 |
-| `LOGIN_REQUIRED`、`VERIFICATION_REQUIRED`、`BINDING_CHANGED` | 要重新登录、要人机验证、专用浏览器里的账号和登记的不一致 |
+| `LOGIN_REQUIRED` | 账号 personal 的 Google 登录失效了，请在本机终端运行 .\login.cmd personal 重新登录（会打开一个专用 Chrome 窗口）。 |
+| `VERIFICATION_REQUIRED`、`BINDING_CHANGED` | 要人机验证、专用浏览器里的账号和登记的不一致 |
 | `ACCOUNT_BUSY`、`BROWSER_UNAVAILABLE`、`INVALID_PROFILE`、`INVALID_PROXY`、`PAGE_CHANGED` | 本机的浏览器、账号目录、代理有问题，或页面改版了 |
 | `WORKER_TIMEOUT`、`WORKER_ERROR`、`NOT_INSTALLED`、`INVALID_REQUEST` | 工作进程超时或出错、缺 Python 环境、请求内容无效 |
 

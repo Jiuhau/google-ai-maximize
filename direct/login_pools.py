@@ -1,0 +1,176 @@
+"""Read-only checks used only by the owner after closing the sign-in window."""
+
+import asyncio
+import json
+import re
+import sqlite3
+from contextlib import closing
+
+import dedicated_browser as browser
+import flowmusic_session as music
+from vault import Failure, digest, login_required
+
+LABELS = {"gemini": "Gemini", "aimode": "AI Mode", "flow": "Flow",
+          "flowmusic": "Flow Music", "aistudio": "AI Studio"}
+
+
+def config(home, name):
+    try:
+        return json.loads((home / (name + ".json")).read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+
+
+def accounts(home):
+    return {row["id"]: row for row in config(home, "accounts").get("accounts", [])
+            if row.get("transport") == "gemini-webapi"}
+
+
+def enabled(home, account, registered):
+    if not registered or not registered.get("enabled"):
+        return []
+    off = set()
+    db = home / "tasks.sqlite"
+    if db.exists():
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
+            off = {row[0] for row in con.execute(
+                "SELECT id FROM preferences WHERE kind='pool' AND enabled=0")}
+    pools = []
+    for name in LABELS:
+        if name in off:
+            continue
+        if name != "gemini":
+            data = config(home, name)
+            if account not in data.get("accountIds", [data.get("accountId")]):
+                continue
+        pools.append(name)
+    return pools
+
+
+def email(value):
+    if isinstance(value, str) and re.fullmatch(r"[\w.+-]{1,128}@[\w.-]{1,128}", value):
+        return value.lower()
+
+
+def profile_email(vault):
+    """A hint for the terminal only. Chrome preferences cannot authorize a rebind."""
+    try:
+        path = vault.profile / "data" / "Default" / "Preferences"
+        info = json.loads(path.read_text(encoding="utf-8")).get("account_info", [])
+        if len(info) == 1:
+            return email(info[0]["email"])
+    except (OSError, ValueError, IndexError, KeyError, TypeError, AttributeError):
+        pass
+
+
+async def google_page(cdp, session):
+    """Use the Google account control, never form fields or arbitrary page text."""
+    for _ in range(12):
+        result = await cdp.call("Runtime.evaluate", {
+            "expression": """location.origin === 'https://gemini.google.com' &&
+              document.querySelector('a[href*="SignOutOptions"][aria-label*="@"]')?.ariaLabel""",
+            "returnByValue": True}, session)
+        match = re.search(r"\(([^()\s@]+@[^()\s@]+)\)\s*$", str(result["result"].get("value")))
+        if match:
+            break
+        await asyncio.sleep(.3)
+    cookies = await cdp.call("Network.getCookies", {"urls": [browser.GEMINI]}, session)
+    return browser.session_cookies(cookies["cookies"]), email(match[1]) if match else None
+
+
+async def same_account(client, previous, address):
+    """Only interactive login may replace a rotated SID. Never trust the profile name."""
+    if previous.get("googleEmailHash"):
+        return bool(address and digest(address) == previous["googleEmailHash"])
+    if previous.get("chats"):
+        # Old vaults have no Google identity field. Match private conversation IDs
+        # already in this vault against the authenticated list, without reading turns.
+        from reconcile import recent
+        rows, _ = await recent(client, 0)
+        return any(cid in previous["chats"] for cid, _ in rows)
+    return False
+
+
+def save(write, *args):
+    try:
+        write(*args)
+    except Failure:
+        raise
+    except Exception:
+        raise Failure("SAVE_FAILED", "保存会话失败。") from None
+
+
+async def check_google(vault, cookies, address, registered, check_gemini):
+    from sdk_bridge import authenticated
+    previous = vault.load() if vault.path.exists() else None
+    if registered and (not previous or registered["identity"] != previous["identity"]):
+        raise Failure("BINDING_CHANGED", "登记身份不一致。")
+    changed = previous and previous["sid"] != cookies[0]
+    # Never attach a different session to saved account data before verifying ownership.
+    candidate = dict(sid=cookies[0], timestamp=cookies[1], cookies=cookies[3])
+    if check_gemini:
+        async with authenticated(candidate) as client:
+            if changed and not await same_account(client, previous, address):
+                raise Failure("BINDING_CHANGED", "无法核实原账号。")
+    elif not address:
+        raise login_required()
+    elif changed and previous.get("googleEmailHash") != digest(address):
+        raise Failure("BINDING_CHANGED", "无法核实原账号。")
+    state = vault.credentials(*cookies, verified_previous=previous["sid"] if changed else None)
+    if address:
+        if state.get("googleEmailHash", digest(address)) != digest(address):
+            raise Failure("BINDING_CHANGED", "Google 账号不一致。")
+        state["googleEmailHash"] = digest(address)
+    state["dedicatedBrowser"] = True
+    state.pop("loginRequired", None)
+    save(vault.save, state)
+    return state["sid"]
+
+
+async def check_pool(name, vault, sid, address, cdp, session):
+    if name == "flowmusic":
+        import flowmusic_api as api
+        found, key = await music._read(cdp, session)
+        if not music.fresh(found, margin=0):
+            raise login_required()
+        other = email(music._claim(found["access_token"]).get("email"))
+        if address and other and address != other:
+            raise Failure("BINDING_CHANGED", "Flow Music 账号不一致。")
+        with closing(api.Client(found["access_token"])) as client:
+            try:
+                api.credits(client)
+            except api.Stale:
+                raise login_required() from None
+        saved = music.kept(found, key or (music.load(vault.account, sid) or {}).get("apikey"))
+        if not saved:
+            raise login_required()
+        save(music.save, vault.account, sid, saved)
+        return
+
+    if name == "aimode":
+        import aimode_session as site
+        import aimode_read as reader
+        verify = reader.threads
+    else:
+        import flow_session as site
+        import flow_read as reader
+        verify = reader.balance
+    await cdp.call("Page.navigate", {"url": site.PAGE}, session)
+    for _ in range(30):
+        await asyncio.sleep(.3)
+        try:
+            result = await cdp.call("Runtime.evaluate", {
+                "expression": "document.readyState !== 'loading' && location.origin",
+                "returnByValue": True}, session)
+        except Failure:
+            continue  # the old page's execution context went away during navigation
+        if result["result"].get("value") in (site.PAGE.rstrip("/"), "https://accounts.google.com"):
+            break
+    rows = site.checked(site.usable(await site._read_cookies(cdp, session)), sid)
+    client = reader.Client(rows)
+    with closing(client.http):
+        try:
+            verify(client)
+        except reader.Stale as stale:
+            raise stale.failure from None
+    save(site.save, vault, sid, rows)

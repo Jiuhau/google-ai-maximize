@@ -1,3 +1,4 @@
+import { loginMessage, loginTracker } from './login-status.js';
 // The AI Studio web pool: text generation and speech on the subscription's own AI Studio allowance,
 // through the page in the account's dedicated browser. See docs/aistudio.md and direct/aistudio.py.
 import { spawn } from 'node:child_process';
@@ -123,7 +124,7 @@ function checkFiles(files = []) {
 }
 
 const reasons = {
-  LOGIN_REQUIRED: '专用浏览器里的登录已失效，请运行 direct-check.cmd --login 重新登录。',
+  LOGIN_REQUIRED: '',
   ACCOUNT_BUSY: '该账号的专用浏览器或会话正在被别的程序使用，稍后再试。',
   BROWSER_UNAVAILABLE: '专用浏览器没能打开。',
   INVALID_PROFILE: '专用浏览器目录无效，请检查账号配置。',
@@ -158,8 +159,10 @@ export class StudioError extends Error {
   // `note` is about the accounts: which one was given up for which.
   constructor(code, remoteState, detail, account = '<账号别名>', note = '') {
     const known = Object.hasOwn(reasons, code) ? code : 'WORKER_ERROR';
+    if (known === 'LOGIN_REQUIRED') detail = undefined;
     const words = typeof detail === 'string' && detail.trim() ? `页面情况：${detail.trim().slice(0, 300)} ` : '';
-    super(`${known}: ${reasons[known].replace('<账号别名>', account)}${words}${note}${states[remoteState]}`);
+    super(known === 'LOGIN_REQUIRED' ? 'LOGIN_REQUIRED: ' + loginMessage(account) + states[remoteState]
+      : `${known}: ${reasons[known].replace('<账号别名>', account)}${words}${note}${states[remoteState]}`);
     this.code = known;
     this.detail = detail;
     this.remoteState = remoteState;
@@ -206,7 +209,7 @@ function parseData(text) {
 }
 
 // One request, one process. Killing it also ends its browser.
-function runWorker(home, request, accepts, signal, spawnProcess, script = worker) {
+function spawnWorker(home, request, accepts, signal, spawnProcess, script = worker) {
   return new Promise((resolveResult, reject) => {
     let submitted = false;
     const fail = (code, state = submitted ? 'unknown' : 'notStarted', detail, more) =>
@@ -250,6 +253,9 @@ function runWorker(home, request, accepts, signal, spawnProcess, script = worker
 }
 
 export function createStudioTools(home, gemini, { spawnProcess = spawn, timeoutMs } = {}) {
+  const logins = loginTracker(home);
+  const runWorker = (home, request, ...rest) =>
+    logins.track(request.accountId, spawnWorker(home, request, ...rest));
   function unavailable() {
     const ids = studioAccounts(home);
     if (!ids.length) return 'AI Studio 未开通：由账号本人在终端运行 node src/accounts-cli.js aistudio-setup <账号别名>';
@@ -396,7 +402,7 @@ export function createStudioTools(home, gemini, { spawnProcess = spawn, timeoutM
   createImageTool(home, { common, work, StudioError, requestId, accountId, budgetMs: longBudgetMs })];
   return tools.map(tool => ({
     ...tool,
-    poolAccounts: () => studioStatus(home, id => Boolean(gemini.dedicated(id))),
+    poolAccounts: () => logins.report(studioStatus(home, id => Boolean(gemini.dedicated(id)))),
     accounts: input => accounts(tool.name, input),
     // The account the task belongs to, so that it queues with everything else done with it.
     bind(input) {

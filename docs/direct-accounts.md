@@ -9,7 +9,7 @@ Run these commands from the project root, using the intended local GAM_HOME. Fir
     node src/accounts-cli.js check alpha
     node src/accounts-cli.js list
 
-The first command performs a read-only SDK probe even before the alias is registered. A successful probe must include authenticated, fresh identity evidence. Registration stores the opaque binding in the same pool as existing browser accounts, with the account disabled and no accepted operations. Missing quota or an unknown paid fallback switch does not prevent registration. `LOGIN_REQUIRED` means the dedicated SDK login is missing or invalid. Run `.\direct-check.cmd --login` in a local interactive terminal (for other aliases, use the account option documented in the SDK guide).
+The first command performs a read-only SDK probe even before the alias is registered. A successful probe must include authenticated, fresh identity evidence. Registration stores the opaque binding in the same pool as existing browser accounts, with the account disabled and no accepted operations. Missing quota or an unknown paid fallback switch does not prevent registration. `LOGIN_REQUIRED` means the dedicated SDK login is missing or invalid. Run `.\login.cmd alpha` in a local interactive terminal. The service can stay running. Example for the default alias: 账号 personal 的 Google 登录失效了，请在本机终端运行 .\login.cmd personal 重新登录（会打开一个专用 Chrome 窗口）。
 
     node src/accounts-cli.js accept alpha gemini.chat new --record local-validation
     node src/accounts-cli.js accept alpha gemini.chat continue --record local-validation

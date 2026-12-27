@@ -1,3 +1,4 @@
+import { loginMessage, loginTracker, loginTime } from './login-status.js';
 // The Flow Music pool: songs made on the subscription's Flow Music credits (www.flowmusic.app).
 // Nothing here opens a page: the part that talks to Flow Music is direct/flowmusic.py, over plain
 // HTTP. The dedicated browser is only read once, to pick up the sign-in. See docs/flowmusic.md.
@@ -121,7 +122,7 @@ const spends = input => ['create', 'remix'].includes(input.operation ?? 'create'
 
 const reasons = {
   REMIX_UNAVAILABLE: '此账号或原曲无法改编。',
-  LOGIN_REQUIRED: 'Flow Music 的登录已失效。',
+  LOGIN_REQUIRED: '',
   ACCOUNT_BUSY: '该账号的专用浏览器正在被别的程序使用，稍后再试。',
   BROWSER_UNAVAILABLE: '专用浏览器没能打开（只有重新读取登录时才需要它）。',
   INVALID_PROFILE: '专用浏览器目录无效，请检查账号配置。',
@@ -153,11 +154,13 @@ const states = {
 };
 
 export class FlowMusicError extends Error {
-  constructor(code, remoteState, detail) {
+  constructor(code, remoteState, detail, account) {
     // A code nobody listed is passed on as it is, rather than hidden behind a general one.
     const known = typeof code === 'string' && /^[A-Z][A-Z0-9_]{2,40}$/.test(code) ? code : 'WORKER_ERROR';
+    if (known === 'LOGIN_REQUIRED') detail = undefined;
     const words = typeof detail === 'string' && detail.trim() ? `${detail.trim().slice(0, 400)} ` : '';
-    super(`${known}: ${Object.hasOwn(reasons, known) ? reasons[known] + ' ' : ''}${words}${states[remoteState]}`);
+    super(known === 'LOGIN_REQUIRED' ? 'LOGIN_REQUIRED: ' + loginMessage(account) + states[remoteState]
+      : `${known}: ${Object.hasOwn(reasons, known) ? reasons[known] + ' ' : ''}${words}${states[remoteState]}`);
     this.code = known;
     this.detail = detail;
     this.remoteState = remoteState;
@@ -194,11 +197,11 @@ function parseReply(line, accepts) {
 }
 
 // One request, one process, speaking the same protocol as the other pools' workers.
-function runWorker(home, request, accepts, signal, spawnProcess, onSubmitted) {
+function spawnWorker(home, request, accepts, signal, spawnProcess, onSubmitted) {
   return new Promise((resolveResult, reject) => {
     let submitted = false;
     const fail = (code, state = submitted ? 'unknown' : 'notStarted', detail) =>
-      reject(new FlowMusicError(code, state, detail));
+      reject(new FlowMusicError(code, state, detail, request.accountId));
     const python = process.env.GAM_DIRECT_PYTHON || join(root, 'direct', '.venv', 'Scripts', 'python.exe');
     if (spawnProcess === spawn && !existsSync(python)) return fail('NOT_INSTALLED');
     if (signal.aborted) return fail('WORKER_TIMEOUT');
@@ -249,6 +252,9 @@ function runWorker(home, request, accepts, signal, spawnProcess, onSubmitted) {
 }
 
 export function createFlowMusicTools(home, gemini, { spawnProcess = spawn, timeoutMs } = {}) {
+  const logins = loginTracker(home);
+  const runWorker = (home, request, ...rest) =>
+    logins.track(request.accountId, spawnWorker(home, request, ...rest));
   function unavailable() {
     const ids = flowMusicAccounts(home);
     if (!ids.length) return 'Flow Music 未开通：运行 node src/accounts-cli.js flowmusic-on <账号别名...>';
@@ -257,7 +263,10 @@ export function createFlowMusicTools(home, gemini, { spawnProcess = spawn, timeo
 
   const usable = () => flowMusicAccounts(home).filter(id => gemini.dedicated(id));
   // A reading older than this is not trusted to refuse a request on its own.
-  const recent = saved => saved && Date.now() - Date.parse(saved.at) < 10 * 60_000;
+  const recent = id => {
+    const at = Date.parse(balanceOf(home, id)?.at);
+    return at >= loginTime(home, id) && Date.now() - at < 10 * 60_000;
+  };
 
   // One account: the one with the most credits left by the last reading. The worker reads the
   // balance again before it sends, so a stale number never costs anything.
@@ -265,7 +274,7 @@ export function createFlowMusicTools(home, gemini, { spawnProcess = spawn, timeo
     const ids = usable();
     if (input.accountId !== undefined) return input.accountId;
     const ordered = byCredits(home, ids);
-    const enough = ordered.filter(id => !recent(balanceOf(home, id)) || balanceOf(home, id).credits >= songCredits);
+    const enough = ordered.filter(id => !recent(id) || balanceOf(home, id).credits >= songCredits);
     return (spends(input) ? enough : ordered)[0] ?? ordered[0];
   }
 
@@ -282,7 +291,7 @@ export function createFlowMusicTools(home, gemini, { spawnProcess = spawn, timeo
     }
     const chosen = choose(input);
     if (spends(input) && input.accountId === undefined
-        && usable().every(id => recent(balanceOf(home, id)) && balanceOf(home, id).credits < songCredits)) {
+        && usable().every(id => recent(id) && balanceOf(home, id).credits < songCredits)) {
       throw new FlowMusicError('CREDITS_EXHAUSTED', 'notStarted',
         `${usable().map(id => `${id} 还剩 ${balanceOf(home, id).credits} 个积分`).join('；')}，一首要 ${songCredits} 个。`);
     }
@@ -434,18 +443,18 @@ export function createFlowMusicTools(home, gemini, { spawnProcess = spawn, timeo
   // Reads every account's balance from Flow Music and gives the listing back. Only for the
   // read-only allowance query, which spends nothing. Reading nothing at all is reported, so the
   // answer can say the figures are from the last time rather than from now.
-  async function poolQuota(signal) {
-    const ids = usable();
+  async function poolQuota(signal, only) {
+    const ids = usable().filter(id => !only || id === only);
     const tried = await Promise.allSettled(ids.map(async accountId => {
       const saved = balanceOf(home, accountId);
-      if (saved && Date.now() - Date.parse(saved.at) < quotaFreshMs) return;
+      if (saved && Date.parse(saved.at) >= loginTime(home, accountId) && Date.now() - Date.parse(saved.at) < quotaFreshMs) return;
       const result = await runWorker(home, { accountId, action: 'quota' }, isQuota,
         AbortSignal.any([AbortSignal.timeout(quotaBudgetMs), ...(signal ? [signal] : [])]),
         spawnProcess);
       noteBalance(home, accountId, result);
     }));
     if (ids.length && tried.every(one => one.status === 'rejected')) throw tried[0].reason;
-    return flowMusicStatus(home, id => Boolean(gemini.dedicated(id)));
+    return logins.report(flowMusicStatus(home, id => Boolean(gemini.dedicated(id))));
   }
 
   return [{
@@ -464,7 +473,7 @@ export function createFlowMusicTools(home, gemini, { spawnProcess = spawn, timeo
     bind,
     // Flow Music is its own service with its own allowance: it never waits for the Google account.
     concurrent: () => true,
-    poolAccounts: () => flowMusicStatus(home, id => Boolean(gemini.dedicated(id))),
+    poolAccounts: () => logins.report(flowMusicStatus(home, id => Boolean(gemini.dedicated(id)))),
     poolQuota,
     execute(input, context) {
       if (input.operation === 'stems') {

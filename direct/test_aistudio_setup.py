@@ -203,7 +203,7 @@ class ProfileTests(unittest.TestCase):
 class TerminalTests(unittest.TestCase):
     def test_only_the_whole_word_counts_and_only_in_a_terminal(self):
         with patch("builtins.print"):
-            for typed, wanted in [("YES", True), ("yes", False), ("", False), ("Y", False)]:
+            for typed, wanted in [("YES", True), ("yes", True), ("  YeS\t", True), ("y es", False), ("", False), ("Y", False)]:
                 with patch("builtins.input", return_value=typed):
                     self.assertEqual(setup.ask_owner("a", "b", ""), wanted)
         with patch.object(sys, "argv", ["x", "--account", "a"]), patch.object(sys.stdin, "isatty", return_value=False, create=True):

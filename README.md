@@ -26,11 +26,15 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
 ## 登录和开通
 
-下面的命令用默认账号别名 `personal`，在服务停着时执行。
+在项目根目录打开 PowerShell，运行 **`.\login.cmd personal`**。服务可以开着，登录后无需重启。`personal` 是你给这个 Google 账号取的本地别名。只有一个直连账号时可以省略，多个账号时省略会列出别名。首次使用默认取名 `personal`。旧命令 `.\direct-check.cmd --login [别名]` 也能用。
+
+1. 看终端列出的账号和已启用的池。在专用 Chrome 的 Gemini 标签页登录 Google，密码和验证码只填在 Google 页面上。这个窗口和平时的 Chrome 分开。
+2. 启用了 Flow Music 时，在同一窗口切到 flowmusic.app，选择「用 Google 登录」。首次使用要本人确认条款和授权。
+3. 等页面显示登录成功，关闭整个专用窗口。保留终端即可，程序会自动校验并按池列出结果。登录不花生成额度，也不会开通新池。需要复查时用 `.\direct-check.cmd --check personal`，上次失败会显示原因。
+
+**首次登记和验收**才需要下面这些操作。先停服务再运行，日常重新登录只用上面的登录命令。
 
 ```powershell
-.\direct-check.cmd --login    # 在专用浏览器里本人登录 Gemini，关掉该窗口后回终端按回车
-.\direct-check.cmd --check    # 只读查看登录、5 小时与每周余额、额外扣费状态
 .\direct-check.cmd --verify   # 本人确认后最多发两轮固定提示，得到记录编号
 node src/accounts-cli.js direct-add personal
 node src/accounts-cli.js accept personal gemini.chat new --record "<记录编号>"
@@ -50,10 +54,10 @@ node src/main.js tools --available
 其他工具同样逐个 `accept` 操作、再 `tool <名称> on`。`--verify` 只验证聊天，其他操作的记录编号对应你自己的验收记录。要点：
 
 - 登录会话用当前 Windows 用户 DPAPI 加密保存在本机。服务、命令行和登录须是同一个 Windows 用户、同一个数据目录。
-- 代理取 `GAM_PROXY`（未设置时沿用 `HTTPS_PROXY`）；`direct-check.cmd` 在未设置时默认 `http://127.0.0.1:7897`，不用代理或端口不同请先设 `GAM_PROXY`。
-- 会话过期时服务从专用浏览器目录无界面重取，仍失败才报 `LOGIN_REQUIRED`，这时重新登录。
+- 代理取 `GAM_PROXY`（未设置时沿用 `HTTPS_PROXY`）；`login.cmd` 和 `direct-check.cmd` 在未设置时默认 `http://127.0.0.1:7897`，不用代理或端口不同请先设 `GAM_PROXY`。
+- 会话过期时服务从专用浏览器目录无界面重取。仍失败时按 `LOGIN_REQUIRED` 提示操作。账号 personal 的 Google 登录失效了，请在本机终端运行 .\login.cmd personal 重新登录（会打开一个专用 Chrome 窗口）。
 - 详见[直连账号管理](docs/direct-accounts.md)和[直连说明](docs/direct-sdk.md)。登录自启和接入各 AI 客户端见[正式开通](docs/release-direct.md)。
-- 要用 AI Studio 的网页额度，账号启用后由本人在终端再跑一条 `node src/accounts-cli.js aistudio-setup personal`：它把要同意的内容原文列出来，本人输入 YES 才替你点。可选，先看[说明](docs/aistudio.md#开通)。可以开通几个账号，服务自己挑空闲、能做的那个，额度用完自动换下一个，见[多个账号](docs/aistudio.md#多个账号)。
+- 要用 AI Studio 的网页额度，账号启用后由本人在终端再跑一条 `node src/accounts-cli.js aistudio-setup personal`：它把要同意的内容原文列出来，本人输入 `yes`（不分大小写，忽略首尾空格）才替你点。可选，先看[说明](docs/aistudio.md#开通)。可以开通几个账号，服务自己挑空闲、能做的那个，额度用完自动换下一个，见[多个账号](docs/aistudio.md#多个账号)。
 - 建提醒（`gemini.schedule`）另需账号关联 Google Tasks，可选，授权范围很大，先看[说明](docs/accounts.md#首次使用前的准备)。
 
 ## 用命令行

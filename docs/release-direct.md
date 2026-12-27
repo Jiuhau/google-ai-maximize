@@ -48,7 +48,7 @@ $since; & $ours | Select-Object ProcessId,CreationDate
    uv sync --frozen --project direct --python 3.13
    ```
 
-3. 登录账号并逐个登记要开放的操作（服务停着时做，见 [README](../README.md#登录和开通)），然后只读核对：
+3. 登录账号（服务运行时也可以），再停服务逐个登记要开放的操作（见 [README](../README.md#登录和开通)），然后只读核对：
 
    ```powershell
    node src\accounts-cli.js check <账号别名>

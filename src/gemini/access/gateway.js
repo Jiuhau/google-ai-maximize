@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
+import { loginTime } from '../../login-status.js';
 import { accountReader, activatesSchedule, assess, routes, unavailable, directProbeReason, directSubmissionReason } from './accounts.js';
 import { conversations, failure } from './conversations.js';
 import { createReceipt } from '../browser/receipt.js';
@@ -302,7 +303,7 @@ export function createAccess(home, provider, definitions, {
     } catch (error) {
       if (shared && error?.code === 'ACCOUNT_BUSY') throw needsTurn;
       return unavailable(account, account.transport === 'gemini-webapi'
-        ? directProbeReason(error)
+        ? directProbeReason(error, account.id)
         : permissionDiagnostic(error) ?? 'Account probe failed');
     }
   }
@@ -310,9 +311,9 @@ export function createAccess(home, provider, definitions, {
   function probe(account, fresh) {
     const entry = cache.get(account);
     if (entry?.pending) return entry.pending;
-    if (!fresh && entry?.until > Date.now()) return Promise.resolve(entry.status);
+    if (!fresh && entry?.until > Date.now() && entry.login === loginTime(home, account.id)) return Promise.resolve(entry.status);
 
-    const next = {};
+    const next = { login: loginTime(home, account.id) };
     next.pending = enqueue(account, async () => {
       const status = await inspect(account, shutdown.signal);
       checkCurrent(account);
@@ -387,11 +388,12 @@ export function createAccess(home, provider, definitions, {
     return restrict(account, { ...structuredClone(known), ...(entry?.pending && { refreshing: true }) });
   }
 
-  async function listing(waitMs) {
+  async function listing(waitMs, only) {
     checkOpen();
     const config = read();
     const failed = new Set();
-    const probes = config.accounts.map(account => ({
+    const selected = only ? config.accounts.filter(account => account.id === only) : config.accounts;
+    const probes = selected.map(account => ({
       account,
       done: disabled(account) ? undefined : probe(account, false).then(() => {}, () => { failed.add(account); }),
     }));
@@ -401,7 +403,7 @@ export function createAccess(home, provider, definitions, {
     const blank = probes.filter(p => last.get(p.account)?.balanceState !== 'reported');
     await within(blank.map(p => p.done), Math.max(0, waitMs - displayBudget));
     checkOpen();
-    const visible = config.accounts.length && config !== read() ? [] : config.accounts.map(
+    const visible = config.accounts.length && config !== read() ? [] : selected.map(
       account => failed.has(account) ? unavailable(account, 'Account unavailable') : view(account));
     const tools = definitions.map(({ name: id, operations }) => {
       const available = operations.filter(op => visible.some(a => a.supportedOperations[id]?.includes(op)));
@@ -414,8 +416,8 @@ export function createAccess(home, provider, definitions, {
     return { accounts: visible, tools, probePending };
   }
 
-  async function describe() {
-    const { accounts, tools } = await listing(describeWaitMs);
+  async function describe(only) {
+    const { accounts, tools } = await listing(describeWaitMs, only);
     return { accounts, tools };
   }
 
@@ -597,7 +599,7 @@ export function createAccess(home, provider, definitions, {
       if ((target !== undefined && target !== account.id) || disabled(account)
           || !account.verified[name]?.includes(input.operation)) continue;
       const entry = cache.get(account);
-      if (entry?.until > Date.now()) {
+      if (entry?.until > Date.now() && entry.login === loginTime(home, account.id)) {
         const diagnostic = probePermissionReason(entry.status);
         if (diagnostic) return diagnostic;
       }
@@ -636,7 +638,7 @@ export function createAccess(home, provider, definitions, {
         failures = 0;
       } catch (error) {
         checkOpen(signal);
-        if (error?.code === 'LOGIN_REQUIRED') return pause(directProbeReason(error));
+        if (error?.code === 'LOGIN_REQUIRED') return pause(directProbeReason(error, account.id));
         if (++failures >= 10) return pause('连续多次未能读取调研进度。');
         continue;
       }
@@ -823,7 +825,7 @@ export function createAccess(home, provider, definitions, {
     if (later) {
       const { account, key, ...wait } = later;
       const signal = context.signal ? AbortSignal.any([context.signal, shutdown.signal]) : shutdown.signal;
-      return followMedia(result, key, { ...context, signal, describe: directProbeReason, ...wait,
+      return followMedia(result, key, { ...context, signal, describe: error => directProbeReason(error, account.id), ...wait,
         read: () => readBack(account, name, key, result[key], { ...context, signal }) });
     }
     if (name !== research || raw.operation !== 'run' || !['researching', 'unknown'].includes(result.researchState)) return result;
@@ -983,7 +985,7 @@ export function createAccess(home, provider, definitions, {
       } catch (error) {
         if (shared && error?.code === 'ACCOUNT_BUSY') throw needsTurn;
         const diagnostic = account.transport !== 'gemini-webapi' ? permissionDiagnostic(error)
-          : dispatched && error?.remoteState === 'unknown' ? directSubmissionReason(error) : directProbeReason(error);
+          : dispatched && error?.remoteState === 'unknown' ? directSubmissionReason(error, account.id) : directProbeReason(error, account.id);
         // A read repeats how that generation ended. It records no limit of its own.
         if (readOnly) {
           const past = error?.code === 'TOOL_LIMIT' ? '这是回读到的当时结果，回读不记上限。' : '';
@@ -1237,7 +1239,7 @@ export function createAccess(home, provider, definitions, {
       result = await readBack(account, task.tool, ref.key, ref.id, { signal: shutdown.signal, writeArtifact });
     } catch (error) {
       checkOpen();
-      return stillOpen(account, task, true, '这次没读到：' + directProbeReason(error), undefined, true);
+      return stillOpen(account, task, true, '这次没读到：' + directProbeReason(error, account.id), undefined, true);
     }
     return history.awaited(task.id) ? judge(account, task, result, true, onProgress) : { outcome: 'gone' };
   }
@@ -1293,10 +1295,10 @@ export function createAccess(home, provider, definitions, {
       } catch (error) {
         checkOpen();
         if (error?.remoteState !== 'completed') {
-          return stillOpen(account, task, lost, '这次没核对成：' + directProbeReason(error), undefined, true);
+          return stillOpen(account, task, lost, '这次没核对成：' + directProbeReason(error, account.id), undefined, true);
         }
         unblock(account, taskId);
-        return { outcome: 'failed', error: emptyHanded(account, name, input, error, directProbeReason(error),
+        return { outcome: 'failed', error: emptyHanded(account, name, input, error, directProbeReason(error, account.id),
           { refs: [...new Set([...previous?.refs ?? [], ...references(input)])], taskId, onProgress }) };
       }
       const { outcome, complete } = reply;
@@ -1314,7 +1316,7 @@ export function createAccess(home, provider, definitions, {
           return waiting('Google 那边还没有这次提交的记录，过一会儿再核对一次才能下结论。', now - sentAt >= absentAfterMs ? since ?? now : null);
         }
         try { await service.release(structuredClone(account), input.requestId, { signal: shutdown.signal }); } catch (error) {
-          return waiting('确认没有提交，但本机标记没清掉：' + directProbeReason(error), since);
+          return waiting('确认没有提交，但本机标记没清掉：' + directProbeReason(error, account.id), since);
         }
         unblock(account, taskId);
         return { outcome: 'notSubmitted' };
@@ -1349,7 +1351,7 @@ export function createAccess(home, provider, definitions, {
       if (account.transport === 'gemini-webapi') {
         if (!requestId) throw failure(409, '找不到原任务的请求编号，请用离线命令处理。');
         try { await (await adapter(account)).release(structuredClone(account), requestId, { signal: shutdown.signal, confirmed: true }); } catch (error) {
-          throw failure(503, '没有放开：' + directProbeReason(error));
+          throw failure(503, '没有放开：' + directProbeReason(error, account.id));
         }
       }
       unblock(account, taskId);
@@ -1435,7 +1437,7 @@ export function createAccess(home, provider, definitions, {
         });
       } catch (error) {
         const lost = error?.remoteState === 'unknown';
-        const reason = lost ? '删除结果不明，再执行一次同样的命令即可核对。' : directProbeReason(error);
+        const reason = lost ? '删除结果不明，再执行一次同样的命令即可核对。' : directProbeReason(error, accountId);
         for (const id of ids) {
           if (outcomes.has(key(id))) continue;
           if (lost && sent.some(item => item.id === id)) recordRemoval(home, accountId, id);

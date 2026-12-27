@@ -81,9 +81,10 @@ class BrowserTests(unittest.TestCase):
     def test_interactive_launch_has_no_debug_or_headless_flags(self):
         with (patch.object(browser, "require_closed"),
               patch.object(browser, "launch") as launch,
-              patch("builtins.input", return_value="")):
+              patch("connect.wait_for_owner") as wait):
             browser.interactive_login(self.vault)
-        launch.assert_called_once_with(self.exe, self.vault.profile / "data", browser.GEMINI)
+        launch.assert_called_once_with(self.exe, self.vault.profile / "data", "--disable-background-mode", browser.GEMINI)
+        wait.assert_called_once_with(self.exe, self.vault.profile / "data")
 
     def test_browser_uses_project_proxy_without_credentials(self):
         cases = (
