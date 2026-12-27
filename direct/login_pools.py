@@ -63,19 +63,46 @@ def profile_email(vault):
         pass
 
 
+# Read only Google's current account field and the Google account switcher's
+# accessible label. Never search document text, forms or arbitrary script values.
+ACCOUNT_INFO = """(() => {
+  if (location.origin !== 'https://gemini.google.com') return null;
+  const labels = Array.from(document.querySelectorAll('a[href*="SignOutOptions"][aria-label*="@"]'))
+    .filter(a => a.origin === 'https://accounts.google.com' && a.pathname === '/SignOutOptions')
+    .map(a => a.ariaLabel);
+  const current = window.WIZ_global_data?.oPEP7c;
+  return {current: typeof current === 'string' ? current : null, labels};
+})()"""
+
+LABEL_EMAIL = re.compile(r"(?<![\w.+@-])([\w.+-]{1,128}@[a-z0-9-]+(?:\.[a-z0-9-]+)+)(?![\w@-])",
+                         re.ASCII | re.IGNORECASE)
+
+
+def account_email(info):
+    if not isinstance(info, dict):
+        return None
+    addresses = {email(info.get("current"))}
+    for label in info.get("labels") or []:
+        if isinstance(label, str):
+            addresses.update(email(value) for value in LABEL_EMAIL.findall(label))
+    addresses.discard(None)
+    # Don't choose a convenient match when two sources disagree.
+    return next(iter(addresses)) if len(addresses) == 1 else None
+
+
 async def google_page(cdp, session):
-    """Use the Google account control, never form fields or arbitrary page text."""
-    for _ in range(12):
+    """Allow a slow account control to load without waiting on a localized label."""
+    address = None
+    for attempt in range(40):
         result = await cdp.call("Runtime.evaluate", {
-            "expression": """location.origin === 'https://gemini.google.com' &&
-              document.querySelector('a[href*="SignOutOptions"][aria-label*="@"]')?.ariaLabel""",
-            "returnByValue": True}, session)
-        match = re.search(r"\(([^()\s@]+@[^()\s@]+)\)\s*$", str(result["result"].get("value")))
-        if match:
+            "expression": ACCOUNT_INFO, "returnByValue": True}, session)
+        address = account_email(result["result"].get("value"))
+        if address:
             break
-        await asyncio.sleep(.3)
+        if attempt < 39:
+            await asyncio.sleep(.5)
     cookies = await cdp.call("Network.getCookies", {"urls": [browser.GEMINI]}, session)
-    return browser.session_cookies(cookies["cookies"]), email(match[1]) if match else None
+    return browser.session_cookies(cookies["cookies"]), address
 
 
 async def same_account(client, previous, address):
@@ -115,10 +142,12 @@ async def check_google(vault, cookies, address, registered, check_gemini):
     candidate = dict(sid=cookies[0], timestamp=cookies[1], cookies=cookies[3])
     if check_gemini:
         async with authenticated(candidate) as client:
+            if changed and not address and previous.get("googleEmailHash"):
+                raise Failure("GOOGLE_EMAIL_UNAVAILABLE", "无法核对新会话的 Google 邮箱。")
             if changed and not await same_account(client, previous, address):
                 raise Failure("BINDING_CHANGED", "无法核实原账号。")
     elif not address:
-        raise login_required()
+        raise Failure("GOOGLE_EMAIL_UNAVAILABLE", "无法核对 Google 邮箱。")
     elif changed and previous.get("googleEmailHash") != digest(address):
         raise Failure("BINDING_CHANGED", "无法核实原账号。")
     if previous and address and previous.get("googleEmailHash", digest(address)) != digest(address):
@@ -136,6 +165,8 @@ async def check_google(vault, cookies, address, registered, check_gemini):
 
 async def check_pool(name, vault, sid, address, cdp, session):
     if name == "flowmusic":
+        if not address:
+            raise Failure("GOOGLE_EMAIL_UNAVAILABLE", "读不到 Google 邮箱。")
         import flowmusic_api as api
         found, key = await music._read(cdp, session)
         if not music.fresh(found, margin=0):
@@ -144,9 +175,11 @@ async def check_pool(name, vault, sid, address, cdp, session):
             if not music.fresh(found, margin=0):
                 raise login_required()
         state = vault.load()
-        if not address or state["sid"] != sid or state.get("googleEmailHash") != digest(address):
+        if state["sid"] != sid or state.get("googleEmailHash") != digest(address):
             raise Failure("BINDING_CHANGED", "无法核对 Google 账号。")
-        music.check_account(found, state.get("googleEmailHash"))
+        if not music.session_email(found):
+            raise Failure("MUSIC_EMAIL_UNAVAILABLE", "读不到 Flow Music 邮箱。")
+        music.check_account(found, state["googleEmailHash"])
         with closing(api.Client(found["access_token"])) as client:
             try:
                 api.credits(client)

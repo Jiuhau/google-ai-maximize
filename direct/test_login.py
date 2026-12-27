@@ -31,6 +31,37 @@ class InputTests(unittest.TestCase):
             self.assertFalse(login.console_input())
 
 
+class GoogleAddressTests(unittest.IsolatedAsyncioTestCase):
+    def test_localized_account_label_and_global_field(self):
+        address = "user+work@example.invalid"
+        for label in (f"Google ({address})", f"账号（{address}）已登录", f"{address} を管理",
+                      f"Google アカウント：{address.upper()} / 切り替え"):
+            self.assertEqual(login.pools.account_email({"labels": [label]}), address)
+        self.assertEqual(login.pools.account_email({"current": address, "labels": []}), address)
+        self.assertEqual(login.pools.account_email({"current": address, "labels": [address.upper()]}), address)
+        other = "someone@example.invalid"
+        for info in ({"current": address, "labels": [other]}, {"labels": [address + " / " + other]},
+                     {"value": address}, {"textContent": address}, None):
+            self.assertIsNone(login.pools.account_email(info))
+
+    async def test_slow_avatar_or_absent_account_control(self):
+        class Page:
+            attempts = 0
+
+            async def call(self, method, params, session):
+                if method == "Network.getCookies":
+                    return {"cookies": []}
+                self.attempts += 1
+                return {"result": {"value": {"labels": ["用户（late@example.invalid）"]} if self.attempts == 22 else None}}
+
+        page = Page()
+        with patch.object(browser, "session_cookies", return_value=("fixture",)), patch("asyncio.sleep", new=AsyncMock()):
+            self.assertEqual((await login.pools.google_page(page, "session"))[1], "late@example.invalid")
+            self.assertEqual(page.attempts, 22)
+            self.assertIsNone((await login.pools.google_page(page, "session"))[1])
+            self.assertEqual(page.attempts, 62)
+
+
 class LoginTests(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -98,8 +129,9 @@ class LoginTests(unittest.TestCase):
             self.page = params["url"]
             return {}
         expr = params["expression"]
-        return {"result": {"value": ("Google Account (" + self.address + ")" if "ariaLabel" in expr else
-                                     self.page if expr == "location.href" else self.page.rstrip("/"))}}
+        if expr == login.pools.ACCOUNT_INFO:
+            return {"result": {"value": {"labels": ["Google Account (" + self.address + ")"]}}}
+        return {"result": {"value": self.page if expr == "location.href" else self.page.rstrip("/")}}
 
     def record(self):
         text = self.file.read_text(encoding="utf-8")
@@ -164,6 +196,43 @@ class LoginTests(unittest.TestCase):
         self.balance.assert_called_once()
         self.credits.assert_called_once()
 
+    def test_music_account_mismatch_offers_only_music_and_never_overwrites(self):
+        _, folder = browser.browser_profile(self.vault, create=True)
+        folder.mkdir()
+        self.wait.side_effect = None
+        self.music.return_value[0]["access_token"] = self.token("other@example.invalid")
+        self.assertFalse(self.invoke())
+        self.assertEqual(self.open.call_args.args[-1], flowmusic_session.PAGE)
+        self.assertNotIn(browser.GEMINI, self.open.call_args.args)
+        self.assertIn("退出当前账号", self.console.getvalue())
+        self.assertIn("两个账号不一致", self.console.getvalue())
+        self.assertFalse(flowmusic_session.store_path("sample").exists())
+
+    def test_music_retry_without_google_email_retains_verified_pools(self):
+        _, folder = browser.browser_profile(self.vault, create=True)
+        folder.mkdir()
+        self.wait.side_effect = lambda *_: setattr(self, "address", "unreadable")
+        self.music.return_value = (None, None)
+        self.assertFalse(self.invoke())
+        self.assertEqual(self.record()["code"], "GOOGLE_EMAIL_UNAVAILABLE")
+        self.assertEqual(self.open.call_count, 1)
+        self.assertIn("✓ Gemini", self.console.getvalue())
+        self.assertIn("暂时读不到 Google 邮箱", self.console.getvalue())
+        self.assertNotIn("两个账号不一致", self.console.getvalue())
+
+    def test_unreadable_email_cannot_rebind_rotated_session(self):
+        _, folder = browser.browser_profile(self.vault, create=True)
+        folder.mkdir()
+        with self.vault.locked():
+            self.vault.save(dict(self.original, googleEmailHash=digest(self.address)))
+        before = self.vault.path.read_bytes()
+        self.sid = "fixture-new"
+        self.address = "invalid"
+        self.assertFalse(self.invoke())
+        self.assertEqual(self.record()["code"], "GOOGLE_EMAIL_UNAVAILABLE")
+        self.assertEqual(self.vault.path.read_bytes(), before)
+        self.open.assert_not_called()
+
     def test_silent_mismatch_never_saves_or_prompts_for_credentials(self):
         _, folder = browser.browser_profile(self.vault, create=True)
         folder.mkdir()
@@ -225,7 +294,8 @@ class LoginTests(unittest.TestCase):
         for other in ("another@example.invalid", None):
             self.music.return_value[0]["access_token"] = self.token(other)
             self.assertFalse(self.invoke())
-            self.assertEqual(self.record()["code"], "BINDING_CHANGED")
+            self.assertEqual(self.record()["code"], "BINDING_CHANGED" if other else "MUSIC_EMAIL_UNAVAILABLE")
+            self.assertIn("两个账号不一致" if other else "音乐服务没有提供邮箱", self.record()["reason"])
             with patch.object(browser, "collect", new=AsyncMock(return_value=self.music.return_value)):
                 with self.assertRaises(Failure) as exc:
                     flowmusic_session.from_browser(self.vault)
@@ -238,9 +308,17 @@ class LoginTests(unittest.TestCase):
             flowmusic_session.from_browser(self.vault)
         self.assertEqual(exc.exception.error["code"], "LOGIN_REQUIRED")
         collect.assert_not_called()
+        _, folder = browser.browser_profile(self.vault, create=True)
+        folder.mkdir()
         self.address = "invalid"
         self.assertFalse(self.invoke())
-        self.assertEqual(self.record()["code"], "BINDING_CHANGED")
+        self.open.assert_not_called()
+        self.music.assert_not_called()
+        self.assertNotIn("在 Gemini 登录", self.console.getvalue())
+        self.assertIn("✓ Gemini", self.console.getvalue())
+        self.assertIn("暂时读不到 Google 邮箱", self.console.getvalue())
+        self.assertEqual(self.record()["code"], "GOOGLE_EMAIL_UNAVAILABLE")
+        self.assertNotIn("googleEmailHash", self.vault.load())
         self.assertFalse(flowmusic_session.store_path("sample").exists())
 
     def test_matching_google_binding_accepts_browser_recovery(self):
