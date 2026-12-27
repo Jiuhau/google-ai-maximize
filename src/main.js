@@ -42,6 +42,7 @@ async function serve() {
     { createAiModeTools },
     { createFlowMusicTools },
     { createFlowTools },
+    { createNotebookTools },
     { createQueries },
     { onboarding, loginTool },
     { watchAutoCleanup },
@@ -58,6 +59,7 @@ async function serve() {
     import('./aimode.js'),
     import('./flowmusic.js'),
     import('./flow.js'),
+    import('./notebook.js'),
     import('./queries.js'),
     import('./login-tool.js'),
     import('./gemini/auto-cleanup.js'),
@@ -86,7 +88,7 @@ async function serve() {
     gemini = createGemini(home, createProvider(home));
     store = createStore(path.join(home, 'tasks.sqlite'), [echoTool, ...gemini.tools, ...createStudioTools(home, gemini),
       ...createAiModeTools(home, gemini), ...createFlowMusicTools(home, gemini),
-      ...createFlowTools(home, gemini)]);
+      ...createFlowTools(home, gemini), ...createNotebookTools(home, gemini)]);
     store.interrupt();
     const access = onboarding(home, store);
     tasks = createTasks(store, home, gemini, access);

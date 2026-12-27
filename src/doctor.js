@@ -54,6 +54,7 @@ async function switches(home) {
 
 const pools = [
   ['gemini', 'Gemini'],
+  ['notebook', 'Notebook'],
   ['aistudio', 'AI Studio', studioStatus],
   ['aimode', 'AI Mode', aiModeStatus],
   ['flow', 'Flow', flowStatus],
@@ -103,7 +104,7 @@ export async function diagnose(home, { ping = heartbeat, env = process.env,
     const toggle = off ? '关闭' : settings ? '开启' : '开关未知';
     let availability = '可用性未知';
     try {
-      let rows = status ? status(home, enabled) : accounts;
+      let rows = status ? status(home, enabled) : id === 'notebook' ? direct : accounts;
       if (id === 'flow' || id === 'aistudio') rows = submissionGate(home, id, { inspectOnly: true }).report(rows);
       if (off) availability = '不可用，需要时检查池配置和 gmax pool ' + id + ' on';
       else if (!invalid) {

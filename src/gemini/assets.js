@@ -19,7 +19,7 @@ function filenameValid(name) {
     && !/^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]|CONIN\$|CONOUT\$)(?:\s*\.|$)/iu.test(name);
 }
 
-async function directory(dir, create = false) {
+export async function directory(dir, create = false) {
   const parent = path.dirname(dir);
   if (parent !== dir) await directory(parent, create);
   if (create && parent !== dir) {
@@ -43,7 +43,7 @@ async function checkedFile(file) {
   return stat;
 }
 
-async function boundedRead(file, limit) {
+export async function boundedRead(file, limit) {
   const initial = await checkedFile(file);
   if (!initial.size || initial.size > limit) throw invalid();
   const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -175,8 +175,8 @@ function mp4Mime(bytes, ext) {
   throw invalid();
 }
 
-export function identify(filename, bytes) {
-  if (!filenameValid(filename) || !bytes.length || bytes.length > MAX_ASSET_BYTES) throw invalid();
+export function identify(filename, bytes, limit = MAX_ASSET_BYTES) {
+  if (!filenameValid(filename) || !bytes.length || bytes.length > limit) throw invalid();
   const ext = path.extname(filename).toLowerCase();
   const starts = value => bytes.subarray(0, value.length).equals(Buffer.from(value, 'latin1'));
   const at = (offset, value) => bytes.subarray(offset, offset + value.length).toString('latin1') === value;

@@ -45,7 +45,7 @@ function png(bytes) {
   return { mimeType: 'image/png', extension: 'png', width, height };
 }
 
-function wav(bytes) {
+export function wav(bytes) {
   if (bytes.length < 44 || bytes.toString('ascii', 0, 4) !== 'RIFF'
       || bytes.readUInt32LE(4) !== bytes.length - 8 || bytes.toString('ascii', 8, 12) !== 'WAVE') invalid();
   let offset = 12, format, size;

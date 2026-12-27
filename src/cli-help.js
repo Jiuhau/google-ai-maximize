@@ -10,6 +10,7 @@ import { createStudioTools } from './aistudio.js';
 import { createAiModeTools } from './aimode.js';
 import { createFlowMusicTools } from './flowmusic.js';
 import { createFlowTools } from './flow.js';
+import { contracts as notebookTools } from './notebook-contracts.js';
 import { echoTool } from './tools/echo.js';
 
 const unsupported = '本机订阅直连账号不支持（只有网页账号实现过），现在调用会被拒';
@@ -107,7 +108,9 @@ const studioTools = createStudioTools();
 const aiModeTools = createAiModeTools();
 const flowMusicTools = createFlowMusicTools();
 const flowTools = createFlowTools(undefined, { dedicated: () => false });
+const notebookAsk = notebookTools.find(tool => tool.name === 'notebook.ask');
 const single = new Map([
+  [notebookAsk.name, { tool: notebookAsk, operation: 'ask', description: notebookAsk.description }],
   [echoTool.name, { tool: echoTool, operation: 'echo', description: '回显文字，用来验证服务和命令行。' }],
   ...studioTools.map(tool => [tool.name, { tool, operation: tool.name.split('.')[1], description: tool.description }]),
   ...flowTools.map(tool => [tool.name, { tool, operation: tool.name.split('.')[1], description: tool.description }]),
@@ -116,7 +119,38 @@ const single = new Map([
 const fileMeaning = '本机文件的绝对路径或素材引用，最多 10 个：TXT、PDF、常见图片、DOCX、PPTX、Markdown、代码和配置文本、MP3、M4A、MP4';
 
 // Per tool: how long it usually takes, which ID carries on, and an example per operation.
+const notebook = { accountId: 'example', notebookId: 'example-book' };
+const notebookFields = { accountId: '本机中文名或原 ID，请替换示例账号', notebookId: '笔记本编号，取自 create 或 list',
+  sourceIds: '本笔记本的来源编号，自动去重。省略时请先确认所有来源已就绪' };
 const guides = {
+  'notebook.manage': {
+    time: '等待一次笔记本操作。',
+    ids: 'list 和 create 可省略账号，后续使用结果中的 accountId 和 notebookId。',
+    fields: { ...notebookFields, limit: '返回的笔记本上限，默认 20', title: '新笔记本标题' },
+    examples: { list: {}, create: { requestId: 'book-001', title: '读书笔记' }, get: notebook },
+  },
+  'notebook.sources': {
+    time: '来源处理可能晚于添加请求结束。',
+    ids: '添加后检查 status，未就绪用 list 查看，保留 sourceId。',
+    fields: { ...notebookFields, title: '来源标题', text: '最多十万字', url: '公开 HTTPS 网页', file: '本机 UTF-8 文本或 PDF 的绝对路径，最多 10 MiB' },
+    examples: { list: notebook, addText: { ...notebook, requestId: 'book-002', title: '第一章', text: '潮汐与引力有关。' },
+      addUrl: { ...notebook, requestId: 'book-003', url: 'https://example.org/' },
+      addFile: { ...notebook, requestId: 'book-004', file: 'C:/example/notes.txt' } },
+  },
+  'notebook.ask': {
+    time: '等待回答和引用。',
+    ids: 'citations 为空表示没有返回引用。conversationId 仅可指定此笔记本的当前会话。',
+    fields: { ...notebookFields, question: '要根据来源回答的问题' },
+    examples: { ask: { ...notebook, requestId: 'book-005', question: '第一章讲了什么？' } },
+  },
+  'notebook.studio': {
+    time: '默认提交即返回进度，可等待最多 900 秒。',
+    ids: '生成未完成时从 progress 或 list 取 artifactId，用原账号执行 get。只查本地任务请用任务编号。',
+    fields: { ...notebookFields, artifactId: '成品编号', download: '默认 true，false 只查状态', language: 'Notebook 支持的语言代码，默认 zh_Hans',
+      instructions: '生成要求', waitSeconds: '等待成品的秒数，默认 0' },
+    examples: { audio: { ...notebook, requestId: 'book-006' }, slides: { ...notebook, requestId: 'book-007' },
+      list: notebook, get: { ...notebook, artifactId: 'example-product' } },
+  },
   'test.echo': {
     time: '立刻完成，不耗额度，适合先验证环境。',
     ids: 'run 直接给出结果；返回的 id 是任务号，可用 get <任务号> 再查。',
@@ -445,7 +479,7 @@ const guides = {
 
 export const toolNames = [echoTool.name, ...definitions.map(item => item.name), ...studioTools.map(tool => tool.name),
   ...aiModeTools.map(tool => tool.name), ...flowMusicTools.map(tool => tool.name),
-  ...flowTools.map(tool => tool.name)];
+  ...flowTools.map(tool => tool.name), ...notebookTools.map(tool => tool.name)];
 
 function distance(a, b) {
   let row = Array.from({ length: b.length + 1 }, (_, i) => i);
@@ -506,7 +540,7 @@ export function operationsFor(name) {
     const { tool, operation } = single.get(name);
     return [{ name: operation, supported: true, shape: tool.inputSchema.shape }];
   }
-  const own = [...aiModeTools, ...flowMusicTools].find(tool => tool.name === name);
+  const own = [...notebookTools, ...aiModeTools, ...flowMusicTools].find(tool => tool.name === name);
   const definition = own ?? definitions.find(item => item.name === name);
   const direct = own ? own.operations : directOperations[name] ?? [];
   return definition.operations.map(operation => ({
@@ -540,7 +574,7 @@ const encodingLines = [
 
 function describe(name) {
   return single.get(name)?.description
-    ?? [...aiModeTools, ...flowMusicTools, ...definitions].find(item => item.name === name).description;
+    ?? [...notebookTools, ...aiModeTools, ...flowMusicTools, ...definitions].find(item => item.name === name).description;
 }
 
 export function helpText(name, operation) {

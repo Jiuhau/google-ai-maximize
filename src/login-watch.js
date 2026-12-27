@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loginTime, sessionChecked } from './login-status.js';
 
-const names = { gemini: 'Gemini', flow: 'Flow', flowmusic: 'Flow Music', aimode: 'AI Mode', aistudio: 'AI Studio' };
+const names = { notebook: 'Notebook', gemini: 'Gemini', flow: 'Flow', flowmusic: 'Flow Music', aimode: 'AI Mode', aistudio: 'AI Studio' };
 const period = 15 * 60_000;
 const filename = home => join(home, 'login-alerts.json');
 const key = (pool, id) => JSON.stringify([pool, id]);
@@ -83,7 +83,7 @@ export function watchLogins(home, store, gemini, {
       const changes = [];
       const receipts = [];
       for (const [accountId, observations] of accounts(home, store, gemini)) {
-        const active = [...observations.keys()].filter(pool => pool !== 'aistudio');
+        const active = [...observations.keys()].filter(pool => pool !== 'aistudio' && pool !== 'notebook');
         const stamp = loginTime(home, accountId);
         const checkedAt = new Date().toISOString();
         let result = {};

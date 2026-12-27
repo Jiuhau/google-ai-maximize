@@ -20,6 +20,7 @@ import { createStudioTools } from '../src/aistudio.js';
 import { setFlowMusicAccounts } from '../src/flowmusic-accounts.js';
 import { createFlowMusicTools } from '../src/flowmusic.js';
 import { setFlowAccounts } from '../src/flow-accounts.js';
+import { createNotebookTools } from '../src/notebook.js';
 import { createFlowTools } from '../src/flow.js';
 import { acceptanceBinding } from '../src/gemini/access/accounts.js';
 import { createAccess } from '../src/gemini/access/gateway.js';
@@ -84,6 +85,8 @@ async function fixture(t, { pools = true, signedOut = false } = {}) {
     ...createAiModeTools(home, gemini, { spawnProcess: simulate({ text: '搜到了', sources: [] }) }),
     ...createFlowMusicTools(home, gemini, { spawnProcess: simulate({ credits: 10520, tokens: 126240, tier: 'plus',
       lastRefills: { 'daily-free': { at: '2026-12-26T04:19:19Z', credits: 30 } } }) }),
+    ...createNotebookTools(home, gemini, { spawnProcess: simulate({ observedAt: new Date().toISOString(),
+      windows: ['5h', 'week'].map(kind => ({ kind, remainingPercent: 81.125, resetAt })) }) }),
     ...createFlowTools(home, gemini, { spawnProcess: simulate({ credits: 1047, tier: 'pro', refreshAt: 1800090537 }) })]);
   const tasks = createTasks(store, home, gemini);
   const queries = createQueries({ getTask: tasks.getTask, store, gemini }, { pollMs: 20 });
@@ -225,7 +228,7 @@ test('quota.status gives the numbers of Gemini accounts and says which can take 
   const f = await fixture(t);
   const { pools, readAt } = await f.call('quota.status');
   assert.ok(Date.parse(readAt));
-  assert.deepEqual(Object.keys(pools), ['gemini', 'aistudio', 'aimode', 'flowmusic', 'flow']);
+  assert.deepEqual(Object.keys(pools), ['gemini', 'aistudio', 'aimode', 'flowmusic', 'flow', 'notebook']);
   const { gemini } = pools;
   assert.equal(gemini.enabled, true);
   assert.equal(gemini.remaining, undefined);
@@ -284,11 +287,11 @@ test('the lookups stay when the pools are switched off, and say so', async t => 
   const f = await fixture(t);
   const task = await f.tasks.submit('test.echo', { text: '旧' });
   await f.finished(task);
-  for (const pool of ['test', 'gemini', 'aistudio', 'aimode', 'flowmusic', 'flow']) f.tasks.setEnabled('pool', pool, false);
+  for (const pool of ['test', 'gemini', 'aistudio', 'aimode', 'flowmusic', 'flow', 'notebook']) f.tasks.setEnabled('pool', pool, false);
   assert.deepEqual((await f.client.listTools()).tools.map(tool => tool.name), ['task.get', 'quota.status']);
   assert.equal((await f.call('task.get', { id: task.id })).result.text, '旧');
   const { pools } = await f.call('quota.status');
-  assert.deepEqual(Object.values(pools).map(pool => pool.enabled), [false, false, false, false, false]);
+  assert.deepEqual(Object.values(pools).map(pool => pool.enabled), [false, false, false, false, false, false]);
   assert.equal(pools.gemini.accounts.length, 3);
 });
 
@@ -328,6 +331,7 @@ test('the stdio bridge offers both lookups under their underscore names', async 
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [stdio],
     env: { ...process.env, GAM_HOME: f.home } }));
   const names = (await client.listTools()).tools.map(tool => tool.name);
+  assert.ok(['notebook_manage', 'notebook_sources', 'notebook_ask', 'notebook_studio'].every(name => names.includes(name)));
   assert.ok(names.includes('task_get') && names.includes('quota_status'));
   const reply = await client.callTool({ name: 'task_get', arguments: { id: task.id, waitSeconds: 30 } });
   assert.equal(JSON.parse(reply.content[0].text).result.text, '经由转接');
@@ -355,6 +359,7 @@ test('every pool reports the same local login command and drops old failures aft
   const after = await f.call('quota.status', { accountId: 'a' });
   for (const pool of Object.values(after.pools)) assert.equal(pool.accounts[0].reason, undefined);
   assert.equal(after.pools.gemini.accounts[0].usable, true);
+  assert.equal(after.pools.notebook.accounts[0].windows[0].remainingPercent, 81.125);
   assert.equal(after.pools.flow.accounts[0].credits, 1047);
   assert.equal(after.pools.flowmusic.accounts[0].credits, 10520);
 });
