@@ -1,3 +1,4 @@
+import { interruptBatch } from './store.js';
 import { notebookRecovery } from './notebook-recovery.js';
 import { localNames } from './account-names.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -186,11 +187,16 @@ export function createTasks(store, home, gemini, access) {
       let fields;
       let failed;
       try {
-        const original = notebook.binding(entry.task);
+        const expectedIdentity = entry.identities?.get(accountId);
+        if (entry.identities && notebook.identities([accountId]).get(accountId) !== expectedIdentity) {
+          throw Object.assign(requestError('BINDING_CHANGED: 账号绑定已变，未提交。', 409), { remoteState: 'notStarted' });
+        }
+        const original = notebook.binding(entry.task, expectedIdentity);
         const result = await entry.tool.execute(structuredClone(entry.task.input), {
           signal: entry.controller.signal,
           accountId,
           taskId: id,
+          ...(expectedIdentity && { expectedIdentity }),
           assertEnabled: () => {
             entry.controller.signal.throwIfAborted();
             checkEnabled(entry.tool);
@@ -250,7 +256,13 @@ export function createTasks(store, home, gemini, access) {
       // Not final either while the service is still going to fetch the result by itself.
       if (accountId && fields.remoteState === 'unknown' && entry.task.tool !== 'notebook.studio'
           && gemini?.recovery?.(entry.task)) status = 'interrupted';
-      if (entry.task.notebookFetch) fields.notebookFetch = notebook.afterRun(entry.task, failed);
+      if (entry.task.notebookFetch) {
+        fields.notebookFetch = notebook.afterRun(entry.task, failed);
+        if (fields.notebookFetch) {
+          status = 'interrupted';
+          if (entry.task.progress.ready) fields.remoteState = 'completed';
+        }
+      }
       transition(entry.task, status, fields);
       active.delete(id);
       return;
@@ -478,8 +490,9 @@ export function createTasks(store, home, gemini, access) {
       createdAt: now,
       updatedAt: now,
     };
+    const identities = tool.pool === 'notebook' ? notebook.identities([accountId, ...places.keys()]) : undefined;
     store.save(task);
-    const entry = { task, tool, controller: new AbortController(), places, concurrent };
+    const entry = { task, tool, identities, controller: new AbortController(), places, concurrent };
     active.set(task.id, entry);
     entry.immediate = setImmediate(() => schedule(entry));
     return structuredClone(task);
@@ -602,7 +615,7 @@ export function createTasks(store, home, gemini, access) {
     if (!closed && task?.status === 'interrupted' && task.notebookFetch) return notebook.cancel(task);
     if (!task || !['queued', 'running'].includes(task.status) || closed) return notebook.visible(task);
     const stopped = task.accountId && task.status === 'running'
-      ? transition(task, 'interrupted', {
+      ? transition(interruptBatch(task), 'interrupted', {
         remoteState: task.tool === 'notebook.studio' && task.progress?.ready === true
           && task.progress.notebookId && task.progress.artifactId ? 'completed' : 'unknown',
         ...(task.notebookFetch && { notebookFetch: undefined }), retryable: false, cancelledAt: new Date().toISOString(),

@@ -6,19 +6,32 @@ const studio = 'notebook.studio';
 const kinds = new Set(['audio', 'slides', 'report', 'video', 'infographic', 'mindMap']);
 const lifetime = 2 * 60 * 60_000;
 const leaseMs = 370_000; // A zero-wait get has a 360s worker timeout, including download.
-const transient = error => ['NOT_READY', 'WORKER_TIMEOUT'].includes(error?.code);
+// A background read may outlive the cached session. Only another normal call
+// can refresh it. Never change the original deadline or launch a browser here.
+function transient(error, ready) {
+  return error?.code === 'SESSION_EXPIRED' || error?.code === 'WORKER_TIMEOUT'
+    || (error?.code === 'DOWNLOAD_TIMEOUT' && error.remoteState === 'completed')
+    || (!ready && error?.code === 'NOT_READY' && error.remoteState === 'unknown');
+}
 const iso = () => new Date().toISOString();
 
 export function notebookRecovery(store, home, saveArtifact) {
   const read = accountReader(home, definitions);
   const running = new Map();
 
+  // Kept only on the in-memory queue entry, never on a task or its progress.
+  function identities(ids) {
+    const selected = new Set(ids);
+    return new Map(read().accounts
+      .filter(a => selected.has(a.id) && a.enabled && a.transport === 'gemini-webapi')
+      .map(a => [a.id, a.identity]));
+  }
+
   // The local alias can be reused for another identity. Bind the receipt to this task
   // and its original account without putting account identifiers into API responses.
-  function binding(task) {
+  function binding(task, identity) {
     if (task.tool !== studio || !kinds.has(task.input?.operation) || task.accountId !== task.input.accountId) return;
-    const account = read().accounts.find(a => a.id === task.accountId && a.enabled && a.transport === 'gemini-webapi');
-    if (account) return createHash('sha256').update(JSON.stringify([task.id, task.input, account.identity])).digest('hex');
+    if (identity) return createHash('sha256').update(JSON.stringify([task.id, task.input, identity])).digest('hex');
   }
 
   function receipt(task, progress, original) {
@@ -29,9 +42,8 @@ export function notebookRecovery(store, home, saveArtifact) {
   }
 
   function afterRun(task, error) {
-    if (!task.notebookFetch || !error?.unsettled) return;
-    if ((error.remoteState === 'unknown' && transient(error))
-        || (task.progress.ready && error.code === 'DOWNLOAD_FAILED')) return task.notebookFetch;
+    if (task.notebookFetch && ['unknown', 'completed'].includes(error?.remoteState)
+        && transient(error, task.progress.ready)) return task.notebookFetch;
   }
 
   function visible(task) {
@@ -62,8 +74,9 @@ export function notebookRecovery(store, home, saveArtifact) {
   }
 
   function allowed(task, tool) {
-    return tool?.pool === 'notebook' && store.isToolEnabled(tool) && task.notebookFetch.binding
-      && binding(task) === task.notebookFetch.binding && tool.bind(task.input) === task.accountId;
+    const identity = identities([task.accountId]).get(task.accountId);
+    if (identity && task.notebookFetch.binding && tool?.pool === 'notebook' && store.isToolEnabled(tool)
+        && binding(task, identity) === task.notebookFetch.binding && tool.bind(task.input) === task.accountId) return identity;
   }
 
   async function fetchOne(row, delayFor) {
@@ -74,8 +87,10 @@ export function notebookRecovery(store, home, saveArtifact) {
         || !record.artifactId || record.artifactId !== progress.artifactId
         || !['unknown', 'completed'].includes(row.remoteState)) return update(row, {});
     if (!Number.isSafeInteger(record.until) || Date.now() >= record.until) return stop(row, '后台取件已到时限。');
+    let expectedIdentity;
     try {
-      if (!allowed(row, tool)) throw Error();
+      expectedIdentity = allowed(row, tool);
+      if (!expectedIdentity) throw Error();
     } catch { return stop(row, '工具、账号不可用或绑定已变，已停止后台取件。'); }
     if (record.leaseUntil > Date.now() || Date.now() - Date.parse(record.checkedAt ?? row.updatedAt)
         < delayFor(record.checks, Date.now() - Date.parse(row.createdAt))) return;
@@ -91,14 +106,14 @@ export function notebookRecovery(store, home, saveArtifact) {
     running.set(id, claim);
     const assertEnabled = () => {
       signal.throwIfAborted();
-      if (Date.now() >= record.until || !allowed(task, tool)
+      if (Date.now() >= record.until || allowed(task, tool) !== expectedIdentity
           || store.get(id)?.notebookFetch?.version !== task.notebookFetch.version) throw Error();
     };
     // A previous process may already have written a file before losing its final result.
     const folder = task.notebookFetch.version;
     try {
       const result = await tool.execute(get, {
-        signal, accountId, taskId: id, noBrowser: true, expectedKind: input.operation, assertEnabled,
+        signal, accountId, expectedIdentity, taskId: id, noBrowser: true, expectedKind: input.operation, assertEnabled,
         onProgress(value) {
           assertEnabled();
           if (value.accountId !== accountId || value.notebookId !== get.notebookId || value.artifactId !== get.artifactId) throw Error();
@@ -126,8 +141,9 @@ export function notebookRecovery(store, home, saveArtifact) {
       if (signal.aborted || Date.now() >= record.until) return stop(task, '后台取件已到时限。');
       if (error?.code === 'GENERATION_FAILED' && error.remoteState === 'completed') {
         update(task, { status: 'failed', retryable: false, remoteState: 'completed', error: 'GENERATION_FAILED: 生成失败。' });
-      } else if (transient(error) && !task.progress.ready) {
-        update(task, {}, { ...task.notebookFetch, leaseUntil: undefined, checkedAt: iso() });
+      } else if (transient(error, task.progress.ready)) {
+        const state = error.remoteState === 'completed' ? { remoteState: 'completed' } : {};
+        update(task, state, { ...task.notebookFetch, leaseUntil: undefined, checkedAt: iso() });
       } else {
         if (error?.remoteState === 'completed') task.remoteState = 'completed';
         stop(task, error?.statusCode ? error.message : '无法核对后台取件结果。');
@@ -158,5 +174,5 @@ export function notebookRecovery(store, home, saveArtifact) {
     running.clear();
   }
 
-  return { binding, receipt, afterRun, visible, cancel, poll, disable, close };
+  return { identities, binding, receipt, afterRun, visible, cancel, poll, disable, close };
 }

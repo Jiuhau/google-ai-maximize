@@ -340,3 +340,125 @@ test('ready evidence survives a failed download and the recovery receipt is cons
   await f.tick();
   assert.equal(f.calls.length, 2);
 });
+
+test('only internal contexts see the pinned identity, including after restart', async t => {
+  const f = fixture(t);
+  const id = await f.submit();
+  f.tasks.close();
+  const { tasks } = f.open();
+  tasks.watchPending(options);
+  await f.tick();
+  assert.equal(tasks.getTask(id).status, 'succeeded');
+  for (const { context, input } of f.calls) {
+    assert.equal(context.expectedIdentity, 'a'.repeat(64));
+    assert.equal(input.expectedIdentity, undefined);
+  }
+  assert.doesNotMatch(JSON.stringify([tasks.list(), f.store.get(id)]), /expectedIdentity|a{64}/);
+});
+
+test('queue retains every candidate identity and rejects a rebound alternate before execution', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'nb-queued-'));
+  const ids = ['fake-first', 'fake-second'];
+  const configure = value => writeFileSync(join(home, 'accounts.json'), JSON.stringify({
+    accounts: ids.map((id, i) => ({ id, identity: (i ? value : 'a').repeat(64), enabled: true, transport: 'gemini-webapi' })),
+  }));
+  configure('b');
+  const calls = [];
+  const tool = {
+    pool: 'notebook', name: 'notebook.manage', inputSchema: { safeParse: data => ({ success: true, data }) },
+    accounts: input => input.accountId ? [input.accountId] : ids,
+    bind: input => input.accountId ?? ids[0],
+    execute(input, context) {
+      calls.push(context);
+      return new Promise(resolve => context.signal.addEventListener('abort', () => resolve({})));
+    },
+  };
+  const store = createStore(':memory:', [tool]);
+  const tasks = createTasks(store, home);
+  t.after(() => { tasks.close(); store.close(); rmSync(home, { recursive: true, force: true }); });
+  await tasks.submit(tool.name, { operation: 'list', accountId: ids[0] });
+  const pending = await tasks.submit(tool.name, { operation: 'create', requestId: 'fake-create' });
+  configure('c');
+  await turn();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].expectedIdentity, 'a'.repeat(64));
+  const task = tasks.getTask(pending.id);
+  assert.equal(task.accountId, ids[1]);
+  assert.equal(task.remoteState, 'notStarted');
+  assert.match(task.error, /BINDING_CHANGED/);
+  assert.doesNotMatch(JSON.stringify(tasks.list()), /expectedIdentity|[abc]{64}/);
+});
+
+test('cache expiry backs off without opening a browser or resetting the original deadline', async t => {
+  const f = fixture(t);
+  const id = await f.submit();
+  const until = f.tasks.getTask(id).recovery.until;
+  const get = f.get;
+  f.get = () => { throw failure('SESSION_EXPIRED', 'notStarted'); };
+  f.tasks.watchPending();
+  await f.tick(20000);
+  assert.equal(f.tasks.getTask(id).remoteState, 'unknown');
+  assert.equal(f.tasks.getTask(id).recovery.until, until);
+  assert.equal(f.calls[1].context.noBrowser, true);
+  await f.tick(50000);
+  assert.equal(f.calls.length, 2);
+  f.get = get;
+  await f.tick(10000);
+  assert.equal(f.tasks.getTask(id).status, 'succeeded');
+  assert.deepEqual(f.calls.map(c => c.input.operation), ['audio', 'get', 'get']);
+});
+
+for (const code of ['DOWNLOAD_TIMEOUT', 'WORKER_TIMEOUT', 'DOWNLOAD_FAILED', 'PERMISSION_DENIED', 'INVALID_RESPONSE']) {
+  test('ready receipt and ' + code + ' only resume explicit timeouts', async t => {
+    const f = fixture(t);
+    f.generate = (_, context) => {
+      context.onProgress({ ...receipt, ready: true, submittedAt: new Date().toISOString() });
+      const error = failure(code, code === 'WORKER_TIMEOUT' ? 'unknown' : 'completed');
+      if (code === 'DOWNLOAD_FAILED') error.unsettled = true;
+      throw error;
+    };
+    const id = await f.submit();
+    const resume = code.endsWith('_TIMEOUT');
+    assert.equal(f.tasks.getTask(id).remoteState, 'completed');
+    assert.equal(unfinished(f.tasks.getTask(id)), resume);
+    f.tasks.watchPending(options);
+    const get = f.get;
+    f.get = () => { throw failure(code, 'completed'); };
+    await f.tick();
+    assert.equal(f.tasks.getTask(id).remoteState, 'completed');
+    f.get = get;
+    await f.tick();
+    assert.equal(f.calls.length, resume ? 3 : 1);
+    assert.equal(f.tasks.getTask(id).status === 'succeeded', resume);
+  });
+}
+
+for (const stop of ['cancel', 'restart']) {
+  test('batch ' + stop + ' preserves ids, hints and all non-running rows without a real account list', async t => {
+    const home = mkdtempSync(join(tmpdir(), 'nb-batch-'));
+    const progress = { accountId, notebookId, next: 'check list', added: 1, skipped: 0,
+      items: [{ status: 'added', sourceId: 'fake-first' }, { status: 'running', sourceId: 'fake-second' },
+        { status: 'notStarted' }] };
+    const tool = {
+      pool: 'notebook', name: 'notebook.sources', inputSchema: { safeParse: data => ({ success: true, data }) },
+      bind: input => input.accountId,
+      execute(input, context) {
+        assert.equal(context.expectedIdentity, undefined);
+        context.onProgress(progress);
+        return new Promise(resolve => context.signal.addEventListener('abort', () => resolve({})));
+      },
+    };
+    const store = createStore(':memory:', [tool]);
+    const tasks = createTasks(store, home);
+    t.after(() => { tasks.close(); store.close(); rmSync(home, { recursive: true, force: true }); });
+    const { id } = await tasks.submit(tool.name, { operation: 'batch', accountId, notebookId, requestId: 'fake-batch' });
+    await turn();
+    if (stop === 'cancel') tasks.cancel(id);
+    else tasks.close();
+    const task = tasks.getTask(id);
+    assert.equal(task.status, 'interrupted');
+    assert.equal(task.remoteState, 'unknown');
+    assert.deepEqual(task.progress, { ...progress, items: [progress.items[0],
+      { status: 'unknown', sourceId: 'fake-second' }, progress.items[2]] });
+  });
+}
