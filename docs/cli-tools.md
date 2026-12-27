@@ -842,7 +842,7 @@ list 和 create 可省略账号，后续使用结果中的 accountId 和 noteboo
 
 ## notebook.sources
 
-管理指定账号笔记本的来源。list 只读，addText 传 title 和 text（最多十万字），addUrl 传公开 HTTPS url，addFile 传本机 UTF-8 文本或 PDF 绝对路径（最多 10 MiB）。耗时：来源处理可能晚于添加请求结束。
+管理指定账号笔记本的来源。list 只读，addText 传 title 和 text（最多十万字），addUrl 传公开 HTTPS url，addFile 传本机 UTF-8 文本或 PDF 绝对路径（最多 10 MiB）。batch 传 items 批量去重导入上述三种来源。addDrive 传 driveId、title 和 mimeType 引用单个 Google 文档、表格或演示文稿。checkDrive 只读检查本内 Drive 来源，可指定 sourceId。syncDrive 必须指定 sourceId，仅更新已确认过期的来源。耗时：来源处理可能晚于添加请求结束。
 
 添加后检查 status，未就绪用 list 查看，保留 sourceId。
 
@@ -852,6 +852,10 @@ list 和 create 可省略账号，后续使用结果中的 accountId 和 noteboo
 | `addText` | `accountId`、`notebookId`、`requestId`、`title`、`text` | 无 |
 | `addUrl` | `accountId`、`notebookId`、`requestId`、`url` | 无 |
 | `addFile` | `accountId`、`notebookId`、`requestId`、`file` | 无 |
+| `batch` | `accountId`、`notebookId`、`requestId`、`items` | 无 |
+| `addDrive` | `accountId`、`notebookId`、`requestId`、`driveId`、`title`、`mimeType` | 无 |
+| `checkDrive` | `accountId`、`notebookId` | `requestId`、`sourceId` |
+| `syncDrive` | `accountId`、`notebookId`、`requestId`、`sourceId` | 无 |
 
 | 字段 | 取值 | 说明 |
 | --- | --- | --- |
@@ -862,12 +866,20 @@ list 和 create 可省略账号，后续使用结果中的 accountId 和 noteboo
 | `text` | 文本 | 最多十万字 |
 | `url` | 文本 | 公开 HTTPS 网页 |
 | `file` | 文本 | 本机 UTF-8 文本或 PDF 的绝对路径，最多 10 MiB |
+| `items` | 数组（每项对象，1–50 项） | 每项含 operation 和对应字段，支持 addText、addUrl、addFile，按内容或网址去重 |
+| `driveId` | 文本 | 单个 Google 文件编号，不填网址 |
+| `mimeType` | 只能是 application/vnd.google-apps.document / application/vnd.google-apps.presentation / application/vnd.google-apps.spreadsheet | Google 原生文件类型 |
+| `sourceId` | 文本 | 已添加的 Drive 来源编号 |
 
 ```powershell
 '{"operation":"list","accountId":"example","notebookId":"example-book"}' | node src/main.js run notebook.sources - --wait
 '{"operation":"addText","accountId":"example","notebookId":"example-book","requestId":"book-002","title":"第一章","text":"潮汐与引力有关。"}' | node src/main.js run notebook.sources - --wait
 '{"operation":"addUrl","accountId":"example","notebookId":"example-book","requestId":"book-003","url":"https://example.org/"}' | node src/main.js run notebook.sources - --wait
 '{"operation":"addFile","accountId":"example","notebookId":"example-book","requestId":"book-004","file":"C:/example/notes.txt"}' | node src/main.js run notebook.sources - --wait
+'{"operation":"batch","accountId":"example","notebookId":"example-book","requestId":"book-batch","items":[{"operation":"addText","title":"笔记","text":"潮汐与引力有关。"},{"operation":"addUrl","url":"https://example.org/"}]}' | node src/main.js run notebook.sources - --wait
+'{"operation":"addDrive","accountId":"example","notebookId":"example-book","requestId":"book-drive","driveId":"example-file","title":"笔记","mimeType":"application/vnd.google-apps.document"}' | node src/main.js run notebook.sources - --wait
+'{"operation":"checkDrive","accountId":"example","notebookId":"example-book","sourceId":"example-source"}' | node src/main.js run notebook.sources - --wait
+'{"operation":"syncDrive","accountId":"example","notebookId":"example-book","requestId":"book-sync","sourceId":"example-source"}' | node src/main.js run notebook.sources - --wait
 ```
 
 ## notebook.ask
@@ -895,16 +907,20 @@ citations 为空表示没有返回引用。conversationId 仅可指定此笔记�
 
 ## notebook.studio
 
-audio 生成音频，slides 生成 PDF 幻灯片，list 列出成品，get 按 artifactId 只读取件（download 默认 true）。提交即返回任务号，生成默认在后台等 600 秒，get 默认不等待。未完成时用原账号和 progress 中的编号执行 get，不要重发生成。耗时：后台最多等待 900 秒，拿到作品编号后即释放账号。
+audio 生成音频，slides 幻灯片，report 报告，video 视频概览，mindMap 思维导图（语言仅作提示），infographic 信息图。slides 和取回幻灯片的 get 可指定 format 为 pdf（默认）或 pptx。list 列出成品，get 按 artifactId 只读取件。生成和 get 默认下载，download=false 不下载，生成仍消耗用量。提交即返回任务号，生成默认后台等 600 秒，get 默认不等待。后台续取看原任务，过期用原账号和编号执行 get，不要重发生成。耗时：后台最多等待 900 秒，拿到作品编号后即释放账号。
 
-生成未完成时从 progress 或 list 取 artifactId，用原账号执行 get。只查本地任务请用任务编号。
+生成超时查看原任务，后台最多续取 2 小时。过期用原账号和 progress 或 list 中的 artifactId 执行 get。
 
 | 操作 | 必填 | 可选 |
 | --- | --- | --- |
-| `audio` | `accountId`、`notebookId`、`requestId` | `sourceIds`、`language`、`instructions`、`waitSeconds` |
-| `slides` | `accountId`、`notebookId`、`requestId` | `sourceIds`、`language`、`instructions`、`waitSeconds` |
+| `audio` | `accountId`、`notebookId`、`requestId` | `sourceIds`、`language`、`download`、`instructions`、`waitSeconds` |
+| `slides` | `accountId`、`notebookId`、`requestId` | `sourceIds`、`language`、`download`、`instructions`、`waitSeconds`、`format` |
+| `report` | `accountId`、`notebookId`、`requestId` | `sourceIds`、`language`、`download`、`instructions`、`waitSeconds` |
+| `video` | `accountId`、`notebookId`、`requestId` | `sourceIds`、`language`、`download`、`instructions`、`waitSeconds` |
+| `mindMap` | `accountId`、`notebookId`、`requestId` | `sourceIds`、`language`、`download`、`instructions`、`waitSeconds` |
+| `infographic` | `accountId`、`notebookId`、`requestId` | `sourceIds`、`language`、`download`、`instructions`、`waitSeconds` |
 | `list` | `accountId`、`notebookId` | `requestId` |
-| `get` | `accountId`、`notebookId`、`artifactId` | `requestId`、`waitSeconds`、`download` |
+| `get` | `accountId`、`notebookId`、`artifactId` | `requestId`、`waitSeconds`、`format`、`download` |
 
 | 字段 | 取值 | 说明 |
 | --- | --- | --- |
@@ -913,14 +929,19 @@ audio 生成音频，slides 生成 PDF 幻灯片，list 列出成品，get 按 a
 | `requestId` | 文本 | 你自己起的请求号，每个新请求换一个；只有重试同一请求时沿用（最多 128 字符） |
 | `sourceIds` | 数组（每项文本，1–1000 项） | 本笔记本的来源编号，自动去重。省略时请先确认所有来源已就绪 |
 | `language` | 文本 | Notebook 支持的语言代码，默认 zh_Hans |
+| `download` | true / false | 默认 true，false 只返回状态和编号，仍会执行请求的生成 |
 | `instructions` | 文本 | 生成要求 |
-| `waitSeconds` | 整数，0–900 | 后台等待秒数，audio 和 slides 默认 600，get 默认 0。显式传 0 不等待 |
+| `waitSeconds` | 整数，0–900 | 后台等待秒数，生成默认 600，get 默认 0。显式传 0 不等待 |
+| `format` | 只能是 pdf / pptx | 只用于幻灯片，默认 pdf，PowerPoint 选 pptx |
 | `artifactId` | 文本 | 成品编号 |
-| `download` | true / false | 默认 true，false 只查状态 |
 
 ```powershell
 '{"operation":"audio","accountId":"example","notebookId":"example-book","requestId":"book-006"}' | node src/main.js run notebook.studio - --wait
-'{"operation":"slides","accountId":"example","notebookId":"example-book","requestId":"book-007"}' | node src/main.js run notebook.studio - --wait
+'{"operation":"slides","accountId":"example","notebookId":"example-book","requestId":"book-007","format":"pptx"}' | node src/main.js run notebook.studio - --wait
+'{"operation":"report","accountId":"example","notebookId":"example-book","requestId":"book-report","instructions":"整理成学习报告"}' | node src/main.js run notebook.studio - --wait
+'{"operation":"video","accountId":"example","notebookId":"example-book","requestId":"book-video","download":false}' | node src/main.js run notebook.studio - --wait
+'{"operation":"mindMap","accountId":"example","notebookId":"example-book","requestId":"book-map"}' | node src/main.js run notebook.studio - --wait
+'{"operation":"infographic","accountId":"example","notebookId":"example-book","requestId":"book-graphic"}' | node src/main.js run notebook.studio - --wait
 '{"operation":"list","accountId":"example","notebookId":"example-book"}' | node src/main.js run notebook.studio - --wait
 '{"operation":"get","accountId":"example","notebookId":"example-book","artifactId":"example-product"}' | node src/main.js run notebook.studio - --wait
 ```
