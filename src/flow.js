@@ -1,3 +1,4 @@
+import { loginMessage, loginTracker, loginTime } from './login-status.js';
 // The Flow pool: videos and pictures made with the subscription's Google Flow credits.
 // Credits are read straight over HTTP (direct/flow_read.py); generating works the page in the
 // account's dedicated browser (direct/flow.py), because Flow wants a token its own script
@@ -171,7 +172,7 @@ const extendSchema = z.strictObject({
 });
 
 const reasons = {
-  LOGIN_REQUIRED: '专用浏览器里的登录已失效，请运行 direct-check.cmd --login 重新登录。',
+  LOGIN_REQUIRED: '',
   ACCOUNT_BUSY: '该账号的专用浏览器或会话正在被别的程序使用，稍后再试。',
   BROWSER_UNAVAILABLE: '专用浏览器没能打开。',
   INVALID_PROFILE: '专用浏览器目录无效，请检查账号配置。',
@@ -209,10 +210,12 @@ const states = {
 };
 
 export class FlowError extends Error {
-  constructor(code, remoteState, detail, note = '') {
+  constructor(code, remoteState, detail, note = '', account) {
     const known = Object.hasOwn(reasons, code) ? code : 'WORKER_ERROR';
+    if (known === 'LOGIN_REQUIRED') detail = undefined;
     const words = typeof detail === 'string' && detail.trim() ? `页面情况：${detail.trim().slice(0, 300)} ` : '';
-    super(`${known}: ${reasons[known]}${words}${note}${states[remoteState]}`);
+    super(known === 'LOGIN_REQUIRED' ? 'LOGIN_REQUIRED: ' + loginMessage(account) + states[remoteState]
+      : `${known}: ${reasons[known]}${words}${note}${states[remoteState]}`);
     this.code = known;
     this.detail = detail;
     this.remoteState = remoteState;
@@ -278,11 +281,11 @@ function parseReply(line, accepts) {
 }
 
 // One call, one process, speaking the same protocol as direct/aistudio.py.
-function runWorker(home, script, request, accepts, signal, spawnProcess, onSubmitted) {
+function spawnWorker(home, script, request, accepts, signal, spawnProcess, onSubmitted) {
   return new Promise((resolveResult, reject) => {
     let submitted = false;
     const fail = (code, state = submitted ? 'unknown' : 'notStarted', detail) =>
-      reject(new FlowError(code, state, detail));
+      reject(new FlowError(code, state, detail, undefined, request.accountId));
     const python = process.env.GAM_DIRECT_PYTHON || join(root, 'direct', '.venv', 'Scripts', 'python.exe');
     if (spawnProcess === spawn && !existsSync(python)) return fail('NOT_INSTALLED');
     if (signal.aborted) return fail('WORKER_TIMEOUT');
@@ -327,12 +330,15 @@ function runWorker(home, script, request, accepts, signal, spawnProcess, onSubmi
 }
 
 export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs } = {}) {
+  const logins = loginTracker(home);
+  const runWorker = (home, script, request, ...rest) =>
+    logins.track(request.accountId, spawnWorker(home, script, request, ...rest));
   // The last reading of each account, so that a listing and a request a moment apart read once.
   const recent = new Map();
 
   async function readBalance(id, { signal, force = false } = {}) {
     const held = recent.get(id);
-    if (!force && held && held.at + freshMs > Date.now()) return held.promise;
+    if (!force && held && held.at >= loginTime(home, id) && held.at + freshMs > Date.now()) return held.promise;
     const promise = runWorker(home, reader, { action: 'balance', accountId: id }, isBalance,
       AbortSignal.any([AbortSignal.timeout(readBudgetMs), ...(signal ? [signal] : [])]), spawnProcess)
       .then(balance => {
@@ -459,14 +465,14 @@ export function createFlowTools(home, gemini, { spawnProcess = spawn, timeoutMs 
   }
 
   const common = { pool: 'flow', unavailable,
-    poolAccounts: () => flowStatus(home, id => Boolean(gemini.dedicated(id))),
+    poolAccounts: () => logins.report(flowStatus(home, id => Boolean(gemini.dedicated(id)))),
     // Reading nothing at all is reported, so the answer can say its figures are from the last
     // time rather than from now.
-    async poolQuota(signal) {
-      const ids = flowAccounts(home).filter(id => gemini.dedicated(id));
+    async poolQuota(signal, only) {
+      const ids = flowAccounts(home).filter(id => (!only || id === only) && gemini.dedicated(id));
       const tried = await Promise.allSettled(ids.map(id => readBalance(id, { signal })));
       if (ids.length && tried.every(one => one.status === 'rejected')) throw tried[0].reason;
-      return flowStatus(home, id => Boolean(gemini.dedicated(id)));
+      return logins.report(flowStatus(home, id => Boolean(gemini.dedicated(id))));
     } };
 
   const video = {

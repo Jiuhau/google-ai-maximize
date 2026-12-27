@@ -16,9 +16,13 @@ $py = Join-Path (Get-Location) 'direct\.venv\Scripts\python.exe'
 
 ## 账号本人操作
 
-1. 在本机交互式 PowerShell 中执行 `.\direct-check.cmd --login`。默认别名是 personal，其他别名用 `& $py -I direct/login.py --account <别名>`。输入 YES 后打开独立 Chrome 或 Edge，本人亲自登录 Gemini、关闭专用窗口，再按回车。交互阶段使用普通浏览器启动方式。
-2. 服务无界面重启专用目录并开启仅供本机使用的随机调试端口，读取 Gemini 所需会话，随即关闭浏览器。入口只初始化 SDK 和查询账号状态、模型，验证成功才保存。执行 `.\direct-check.cmd --check` 可复核认证、额度及收费状态。身份改变时使用新别名并重新绑定，保留旧会话记录。
-3. 通过服务的 `probe` 核对状态。其 `identity` 是本地随机绑定校验值，不能证明邮箱、Google 账号主体或订阅等级。服务单独管理 `transport=gemini-webapi`、启用状态和已验证操作。不要记录原始请求、返回值或进程环境。
+1. 在项目根目录的本机 PowerShell 运行 `.\login.cmd personal`，也可沿用 `.\direct-check.cmd --login personal`。别名由本人取，首次默认 `personal`，只登记了一个直连账号时自动用它，多个时省略别名会列出清单。登录只在交互终端运行，不从参数、管道、环境变量收凭据。服务运行期间可以登录，账号被占用会自动等待重试，最多 30 秒。
+2. 终端会列出已启用的池。专用 Chrome 或 Edge 里有唯一的历史邮箱时，只在本机终端显示，供核对。交互窗口不开放调试端口。本人在 Gemini 标签页登录 Google，密码只填在 Google 网站上。启用了 Flow Music 时，再切到同一窗口里的 flowmusic.app 标签页，用同一个 Google 账号登录并自行确认条款。
+3. 关闭整个专用窗口，保留终端，不用按回车。程序在同一专用目录无界面启动一次浏览器，只用本机随机端口，校验 Gemini 登录、AI Mode 对话列表和 Flow 余额。Flow Music 另查积分，AI Studio 沿用网页登录，条款仍需本人另行确认。只处理已启用的池，首次登记前仅准备基础会话。校验通过的分别加密保存，其他池失败不会撤销已保存的会话。服务每次请求读取会话，登录后自动刷新额度缓存，不必重启。
+4. 执行 `.\direct-check.cmd --check personal` 可复核认证、额度及额外扣费状态。最近一次登录进度保存在 `GAM_HOME\direct\<别名摘要>.login.json`，每次结束的结果另存到同目录的 `login-history` 文件夹。两处都只含时间、别名、阶段、错误码和固定中文原因。关掉终端时保留最后进度。服务和 MCP 不会为登录弹窗。
+5. 本地 `identity` 是随机绑定值。Google 换发会话后，仅本人登录命令可以在核实原账号后更新会话。比对加密保存的 Google 邮箱摘要，旧绑定没有摘要时只读核对原账号的对话编号，不读取对话正文。无法核实时保留原绑定，核对账号或用新别名登记。不要记录请求、返回值或进程环境。
+
+`LOGIN_REQUIRED` 示例：账号 personal 的 Google 登录失效了，请在本机终端运行 .\login.cmd personal 重新登录（会打开一个专用 Chrome 窗口）。
 
 凭据、完整原生会话元数据和请求状态通过当前用户 DPAPI 加密保存在 `GAM_HOME\direct`。专用浏览器目录为 `GAM_HOME\direct\browser-profiles\<别名>\data`，由登录入口创建、独占。未设置 `GAM_HOME` 时的目录见[默认规则](../README.md#数据目录)。文件名由别名摘要生成，保护范围包含完整文件路径。更换 Windows 用户或移动数据目录会影响解密。进程使用账号级文件锁和原子替换，不持久化问答正文。SDK 的其他浏览器查找、共享明文缓存、匿名回退和后台刷新均关闭。认证前发现会话失效（或保存的时间凭据已过期），至多启动一次专用浏览器无界面重新获取。仍无法认证时返回 LOGIN_REQUIRED，等待本人重新运行登录命令。
 

@@ -1,3 +1,4 @@
+import { loginMessage, loginTracker } from './login-status.js';
 // The AI Mode pool: questions to the AI Mode of Google Search on the subscription's accounts.
 // The part that talks to Google is direct/aimode.py: it works the web page to ask, and reads
 // existing conversations over HTTP. See docs/aimode.md.
@@ -47,7 +48,7 @@ const searchSchema = z.strictObject({
 const reads = input => input.operation === 'get';
 
 const reasons = {
-  LOGIN_REQUIRED: '专用浏览器里的登录已失效，请运行 direct-check.cmd --login 重新登录。',
+  LOGIN_REQUIRED: '',
   ACCOUNT_BUSY: '该账号的专用浏览器或会话正在被别的程序使用，稍后再试。',
   BROWSER_UNAVAILABLE: '专用浏览器没能打开。',
   INVALID_PROFILE: '专用浏览器目录无效，请检查账号配置。',
@@ -75,11 +76,13 @@ const states = {
 
 export class AiModeError extends Error {
   // `note` is about the pool and its accounts: until when it rests, which one was given up.
-  constructor(code, remoteState, detail, note = '') {
+  constructor(code, remoteState, detail, note = '', account) {
     // A code nobody listed is passed on as it is, rather than hidden behind a general one.
     const known = typeof code === 'string' && /^[A-Z][A-Z0-9_]{2,40}$/.test(code) ? code : 'WORKER_ERROR';
+    if (known === 'LOGIN_REQUIRED') detail = undefined;
     const words = typeof detail === 'string' && detail.trim() ? `页面情况：${detail.trim().slice(0, 300)} ` : '';
-    super(`${known}: ${Object.hasOwn(reasons, known) ? reasons[known] : ''}${words}${note}${states[remoteState]}`);
+    super(known === 'LOGIN_REQUIRED' ? 'LOGIN_REQUIRED: ' + loginMessage(account) + states[remoteState]
+      : `${known}: ${Object.hasOwn(reasons, known) ? reasons[known] : ''}${words}${note}${states[remoteState]}`);
     this.code = known;
     this.detail = detail;
     this.note = note;
@@ -106,11 +109,11 @@ function parseReply(line) {
 }
 
 // One request, one process, speaking the same protocol as direct/aistudio.py.
-function runWorker(home, request, signal, spawnProcess, onSubmitted) {
+function spawnWorker(home, request, signal, spawnProcess, onSubmitted) {
   return new Promise((resolveResult, reject) => {
     let submitted = false;
     const fail = (code, state = submitted ? 'unknown' : 'notStarted', detail, more) =>
-      reject(Object.assign(new AiModeError(code, state, detail), more));
+      reject(Object.assign(new AiModeError(code, state, detail, undefined, request.accountId), more));
     const python = process.env.GAM_DIRECT_PYTHON || join(root, 'direct', '.venv', 'Scripts', 'python.exe');
     if (spawnProcess === spawn && !existsSync(python)) return fail('NOT_INSTALLED');
     if (signal.aborted) return fail('WORKER_TIMEOUT');
@@ -156,6 +159,9 @@ function runWorker(home, request, signal, spawnProcess, onSubmitted) {
 }
 
 export function createAiModeTools(home, gemini, { spawnProcess = spawn, timeoutMs } = {}) {
+  const logins = loginTracker(home);
+  const runWorker = (home, request, ...rest) =>
+    logins.track(request.accountId, spawnWorker(home, request, ...rest));
   // A pause that could not be saved still holds for as long as the service runs.
   let held;
   const paused = () => pausedPool(home) ?? (Date.parse(held?.until) > Date.now() ? held : undefined);
@@ -289,7 +295,7 @@ export function createAiModeTools(home, gemini, { spawnProcess = spawn, timeoutM
         }
         if (!left.length) throw error;
         throw new AiModeError(error.code, error.remoteState, error.detail,
-          `${error.note}这是账号 ${accountId} 的结果，之前因 ${left.map(item => `${item.accountId} ${item.code}`).join('、')} 换过号。`);
+          `${error.note}这是账号 ${accountId} 的结果，之前因 ${left.map(item => `${item.accountId} ${item.code}`).join('、')} 换过号。`, accountId);
       }
     }
   }
@@ -322,7 +328,7 @@ export function createAiModeTools(home, gemini, { spawnProcess = spawn, timeoutM
     accounts,
     concurrent: reads,
     lookBack,
-    poolAccounts: () => aiModeStatus(home, id => Boolean(gemini.dedicated(id))),
+    poolAccounts: () => logins.report(aiModeStatus(home, id => Boolean(gemini.dedicated(id)))),
     execute: (input, context) => (reads(input) ? read : work)(input, context),
   }];
 }

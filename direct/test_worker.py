@@ -241,15 +241,15 @@ class DirectTests(unittest.TestCase):
                    expectedIdentity=identity or self.state["identity"])
         return worker.process(req)
 
-    def test_configuration_without_existing_authorization_stops_before_credentials(self):
+    def test_piped_configuration_stops_before_credentials(self):
         with (patch.object(sys, "argv", ["login.py", "--personal"]),
-              patch.object(sys.stdin, "isatty", return_value=True),
+              patch.object(sys.stdin, "isatty", return_value=False),
               patch.object(sys.stderr, "isatty", return_value=True),
               patch("builtins.input", return_value=""),
               patch.object(login.getpass, "getpass") as hidden):
             with self.assertRaises(Failure) as error:
                 login.login()
-        self.assertEqual(error.exception.error["code"], "LOGIN_REQUIRED")
+        self.assertEqual(error.exception.error["code"], "TTY_REQUIRED")
         hidden.assert_not_called()
         self.assertFalse(Vault("personal").path.exists())
 
@@ -272,12 +272,20 @@ class DirectTests(unittest.TestCase):
             self.assertTrue(sample["authenticated"])
 
     def test_dedicated_login_saves_verified_session_without_pasting(self):
+        async def collect_page(vault, *, read, **kwargs):
+            return await read(None, None)
+
         with (patch.object(sys, "argv", ["login.py", "--account", "personal"]),
               patch.object(sys.stdin, "isatty", return_value=True),
               patch.object(sys.stderr, "isatty", return_value=True),
-              patch("builtins.input", return_value="YES"),
+              patch.object(sys.stdout, "isatty", return_value=True),
               patch("dedicated_browser.interactive_login") as browser,
-              patch("dedicated_browser.collect", new=AsyncMock(return_value=("fixture-sid", "fixture-ts", None, {"__Secure-1PSID": "fixture-sid", "__Secure-1PSIDTS": "fixture-ts", "__Secure-1PSIDRTS": "fixture-rts"}))) as collect,
+              patch("dedicated_browser.executable", return_value=Path("chrome.exe")),
+              patch("dedicated_browser.require_closed"),
+              patch("login_pools.google_page", new=AsyncMock(return_value=(("fixture-sid", "fixture-ts", None, {
+                  "__Secure-1PSID": "fixture-sid", "__Secure-1PSIDTS": "fixture-ts",
+                  "__Secure-1PSIDRTS": "fixture-rts"}), None))),
+              patch("dedicated_browser.collect", side_effect=collect_page) as collect,
               patch.object(login.getpass, "getpass") as hidden):
             login.login()
         vault = Vault("personal")
@@ -297,7 +305,7 @@ class DirectTests(unittest.TestCase):
         with (patch.object(sys, "argv", ["login.py", "--configure-existing", "--account", "backup"]),
               patch.object(sys.stdin, "isatty", return_value=True),
               patch.object(sys.stderr, "isatty", return_value=True),
-              patch("builtins.input", return_value="YES"),
+              patch.object(sys.stdout, "isatty", return_value=True),
               patch("dedicated_browser.interactive_login") as browser,
               patch.object(login.getpass, "getpass", side_effect=["backup-sid", "backup-ts"])):
             login.login()

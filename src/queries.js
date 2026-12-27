@@ -72,13 +72,13 @@ export function createQueries({ getTask, store, gemini }, { pollMs = 500, freshW
 
   // The same listing the `tools` command shows, probes and cache included. An answer still being
   // refreshed is waited for a little: before a large job an old number is of no use.
-  async function geminiAccounts(signal) {
+  async function geminiAccounts(signal, accountId) {
     try {
       const until = performance.now() + freshWaitMs;
-      let { accounts } = await gemini.describe();
+      let { accounts } = await gemini.describe(accountId);
       while (accounts.some(account => account.refreshing) && performance.now() < until
           && await pause(pollMs, signal)) {
-        ({ accounts } = await gemini.describe());
+        ({ accounts } = await gemini.describe(accountId));
       }
       return { accounts: accounts.map(geminiAccount) };
     } catch {
@@ -90,14 +90,14 @@ export function createQueries({ getTask, store, gemini }, { pollMs = 500, freshW
   // can read a real figure is asked for a fresh one, which costs no quota — but only while it is
   // switched on, and only for as long as one call may take: a reading that drags on must not take
   // the other pools' answers down with it.
-  async function recordedAccounts(catalog, pool, enabled, signal) {
+  async function recordedAccounts(catalog, pool, enabled, signal, accountId) {
     const tools = catalog.tools.filter(row => row.pool === pool).map(row => store.getTool(row.id));
     const read = enabled && counted.has(pool) && tools.map(tool => tool?.poolQuota).find(Boolean);
     let rows;
     let note;
     if (read) {
       const budget = AbortSignal.any([AbortSignal.timeout(readQuotaMs), ...(signal ? [signal] : [])]);
-      try { rows = await read(budget); } catch { note = '这次没读到剩余额度，下面是上一次读到的'; }
+      try { rows = await read(budget, accountId); } catch { note = '这次没读到剩余额度，下面是上一次读到的'; }
     }
     rows ??= tools.map(tool => tool?.poolAccounts).find(Boolean)?.() ?? [];
     return { accounts: rows.map(({ id, enabled: on, ...rest }) => ({
@@ -110,7 +110,7 @@ export function createQueries({ getTask, store, gemini }, { pollMs = 500, freshW
     const pools = {};
     for (const id of pool ? [pool] : poolIds) {
       const on = catalog.pools.find(item => item.id === id)?.enabled === true;
-      const { accounts, note } = id === 'gemini' ? await geminiAccounts(signal) : await recordedAccounts(catalog, id, on, signal);
+      const { accounts, note } = id === 'gemini' ? await geminiAccounts(signal, accountId) : await recordedAccounts(catalog, id, on, signal, accountId);
       const shown = accountId === undefined ? accounts : accounts.filter(account => account.accountId === accountId);
       const empty = accountId === undefined ? '没有开通账号' : '这个池里没有这个账号';
       pools[id] = {

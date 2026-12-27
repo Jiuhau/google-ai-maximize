@@ -1,3 +1,4 @@
+import { loginMessage } from '../../login-status.js';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -48,13 +49,13 @@ export const directIdentity = z.string().regex(/^[a-f0-9]{64}$/);
 const errorCode = value => typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(value) ? value : undefined;
 
 // The same code after a message was sent means something else than during a check.
-export function directSubmissionReason(error) {
-  return error?.code === 'WORKER_TIMEOUT' ? 'WORKER_TIMEOUT: 请求已发给 Google，等到时限也没有拿到结果。' : directProbeReason(error);
+export function directSubmissionReason(error, id) {
+  return error?.code === 'WORKER_TIMEOUT' ? 'WORKER_TIMEOUT: 请求已发给 Google，等到时限也没有拿到结果。' : directProbeReason(error, id);
 }
 
-export function directProbeReason(error) {
+export function directProbeReason(error, id = error?.accountId) {
   switch (['AMBIGUOUS', 'LOOKALIKE'].includes(error?.reportedCode) ? error.reportedCode : error?.code) {
-    case 'LOGIN_REQUIRED': return 'LOGIN_REQUIRED: 专用会话缺失或已失效，请运行 direct-check.cmd --login 重新登录。';
+    case 'LOGIN_REQUIRED': return 'LOGIN_REQUIRED: ' + loginMessage(id);
     case 'ACCOUNT_BUSY': return 'ACCOUNT_BUSY: 请先关闭该账号的专用浏览器窗口。';
     case 'BROWSER_UNAVAILABLE': return 'BROWSER_UNAVAILABLE: 专用浏览器无法完成只读检查。';
     case 'INVALID_PROFILE': return 'INVALID_PROFILE: 专用浏览器目录无效。';

@@ -17,7 +17,9 @@
 
 ## 开通
 
-账号先按 [README](../README.md#登录和开通) 登录、登记并启用（要是直连账号），再由**本人在该账号的专用浏览器里打开 `https://www.flowmusic.app/`，用 Google 登录一次**（首次要同意 Flow Music 的隐私声明，并勾上「查看您的 Google One 会员及福利状态」才能拿到订阅送的月度积分）。服务不代点这些。
+先按 [README](../README.md#登录和开通) 登录、登记并启用直连账号。用下面的 `flowmusic-on` 把它加入这个池后，在本机终端运行 **`.\login.cmd personal`**（换成自己的别名）。服务可以继续运行。
+
+在专用 Chrome 的 Gemini 标签页确认 Google 已登录，然后切到同一窗口自动打开的 flowmusic.app 标签页，点「用 Google 登录」，选同一个账号，通常不用再输密码。首次使用请自行阅读并确认隐私声明和授权。要拿到订阅送的月度积分，需要勾选「查看您的 Google One 会员及福利状态」。服务不会代点。登录成功后关闭整个专用窗口，程序自动读取并核验积分，再保存独立会话。
 
 ```powershell
 node src/accounts-cli.js flowmusic-on personal                   # 换成自己的账号别名，服务运行时也能执行
@@ -124,13 +126,13 @@ node src/accounts-cli.js flowmusic-off                           # 清空清单�
 - 清单里所有账号最近十分钟内读到的积分都少于 5，就在发送前报 `CREDITS_EXHAUSTED`，不发请求。读数超过十分钟就不拿它拒绝请求，交给工作进程发送前的实读来判断。
 - 指定了 `accountId` 就只用它，不换号。**任何情况下都不自动换号重发。**
 - 换了账号清单（再跑一次 `flowmusic-on`）会清掉记下的积分：那是上一次登录的数字。
-- Flow Music 是另一套服务，有自己的并发上限，所以这个池**不占 Google 账号锁**：它既不等 Gemini、AI Studio、AI Mode 的任务，也不挡着它们。只有去专用浏览器重新读登录状态的那几秒会占账号，占不到就报 `ACCOUNT_BUSY`。
+- Flow Music 是另一套服务，有自己的并发上限，所以这个池**不占 Google 账号锁**：它既不等 Gemini、AI Studio、AI Mode 的任务，也不挡着它们。重新读登录状态时要占用专用浏览器。续期和交互登录也会互相避让，占不到就报 `ACCOUNT_BUSY`。
 
 ## 登录怎么保存和续期
 
 Flow Music 不是 Google 的 Boq 应用，它有自己的账号：本人用 Google 登录后，由 Supabase 发一个一小时有效的令牌，连同续期令牌和站点公开的 `apikey` 一起放在专用浏览器的两片 cookie 里。
 
-- 服务**无头**打开一次专用浏览器（带 `--mute-audio`，Flow Music 会自动放歌），把这三样读出来，用当前 Windows 用户的 DPAPI 单独加密存成数据目录下 `flowmusic\<账号摘要>.dpapi`。文件名不含账号别名，内容不进日志、不进报错、不进命令行。正式服务的直连金库只读不改。
+- 登录命令或后台恢复会话时**无头**打开专用浏览器（带 `--mute-audio`，Flow Music 会自动放歌），把这三样读出来，用当前 Windows 用户的 DPAPI 单独加密存成数据目录下 `flowmusic\<账号摘要>.dpapi`。文件名不含账号别名，内容不进日志、不进报错、不进命令行。正式服务的直连金库只读不改。
 - 之后每次用之前检查有效期，**不到十分钟就先续期**（`POST https://sb.flowmusic.app/auth/v1/token?grant_type=refresh_token`），续期成功就存下新的一对令牌，全程不开浏览器。
 - 续不上（续期令牌作废、本人退出登录）才去专用浏览器再读一次；再读不到就报 `LOGIN_REQUIRED`，提示本人去重新登录。服务不点授权页。
 - **已知取舍：** Supabase 每次续期都会轮换续期令牌，专用浏览器 cookie 里那一份会落后。浏览器下次自己需要续期时可能被判作废而退出登录；反过来，本人在浏览器里重新登录也会让服务这边的令牌作废。两条路互为备份（先续期，续不上读浏览器），正常情况不会两条同时断。真断了就按上面重新登录一次。
@@ -143,7 +145,7 @@ Flow Music 不是 Google 的 Boq 应用，它有自己的账号：本人用 Goog
 | --- | --- |
 | `CREDITS_EXHAUSTED` | 积分不够一首（5 个）。错误里写着还剩多少；没有发送 |
 | `REMIX_UNAVAILABLE` | 所在地区或这首歌的改编资格受限，发送前拒绝 |
-| `LOGIN_REQUIRED` | 令牌续不上、专用浏览器里也没有登录。要本人去 `flowmusic.app` 重新用 Google 登录 |
+| `LOGIN_REQUIRED` | 账号 personal 的 Google 登录失效了，请在本机终端运行 .\login.cmd personal 重新登录（会打开一个专用 Chrome 窗口）。 |
 | `NO_SONG` | Flow Music 回了话却没有生成（例如反问风格）。错误里带它说的原话 |
 | `GENERATION_FAILED` | Flow Music 明确说这次没做出来，带它给的原因 |
 | `REPLY_TIMEOUT` | 已发出，到时限还没生成完。错误里带歌曲编号或对话编号，用 `get` 取回 |

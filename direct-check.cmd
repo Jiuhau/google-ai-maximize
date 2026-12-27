@@ -4,7 +4,7 @@ cd /d "%~dp0"
 if not defined GAM_PROXY set "GAM_PROXY=http://127.0.0.1:7897"
 if /i "%~1"=="--check" goto check
 if /i "%~1"=="--configure-existing" goto login
-if /i "%~1"=="--login" goto login
+if /i "%~1"=="--login" goto browser
 if /i "%~1"=="--verify" goto verify
 if not "%~1"=="" goto usage
 start "Google AI Maximize" "%ComSpec%" /k call "%~f0" --check
@@ -21,7 +21,11 @@ if not exist "node_modules\zod\package.json" (
   echo 缺少项目 Node 依赖。[NOT_INSTALLED]
   exit /b 1
 )
-node src\direct-check.js
+node src\direct-check.js %2
+exit /b %errorlevel%
+
+:browser
+"%~dp0login.cmd" %2 %3
 exit /b %errorlevel%
 
 :login
@@ -30,11 +34,7 @@ if not exist "direct\.venv\Scripts\python.exe" (
   echo 缺少项目 Python SDK。[NOT_INSTALLED]
   exit /b 1
 )
-if /i "%~1"=="--configure-existing" (
-  "direct\.venv\Scripts\python.exe" -I direct\login.py --account personal --configure-existing
-) else (
-  "direct\.venv\Scripts\python.exe" -I direct\login.py --account personal
-)
+"direct\.venv\Scripts\python.exe" -I direct\login.py --account personal --configure-existing
 exit /b %errorlevel%
 
 :verify
@@ -52,5 +52,5 @@ node direct\verify.mjs personal
 exit /b %errorlevel%
 
 :usage
-echo direct-check.cmd [--check ^| --login ^| --verify]
+echo direct-check.cmd [--check [alias] ^| --login [alias] ^| --verify]
 exit /b 2

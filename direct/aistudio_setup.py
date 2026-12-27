@@ -2,7 +2,7 @@
 
 A new account first meets AI Studio's terms, and later, with its first upload, a notice about
 media. This shows both in the terminal in the page's own words and agrees only after the owner
-typed YES there. Optional boxes are never ticked. Requests made through the service go through
+typed yes there. Optional boxes are never ticked. Requests made through the service go through
 aistudio.py, which agrees to nothing.
 """
 
@@ -256,7 +256,7 @@ def ask_owner(title, words, remark):
     print(f"\n==== {title}（网页原文）====\n{words}\n==== 原文完 ====", flush=True)
     if remark:
         print(remark, flush=True)
-    return input("由账号本人决定。同意请输入 YES，其他输入或直接回车表示不同意：").strip() == "YES"
+    return input("由账号本人决定。同意请输入 yes（不分大小写），其他输入或直接回车表示不同意：").strip().casefold() == "yes"
 
 
 def main():

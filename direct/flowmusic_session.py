@@ -22,10 +22,11 @@ import os
 import re
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import dedicated_browser as browser
-from vault import Failure, digest, shared_file, default_home
+from vault import Failure, busy, digest, shared_file, default_home
 
 PAGE = "https://www.flowmusic.app/"
 # What the site's own pages call: the Supabase gateway on its domain.
@@ -163,7 +164,7 @@ async def _read(cdp, session):
         await asyncio.sleep(.4)
         for event in cdp.drain("Network.requestWillBeSent"):
             request = event["params"]["request"]
-            if "/auth/v1/" not in request["url"]:
+            if not request["url"].startswith(AUTH + "/"):
                 continue
             for name, value in (request.get("headers") or {}).items():
                 if name.lower() == "apikey":
@@ -188,6 +189,19 @@ def from_browser(vault):
         if not session:
             raise login_required("专用浏览器里的 Flow Music 登录读不出来")
         return save(vault.account, sid, session)
+
+
+@contextmanager
+def renewing(vault):
+    """Serialize token rotation with interactive sign-in, independently of generations."""
+    import msvcrt
+    with vault.path.with_suffix(".music.lockfile").open("a+b") as lock:
+        lock.seek(0)
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            raise busy() from None
+        yield
 
 
 def renew(http, account, sid, session):

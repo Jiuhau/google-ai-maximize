@@ -1,11 +1,21 @@
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createDirectProvider } from './gemini/direct.js';
+import { definitions } from './gemini/contracts.js';
+import { accountReader, directAlias } from './gemini/access/accounts.js';
+import { lastFailure, loginMessage } from './login-status.js';
 import { dataHome } from './data-home.js';
 
 const home = dataHome();
 
-// The local check uses the project's own interpreter and the application's default alias.
+const registered = accountReader(home, definitions)().accounts.filter(row => row.transport === 'gemini-webapi');
+const id = process.argv[2] ?? (registered.length === 1 ? registered[0].id : 'personal');
+if (!directAlias.safeParse(id).success) {
+  console.error('请指定有效的账号别名。');
+  process.exit(2);
+}
+const prior = lastFailure(home, id);
+if (prior) console.log(prior);
 delete process.env.GAM_DIRECT_PYTHON;
 const provider = createDirectProvider(home);
 try {
@@ -14,7 +24,7 @@ try {
     'import importlib.metadata as m; import gemini_webapi, win32crypt; assert m.version("gemini-webapi") == "2.1.1"'],
     { stdio: 'ignore', windowsHide: true, timeout: 10000 });
   if (dependencies.status !== 0) throw Object.assign(new Error(), { code: 'NOT_INSTALLED' });
-  const report = await provider.probe({ id: 'personal', transport: 'gemini-webapi' });
+  const report = await provider.probe({ id, transport: 'gemini-webapi' });
   console.log('专用 SDK 登录：已认证');
   for (const [kind, label] of [['5h', '5 小时'], ['week', '每周']]) {
     const window = report.windows.find(item => item.kind === kind);
@@ -25,7 +35,7 @@ try {
 } catch (error) {
   const descriptions = {
     NOT_INSTALLED: '缺少项目专用 Python SDK 或依赖，请先完成项目安装。',
-    LOGIN_REQUIRED: '专用登录缺失或已失效。请在本机终端运行 direct-check.cmd --login 登录。',
+    LOGIN_REQUIRED: loginMessage(id),
     BROWSER_UNAVAILABLE: '专用浏览器未能完成只读检查，请重新运行登录命令。',
     INVALID_PROFILE: '专用浏览器目录无效，请检查账号配置。',
     ACCOUNT_BUSY: '专用账号正在使用，请关闭该账号的专用浏览器窗口后重试。',

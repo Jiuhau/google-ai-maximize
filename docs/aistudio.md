@@ -28,13 +28,13 @@ node src/main.js tools --available                # 应看到 aistudio.generate�
 
 `aistudio-setup` 在屏幕外打开这个账号的专用浏览器，看还缺哪一项，缺的才问：
 
-1. **欢迎页条款。** 新账号才有。终端里列出网页原文，输入 YES 才替你勾上必选项、点“继续”。必选项要你确认自己年满 18 岁、出于专业或商业目的使用。**页面还写明会给账号建一把免费的 Gemini API 密钥**，这是 Google 的规则，跳不过；本工具不用这把密钥。
-2. **上传声明。** 内容是上传内容的版权责任，以及上传内容可能用于改进 Google 的产品。同样输入 YES 才点同意。不同意也能开通，只是带 `files` 的请求会报 `CONSENT_REQUIRED`，不发送；以后想用再跑一次这条命令。
+1. **欢迎页条款。** 新账号才有。终端里列出网页原文，输入 `yes` 才替你勾上必选项、点“继续”。必选项要你确认自己年满 18 岁、出于专业或商业目的使用。**页面还写明会给账号建一把免费的 Gemini API 密钥**，这是 Google 的规则，跳不过；本工具不用这把密钥。
+2. **上传声明。** 内容是上传内容的版权责任，以及上传内容可能用于改进 Google 的产品。同样输入 `yes` 才点同意。不同意也能开通，只是带 `files` 的请求会报 `CONSENT_REQUIRED`，不发送；以后想用再跑一次这条命令。
 3. **验证。** 附一个几十字节的文本文件，发一条最小的消息，回复对得上才把这个账号设为 AI Studio 账号。这会用一次 AI Studio 额度，小文件会留在账号的 Google Drive 里。
 
 - 收优惠邮件、参加调研之类的可选勾选一律不勾，用途问卷直接跳过。
 - 不开也不关“保存到 Google Drive”。账号本来就开着的话，验证用的那条对话也会存进 Drive；没开就是临时对话。
-- 只有大写的 `YES` 算同意；不在交互终端里就不运行，所以别的程序不能用管道代答。
+- 同意时输入完整的 `yes`，不分大小写，忽略首尾空格。不在交互终端里就不运行，所以别的程序不能用管道代答。
 - 已经开通过的账号再跑，直接报“已开通”并验证一次，不重复点。
 - **日常请求什么都不会替你同意。** 遇到条款或声明就报 `CONSENT_REQUIRED`，错误里写明要跑的命令。
 - Google 登录、密码和验证码始终由本人在专用浏览器里输入，见 README 的登录步骤。
@@ -261,7 +261,8 @@ MCP 里的工具名是 `aistudio_image`。字段见[字段表](cli-tools.md#aist
 
 | 错误码 | 含义 |
 | --- | --- |
-| `LOGIN_REQUIRED`、`CONSENT_REQUIRED`、`VERIFICATION_REQUIRED` | 要重新登录、有条款或上传声明要本人同意（跑[开通命令](#开通)）、要人机验证 |
+| `LOGIN_REQUIRED` | 账号 personal 的 Google 登录失效了，请在本机终端运行 .\login.cmd personal 重新登录（会打开一个专用 Chrome 窗口）。 |
+| `CONSENT_REQUIRED`、`VERIFICATION_REQUIRED` | 有条款或上传声明要本人同意（跑[开通命令](#开通)）、要人机验证 |
 | `PERMISSION_DENIED` | 页面提示权限不足（permission denied）。遇到过一次，隔几分钟自己恢复了 |
 | `MODEL_UNAVAILABLE`、`UNSUPPORTED_SETTING` | 页面上用不了这个模型，或模型没有这个设置、声音或 schema 写法 |
 | `ACCOUNT_BUSY` | 专用浏览器正被别的程序打开 |

@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,6 +26,7 @@ import { createAccess } from '../src/gemini/access/gateway.js';
 import { definitions } from '../src/gemini/contracts.js';
 import { createHandler } from '../src/http.js';
 import { createMcpHandler } from '../src/mcp.js';
+import { lastFailure } from '../src/login-status.js';
 import { createQueries } from '../src/queries.js';
 import { createStore } from '../src/store.js';
 import { createTasks } from '../src/tasks.js';
@@ -33,14 +35,16 @@ import { echoTool } from '../src/tools/echo.js';
 const stdio = fileURLToPath(new URL('../src/stdio.js', import.meta.url));
 
 // Stands for a Python worker of the two web pools: one JSON line in, one out.
-const worker = result => (python, args, options) => spawn(process.execPath, ['-e', `
+const worker = (result, signedOut) => (python, args, options) => spawn(process.execPath, ['-e', `
   process.stdin.resume();
-  process.stdin.on('end', () => process.stdout.write(${JSON.stringify(JSON.stringify({ ok: true, result }) + '\n')}));
+  process.stdin.on('end', () => process.stdout.write(${JSON.stringify(JSON.stringify(signedOut
+    ? { ok: false, error: { code: 'LOGIN_REQUIRED', message: 'private detail', remoteState: 'notStarted' } }
+    : { ok: true, result }) + '\n')}));
 `], options);
 
 const resetAt = new Date(Date.now() + 3 * 60 * 60_000).toISOString();
 
-async function fixture(t, { pools = true } = {}) {
+async function fixture(t, { pools = true, signedOut = false } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'gam-queries-'));
   const account = (id, identity, enabled = true) => {
     const value = { id, transport: 'gemini-webapi', identity: identity.repeat(32), enabled, verified: { 'gemini.chat': ['new'] } };
@@ -60,6 +64,7 @@ async function fixture(t, { pools = true } = {}) {
   const direct = {
     async probe(asked) {
       calls.probe++;
+      if (signedOut) throw Object.assign(new Error('private detail'), { code: 'LOGIN_REQUIRED' });
       const now = Date.now();
       return { identity: asked.identity, authenticated: true, model: 'Auto', capabilities: { 'gemini.chat': ['new'] },
         windows: [{ kind: '5h', remainingPercent: asked.id === 'empty' ? 0 : 61.5, resetAt }, { kind: 'week', remainingPercent: 88 }],
@@ -73,12 +78,13 @@ async function fixture(t, { pools = true } = {}) {
     async close() {},
   };
   const gemini = createAccess(home, { probe() { throw new Error('browser'); } }, definitions, { loadDirect: async () => direct });
+  const simulate = result => (...args) => worker(result, signedOut)(...args);
   const store = createStore(join(home, 'tasks.sqlite'), [echoTool, ...gemini.tools,
-    ...createStudioTools(home, gemini, { spawnProcess: worker({ text: '长文', format: 'markdown', sources: [] }) }),
-    ...createAiModeTools(home, gemini, { spawnProcess: worker({ text: '搜到了', sources: [] }) }),
-    ...createFlowMusicTools(home, gemini, { spawnProcess: worker({ credits: 10520, tokens: 126240, tier: 'plus',
+    ...createStudioTools(home, gemini, { spawnProcess: simulate({ text: '长文', format: 'markdown', sources: [] }) }),
+    ...createAiModeTools(home, gemini, { spawnProcess: simulate({ text: '搜到了', sources: [] }) }),
+    ...createFlowMusicTools(home, gemini, { spawnProcess: simulate({ credits: 10520, tokens: 126240, tier: 'plus',
       lastRefills: { 'daily-free': { at: '2026-12-26T04:19:19Z', credits: 30 } } }) }),
-    ...createFlowTools(home, gemini, { spawnProcess: worker({ credits: 1047, tier: 'pro', refreshAt: 1800090537 }) })]);
+    ...createFlowTools(home, gemini, { spawnProcess: simulate({ credits: 1047, tier: 'pro', refreshAt: 1800090537 }) })]);
   const tasks = createTasks(store, home, gemini);
   const queries = createQueries({ getTask: tasks.getTask, store, gemini }, { pollMs: 20 });
   const token = 'f'.repeat(64);
@@ -114,7 +120,7 @@ async function fixture(t, { pools = true } = {}) {
     }
     assert.fail('Task did not finish');
   }
-  return { home, store, tasks, gemini, client, calls, call, finished };
+  return { home, store, tasks, gemini, client, calls, call, finished, signIn() { signedOut = false; } };
 }
 
 test('the lookups are listed beside the tools, and only task tools get the line about results', async t => {
@@ -269,7 +275,8 @@ test('quota.status filters by pool and account, and does not probe Gemini when a
   assert.equal(one.pools.aistudio.note, '这个池里没有这个账号');
   // The snapshot lives for a while: asking again does not look again.
   const probes = f.calls.probe;
-  await f.call('quota.status', { pool: 'gemini' });
+  assert.equal(probes, 1);
+  await f.call('quota.status', { pool: 'gemini', accountId: 'empty' });
   assert.equal(f.calls.probe, probes);
 });
 
@@ -326,4 +333,28 @@ test('the stdio bridge offers both lookups under their underscore names', async 
   assert.equal(JSON.parse(reply.content[0].text).result.text, '经由转接');
   const quota = await client.callTool({ name: 'quota_status', arguments: { pool: 'aimode' } });
   assert.equal(JSON.parse(quota.content[0].text).pools.aimode.accounts[0].accountId, 'a');
+});
+
+test('every pool reports the same local login command and drops old failures after login', async t => {
+  const f = await fixture(t, { signedOut: true });
+  const reason = 'LOGIN_REQUIRED: 账号 a 的 Google 登录失效了，请在本机终端运行 .\\login.cmd a 重新登录（会打开一个专用 Chrome 窗口）。';
+  for (const [name, input] of [['aistudio.generate', { prompt: '写' }], ['aimode.search', { query: '查' }]]) {
+    const task = await f.finished(await f.tasks.submit(name, { ...input, requestId: name }));
+    assert.ok(task.error.startsWith(reason), task.error);
+    assert.doesNotMatch(task.error, /private detail/);
+  }
+  const before = await f.call('quota.status', { accountId: 'a' });
+  for (const pool of Object.values(before.pools)) assert.equal(pool.accounts[0].reason, reason);
+  f.signIn();
+  mkdirSync(join(f.home, 'direct'), { recursive: true });
+  const file = join(f.home, 'direct', createHash('sha256').update('a').digest('hex') + '.login.json');
+  writeFileSync(file, JSON.stringify({ code: 'ACCOUNT_BUSY', account: 'a', stage: '等待账号', reason: '稍后重试。' }));
+  assert.equal(lastFailure(f.home, 'a'), '上次登录未完成（a）等待账号 [ACCOUNT_BUSY] 稍后重试。');
+  writeFileSync(file, JSON.stringify({ code: 'OK', account: 'a' }));
+  assert.equal(lastFailure(f.home, 'a'), undefined);
+  const after = await f.call('quota.status', { accountId: 'a' });
+  for (const pool of Object.values(after.pools)) assert.equal(pool.accounts[0].reason, undefined);
+  assert.equal(after.pools.gemini.accounts[0].usable, true);
+  assert.equal(after.pools.flow.accounts[0].credits, 1047);
+  assert.equal(after.pools.flowmusic.accounts[0].credits, 10520);
 });

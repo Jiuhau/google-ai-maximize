@@ -1,0 +1,221 @@
+"""Offline interactive sign-in. No real profile, browser, network or console input."""
+
+import contextlib
+import io
+import json
+import os
+import sqlite3
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import aimode_read
+import aimode_session
+import dedicated_browser as browser
+import flow_read
+import flow_session
+import flowmusic_api
+import flowmusic_session
+import login
+from vault import Failure, Vault, busy, digest
+
+
+class LoginTests(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, GAM_HOME=str(self.home)))
+        self.vault = Vault("sample")
+        with self.vault.locked(create=True):
+            self.original = self.vault.credentials("fixture-original", "")
+            self.vault.save(self.original)
+        self.alias = dict(id="sample", enabled=True, transport="gemini-webapi",
+                          identity=self.original["identity"])
+        self.config("accounts", accounts=[self.alias])
+        for name in ["aimode", "flow", "flowmusic", "aistudio"]:
+            self.config(name, accountIds=["sample"])
+        self.console = io.StringIO()
+        self.enterContext(patch.object(sys, "__stdout__", self.console))
+        for stream in (sys.stdin, sys.stdout, sys.stderr):
+            self.enterContext(patch.object(stream, "isatty", return_value=True))
+        self.enterContext(patch("builtins.input", side_effect=AssertionError("unexpected prompt")))
+        self.enterContext(patch.object(browser, "executable", return_value=Path("chrome.exe")))
+        self.closed = self.enterContext(patch.object(browser, "require_closed"))
+        self.open = self.enterContext(patch.object(browser, "launch"))
+        self.wait = self.enterContext(patch("connect.wait_for_owner", side_effect=self.check_locks))
+        self.collect = self.enterContext(patch.object(browser, "collect", side_effect=self.collect_page))
+        self.enterContext(patch("sdk_bridge.authenticated", return_value=contextlib.nullcontext(object())))
+        self.threads = self.enterContext(patch.object(aimode_read, "threads"))
+        self.balance = self.enterContext(patch.object(flow_read, "balance"))
+        self.credits = self.enterContext(patch.object(flowmusic_api, "credits"))
+        self.music = self.enterContext(patch.object(flowmusic_session, "_read", new=AsyncMock(
+            return_value=({"access_token": "fixture-access", "refresh_token": "fixture-refresh",
+                           "expires_at": int(time.time()) + 3600}, "fixture-key"))))
+        self.enterContext(patch("asyncio.sleep", new=AsyncMock()))
+        self.sid = self.original["sid"]
+        self.address = "example@example.invalid"
+        self.page = browser.GEMINI
+        self.file = self.vault.path.with_suffix(".login.json")
+
+    def config(self, name, **values):
+        (self.home / (name + ".json")).write_text(json.dumps(values), encoding="utf-8")
+
+    def check_locks(self, *args):
+        other = Vault("sample")
+        for operation in [other.locked(), flowmusic_session.renewing(other)]:
+            with self.assertRaises(Failure) as error, operation:
+                pass
+            self.assertEqual(error.exception.error["code"], "ACCOUNT_BUSY")
+        self.assertEqual(self.record()["stage"], "Google 登录")
+
+    async def collect_page(self, vault, *, read, **kwargs):
+        await read(self, "tab")
+
+    async def call(self, method, params, session):
+        if method == "Network.getCookies":
+            return {"cookies": [dict(name=name, value=self.sid, secure=True, path="/", domain=".google.com")
+                                for name in ["SID", "__Secure-1PSID"]] if self.sid else []}
+        if method == "Page.navigate":
+            self.page = params["url"]
+            return {}
+        expr = params["expression"]
+        return {"result": {"value": ("Google Account (" + self.address + ")" if "ariaLabel" in expr else
+                                     self.page if expr == "location.href" else self.page.rstrip("/"))}}
+
+    def record(self):
+        text = self.file.read_text(encoding="utf-8")
+        for secret in [self.address, "fixture-", "private detail"]:
+            self.assertNotIn(secret, text)
+        row = json.loads(text)
+        self.assertEqual(set(row), {"time", "account", "stage", "code", "reason"})
+        return row
+
+    def invoke(self, *args):
+        with patch.object(sys, "argv", ["login.py", "--", *args]):
+            return login.login()
+
+    def test_all_enabled_pools_share_one_browser(self):
+        exe, folder = browser.browser_profile(self.vault, create=True)
+        (folder / "Default").mkdir(parents=True)
+        (folder / "Default" / "Preferences").write_text(json.dumps(
+            {"account_info": [{"email": self.address}]}))
+        self.assertTrue(self.invoke(), self.console.getvalue())
+        self.assertIn(self.address, self.console.getvalue())
+        self.assertIn("aistudio-setup sample", self.console.getvalue())
+        self.open.assert_called_once_with(exe, folder, "--disable-background-mode", browser.GEMINI,
+                                          flowmusic_session.PAGE)
+        self.collect.assert_awaited_once()
+        for check in [self.threads, self.balance, self.credits]:
+            check.assert_called_once()
+        self.assertTrue(aimode_session.load(self.vault, self.sid))
+        self.assertTrue(flow_session.load(self.vault, self.sid))
+        self.assertTrue(flowmusic_session.load("sample", self.sid))
+        self.assertEqual(self.record()["code"], "OK")
+        self.assertEqual(self.vault.load()["googleEmailHash"], digest(self.address))
+
+    def test_no_google_login(self):
+        self.sid = None
+        self.assertFalse(self.invoke())
+        self.assertEqual(self.record()["code"], "LOGIN_REQUIRED")
+        self.assertEqual(self.vault.load(), self.original)
+        self.music.assert_not_called()
+
+    def test_busy_then_ready(self):
+        self.closed.side_effect = [busy(), None, None]
+        with patch("time.sleep") as wait:
+            self.assertTrue(self.invoke())
+        wait.assert_called_once()
+        self.open.assert_called_once()
+
+    def test_lock_stays_busy(self):
+        with self.vault.locked(), patch("time.monotonic", side_effect=[0, 1, 30]), patch("time.sleep"):
+            self.assertFalse(self.invoke())
+        self.assertEqual(self.record()["code"], "ACCOUNT_BUSY")
+        self.open.assert_not_called()
+
+    def test_missing_music_does_not_undo_google(self):
+        self.music.return_value = (None, None)
+        self.assertFalse(self.invoke())
+        self.assertEqual(self.record()["stage"], "Flow Music 校验")
+        self.assertIn("用 Google 登录", self.record()["reason"])
+        self.assertIsNone(flowmusic_session.load("sample", self.sid))
+        self.assertTrue(self.vault.load()["dedicatedBrowser"])
+
+    def test_failure_does_not_record_exception_or_replace_vault(self):
+        with patch("sdk_bridge.authenticated", side_effect=RuntimeError("private detail")):
+            self.assertFalse(self.invoke())
+        self.assertEqual(self.vault.load(), self.original)
+        self.assertEqual(self.record()["code"], "CHECK_FAILED")
+        self.assertNotIn("private detail", self.console.getvalue())
+
+    def test_save_failure_names_the_step_and_preserves_previous_session(self):
+        with patch.object(Vault, "save", side_effect=PermissionError("private detail")):
+            self.assertFalse(self.invoke())
+        self.assertEqual(self.record()["code"], "SAVE_FAILED")
+        self.assertEqual(self.vault.load(), self.original)
+
+    def test_failure_in_one_pool_does_not_block_the_next(self):
+        self.threads.side_effect = Failure("READ_FAILED", "private detail")
+        self.assertFalse(self.invoke())
+        self.assertEqual(self.record()["stage"], "AI Mode 校验")
+        self.assertIsNone(aimode_session.load(self.vault, self.sid))
+        self.assertTrue(flow_session.load(self.vault, self.sid))
+        self.credits.assert_called_once()
+
+    def test_wrong_identity_refused_and_verified_rotation_preserves_binding(self):
+        self.sid = "fixture-other"
+        self.assertFalse(self.invoke())
+        self.assertEqual(self.record()["code"], "BINDING_CHANGED")
+        self.assertEqual(self.vault.load(), self.original)
+        with self.vault.locked():
+            self.vault.save(dict(self.original, googleEmailHash=digest(self.address)))
+        self.assertTrue(self.invoke())
+        self.assertEqual(self.vault.load()["identity"], self.original["identity"])
+        self.assertEqual(self.vault.load()["sid"], self.sid)
+
+    def test_multiple_aliases_require_selection_and_disabled_pools_are_skipped(self):
+        self.config("accounts", accounts=[self.alias, dict(self.alias, id="other")])
+        self.assertFalse(self.invoke())
+        self.assertIn("sample、other", self.console.getvalue())
+        self.open.assert_not_called()
+        self.config("aimode", accountIds=["other"])
+        with contextlib.closing(sqlite3.connect(self.home / "tasks.sqlite")) as db:
+            db.executescript("CREATE TABLE preferences(kind,id,enabled);"
+                             "INSERT INTO preferences VALUES('pool','flowmusic',0);")
+        self.assertTrue(self.invoke("sample"))
+        self.threads.assert_not_called()
+        self.music.assert_not_called()
+        self.assertNotIn("Flow Music", self.console.getvalue())
+
+    def test_disabled_gemini_skips_sdk_and_prior_attempts_remain_safe(self):
+        self.config("accounts", accounts=[dict(self.alias, enabled=False)])
+        with patch("sdk_bridge.authenticated", side_effect=AssertionError("disabled")):
+            self.assertTrue(self.invoke())
+            self.assertTrue(self.invoke())
+        logs = list((self.home / "direct" / "login-history").glob("*.json"))
+        self.assertEqual(len(logs), 2)
+        for log in logs:
+            self.assertEqual(json.loads(log.read_text())["code"], "OK")
+        self.credits.assert_not_called()
+
+    def test_legacy_rotation_needs_matching_private_history(self):
+        with self.vault.locked():
+            self.vault.save(dict(self.original, chats={"fixture-chat": []}))
+        self.sid = "fixture-rotated"
+        with patch("reconcile.recent", new=AsyncMock(return_value=([("fixture-chat", 1)], True))):
+            self.assertTrue(self.invoke())
+        self.assertEqual(self.vault.load()["chats"], {"fixture-chat": []})
+        self.assertEqual(self.vault.load()["sid"], self.sid)
+
+    def test_redirected_output_is_rejected_before_any_private_display(self):
+        with patch.object(sys.stdout, "isatty", return_value=False), self.assertRaises(Failure):
+            self.invoke()
+        self.open.assert_not_called()
+        self.assertEqual(self.console.getvalue(), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

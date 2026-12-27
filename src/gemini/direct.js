@@ -1,3 +1,4 @@
+import { loginMessage, loginTime } from '../login-status.js';
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
@@ -36,7 +37,7 @@ const workerCodes = new Map([
   ['SDK_TIMEOUT', 'WORKER_TIMEOUT'], ['LOGIN_TIMEOUT', 'WORKER_TIMEOUT'],
 ]);
 const messages = {
-  LOGIN_REQUIRED: '专用会话缺失或已失效，请运行 direct-check.cmd --login 重新登录。',
+  LOGIN_REQUIRED: loginMessage(),
   ACCOUNT_BUSY: '专用账号正在使用，请关闭专用浏览器窗口后重试。',
   BROWSER_UNAVAILABLE: '专用浏览器无法完成只读检查。',
   INVALID_PROFILE: '专用浏览器目录无效，请检查账号配置。',
@@ -83,10 +84,14 @@ export function recordTiming(home, line) {
 }
 
 export class DirectError extends BrowserError {
-  constructor(code, remoteState = 'notStarted') {
+  constructor(code, remoteState = 'notStarted', id) {
     const reported = code;
     code = workerCodes.get(code) ?? code;
     super(Object.hasOwn(messages, code) ? messages[code] : messages.WORKER_ERROR, remoteState === 'unknown' ? 409 : 503);
+    if (code === 'LOGIN_REQUIRED') {
+      this.accountId = id;
+      this.message = loginMessage(id);
+    }
     this.code = Object.hasOwn(messages, code) ? code : 'WORKER_ERROR';
     // What the worker said before mapping, so a generic failure can still be traced.
     if (reported !== this.code) this.reportedCode = reported;
@@ -96,6 +101,7 @@ export class DirectError extends BrowserError {
 }
 
 export function directDiagnostic(error) {
+  if (error instanceof DirectError && error.code === 'LOGIN_REQUIRED') return loginMessage(error.accountId);
   return error instanceof DirectError && Object.hasOwn(messages, error.code) ? messages[error.code] : undefined;
 }
 
@@ -117,7 +123,7 @@ function modelName(value) {
 }
 
 function snapshot(value, account) {
-  if (value?.authenticated !== true) throw new DirectError('LOGIN_REQUIRED');
+  if (value?.authenticated !== true) throw new DirectError('LOGIN_REQUIRED', 'notStarted', account.id);
   if (!directIdentity.safeParse(value.identity).success || (account.identity && value.identity !== account.identity)) {
     throw new DirectError('IDENTITY_MISMATCH');
   }
@@ -292,7 +298,7 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
                 // A remote change that is read back and found not applied.
                 || (response.error.code === 'WRITE_REJECTED' && response.error.remoteState === 'completed'))) {
             reject(new DirectError(response.error.code,
-              submits ? response.error.remoteState : 'notStarted'));
+              submits ? response.error.remoteState : 'notStarted', request.accountId));
           } else throw new Error();
         } catch { fail('INVALID_RESPONSE'); }
       });
@@ -313,7 +319,8 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
     const id = accountId(account);
     if (lifetime.signal.aborted || signal?.aborted) throw new DirectError('WORKER_TIMEOUT');
     const cached = observations.get(id);
-    if (!fresh && account.identity && cached?.identity === account.identity && cached.expiresAt - Date.now() >= reuseMarginMs) {
+    if (!fresh && account.identity && cached?.identity === account.identity
+        && cached.checkedAt >= loginTime(home, id) && cached.expiresAt - Date.now() >= reuseMarginMs) {
       return structuredClone(cached);
     }
     if (!shared) observations.delete(id);

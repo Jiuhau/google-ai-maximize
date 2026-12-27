@@ -58,17 +58,20 @@ class Access:
         # Another process may have renewed in the meantime. Renewing rotates the refresh token,
         # so the newest one on disk is the only one Supabase will still take: it is read again
         # here rather than renewing with a copy that has already been traded in.
-        disk = session.load(self.vault.account, self.sid)
-        if disk:
-            self.saved = disk
-            if session.fresh(disk):
-                return disk["access_token"]
-        if self.saved and self.saved.get("apikey"):
-            with self._plain() as http:
-                renewed = session.renew(http, self.vault.account, self.sid, self.saved)
-            if renewed:
-                self.saved = renewed
-                return renewed["access_token"]
+        with session.renewing(self.vault):
+            if self.vault.load()["sid"] != self.sid:
+                raise session.login_required()
+            disk = session.load(self.vault.account, self.sid)
+            if disk:
+                self.saved = disk
+                if session.fresh(disk):
+                    return disk["access_token"]
+            if self.saved and self.saved.get("apikey"):
+                with self._plain() as http:
+                    renewed = session.renew(http, self.vault.account, self.sid, self.saved)
+                if renewed:
+                    self.saved = renewed
+                    return renewed["access_token"]
         return self.from_browser()
 
     def from_browser(self):

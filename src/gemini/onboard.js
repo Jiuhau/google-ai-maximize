@@ -196,7 +196,7 @@ async function observeDirect(home, account, injected) {
     sample = await provider.probe(structuredClone(account), { signal });
     signal.throwIfAborted();
   } catch (error) {
-    fail(signal.aborted ? 'SDK probe timed out.' : directProbeReason(error));
+    fail(signal.aborted ? 'SDK probe timed out.' : directProbeReason(error, account.id));
   } finally {
     if (!injected) {
       try { await provider?.close?.(); } catch { fail('SDK probe cleanup failed.'); }
@@ -329,7 +329,7 @@ export async function manageAccounts(home, command, { open = openSession, inspec
         try {
           return { record: await directProvider.verifyTwoTurns(bound, confirm, verificationProgress) };
         } catch (error) {
-          fail(directProbeReason(error));
+          fail(directProbeReason(error, id));
         }
       }
       if (action === 'direct-add') {

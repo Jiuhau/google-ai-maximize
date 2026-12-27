@@ -20,7 +20,7 @@ class Failure(Exception):
 
 
 def login_required():
-    return Failure("LOGIN_REQUIRED", "专用会话已失效，请运行 direct-check.cmd --login 重新登录。")
+    return Failure("LOGIN_REQUIRED", "专用会话缺失或已失效。")
 
 
 def busy():
@@ -225,7 +225,7 @@ class Vault:
             tmp.close()
             shared_file(lambda: os.replace(tmp.name, path))
 
-    def credentials(self, sid, timestamp, timestamp_expires=None, cookies=None):
+    def credentials(self, sid, timestamp, timestamp_expires=None, cookies=None, *, verified_previous=None):
         if not valid(sid) or not isinstance(timestamp, str) or any(
             not 33 <= ord(c) <= 126 or c in ';,"' for c in sid + timestamp
         ):
@@ -242,7 +242,10 @@ class Vault:
         if self.path.exists():
             state = self.load()
             if not secrets.compare_digest(state["sid"], sid):
-                raise Failure("BINDING_CHANGED", "会话身份已改变，请用新账号别名重新登录。")
+                if verified_previous and secrets.compare_digest(state["sid"], verified_previous):
+                    state["sid"] = sid
+                else:
+                    raise Failure("BINDING_CHANGED", "会话身份已改变，请用新账号别名重新登录。")
         else:
             state = dict(version=1, sid=sid, identity=secrets.token_hex(32),
                          chats={}, requests={}, pending=None)
