@@ -1,6 +1,7 @@
 """Input and metering checks shared by Notebook chat and Studio."""
 
 import asyncio
+import hashlib
 import ipaddress
 import math
 import os
@@ -48,6 +49,11 @@ def validate(request):
     if not isinstance(request, dict) or "file" in request or "later" in request:
         raise invalid()
     action = field(request.get("action"))
+    for key in ("expectedIdentity", "fileSha256"):
+        if key in request and not re.fullmatch(r"[0-9a-f]{64}", field(request[key])):
+            raise invalid()
+    if "fileSha256" in request and action != "sourceFile":
+        raise invalid()
     if action not in {"quota", "notebookList", "notebookCreate", "notebookGet", "sourceList",
                       "sourceText", "sourceUrl", "sourceFile", "studioGet", "studioList", *DRIVE, *GENERATIONS}:
         raise invalid()
@@ -128,6 +134,8 @@ def staged_file(request):
         if info.st_nlink != 1 or not 0 < info.st_size <= 10 * 1024 * 1024:
             raise invalid()
         data = path.read_bytes()
+        if "fileSha256" in request and hashlib.sha256(data).hexdigest() != request["fileSha256"]:
+            raise Failure("INVALID_REQUEST", "文件内容与批量预检时不一致，请重新检查原文件。")
         if ext == "pdf":
             if not data.startswith(b"%PDF-"):
                 raise invalid()
