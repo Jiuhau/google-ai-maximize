@@ -499,6 +499,61 @@ class Core(unittest.IsolatedAsyncioTestCase):
                      "accounts", "login", "consent", "%61uthorize", "%252Flogin"):
             await rejected([first, second, "https://drum.usercontent.google.com/" + path], 3)
 
+    async def test_audio_sdk_session_scope_and_terminal_denials(self):
+        from test_notebook_studio import audio
+
+        row = audio()
+        urls = ["https://test.googleusercontent.com/audio", "https://lh3.google.com/media",
+                "https://example.googleusercontent.com/stream", "https://drum.usercontent.google.com/media"]
+        row[6][5][1][0] = urls[0]
+        self.responses[RPC.LIST_ARTIFACTS] = [[row]]
+        self.auth.cookie_jar.set("unrelated", "fixture", domain=".google.com", path="/private")
+        original = httpx.AsyncHTTPTransport.handle_async_request
+
+        async def wire(transport, request):
+            if request.method != "GET":
+                return await original(transport, request)
+            index = len(seen)
+            self.assertEqual(str(request.url), urls[index])
+            self.assertNotIn("authorization", request.headers)
+            if index in (0, 2):
+                self.assertNotIn("cookie", request.headers)
+            if index == 3:
+                self.assertIn("SID=fake-sid", request.headers.get("cookie", ""))
+                self.assertNotIn("unrelated", request.headers.get("cookie", ""))
+                seen.append(str(request.url))
+                return httpx.Response(status, stream=httpx.ByteStream(b""))
+            seen.append(str(request.url))
+            return httpx.Response(302, headers={"Location": urls[index + 1]}, stream=httpx.ByteStream(b""))
+
+        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", wire):
+            for status in (401, 403):
+                seen = []
+                stage = self.stage()
+                self.credentials.reset_mock()
+                result = await self.invoke("studioGet", artifactId="talk", stagingDir=str(stage))
+                self.assertEqual(seen, urls)
+                self.assertEqual(self.credentials.await_count, 1)
+                self.assertEqual(result["error"]["remoteState"], "completed")
+                self.assertEqual(result["error"]["code"], "DOWNLOAD_FAILED")
+                self.assertFalse(list(stage.iterdir()))
+                self.assertNotIn("fake-sid", repr(result))
+
+    async def test_manual_media_headers_do_not_survive_redirects(self):
+        progress = worker.Progress(REQUEST, self.events.append)
+        gate = Boundary("studioGet", progress.announce, self.auth, BOOK)
+        gate.studio_progress(notebookId=BOOK, artifactId="talk", ready=True, media_kind="audio")
+        with gate.install():
+            async with httpx.AsyncClient() as client:
+                request = client.build_request("GET", "https://test.googleusercontent.com/audio")
+                for self.redirect in ("https://lh3.google.com/media", "https://example.googleusercontent.com/stream",
+                                      "https://drum.usercontent.google.com/media"):
+                    request = (await client.send(request)).next_request
+                for name in ("cookie", "authorization", "proxy-authorization", "x-goog-authuser", "referer"):
+                    request.headers[name] = "fixture"
+                gate.check(request)
+                self.assertNotIn("fixture", request.headers.values())
+
     async def test_block_untrusted_download_and_size(self):
         for url in ("https://evil.invalid/x", "http://test.googleusercontent.com/x",
                     "https://test.googleusercontent.com.attacker.invalid/x", "https://user@storage.googleapis.com/x"):

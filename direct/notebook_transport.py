@@ -168,7 +168,11 @@ class Boundary:
                     raise blocked()
                 hop = redirect[2]
                 if hop == 3:
-                    for name in ("cookie", "authorization", "proxy-authorization", "x-goog-authuser", "referer"):
+                    # SDK 0.8.7's per-hop hook removes inherited Cookie headers
+                    # and lets the live jar apply domain and path matching.
+                    if "notebooklm.hop_cookie_jar" not in request.extensions:
+                        request.headers.pop("cookie", None)
+                    for name in ("authorization", "proxy-authorization", "x-goog-authuser", "referer"):
                         request.headers.pop(name, None)
                 request.headers["Accept-Encoding"] = "identity"
                 return hop

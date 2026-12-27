@@ -43,11 +43,14 @@ async def wire(transport, request):
             ("example.googleusercontent.com", "/stream"): "https://drum.usercontent.google.com/media?example=1",
         }
         key = (request.url.host, request.url.path)
+        if request.url.host.endswith(".googleusercontent.com"):
+            assert "cookie" not in request.headers
         if key in chain:
             return httpx.Response(302, headers={"Location": chain[key]},
                                   stream=httpx.ByteStream(b""))
         if request.url.host == "drum.usercontent.google.com":
-            assert "cookie" not in request.headers and "authorization" not in request.headers
+            assert "SID=fake-sid" in request.headers.get("cookie", "")
+            assert "authorization" not in request.headers
         data = {("contribution.usercontent.google.com", "/download"): studio.PDF,
                 ("drum.usercontent.google.com", "/media"): studio.mp4()}[key]
         return httpx.Response(200, stream=httpx.ByteStream(data))
