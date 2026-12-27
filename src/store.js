@@ -32,6 +32,16 @@ export function createStore(filename, tools) {
   const readTask = db.prepare('SELECT data FROM tasks WHERE id = ?');
   const readRequest = db.prepare('SELECT data FROM tasks WHERE requestId = ?');
   const listTasks = db.prepare('SELECT data FROM tasks ORDER BY createdAt DESC, rowid DESC');
+  // Only receipts explicitly recorded by this version can be resumed.
+  db.exec(`CREATE INDEX IF NOT EXISTS notebook_waiting ON tasks(id)
+    WHERE json_extract(data, '$.notebookFetch.version') IS NOT NULL`);
+  const waiting = db.prepare(`SELECT data FROM tasks
+    WHERE json_extract(data, '$.notebookFetch.version') IS NOT NULL
+      AND json_extract(data, '$.status') = 'interrupted'
+      AND json_extract(data, '$.tool') = 'notebook.studio'`);
+  const replace = db.prepare(`UPDATE tasks SET data = ? WHERE id = ?
+    AND json_extract(data, '$.notebookFetch.version') = ?
+    AND json_extract(data, '$.status') = 'interrupted'`);
   const interruptTasks = db.prepare(`
     UPDATE tasks
     SET data = json_set(
@@ -109,6 +119,12 @@ export function createStore(filename, tools) {
     },
     list() {
       return listTasks.all().map(row => JSON.parse(row.data));
+    },
+    notebookWaiting() {
+      return waiting.all().map(row => JSON.parse(row.data));
+    },
+    replaceNotebook(id, version, task) {
+      return replace.run(JSON.stringify(task), id, version).changes === 1;
     },
     interrupt() {
       interruptTasks.run(new Date().toISOString());
