@@ -9,7 +9,7 @@ const search = z.strictObject({
   account: z.string().trim().min(1).max(128).optional().describe('原账号 ID 或本机中文名'),
   from: z.iso.date().optional().describe('本机日期 YYYY-MM-DD，含当天'),
   to: z.iso.date().optional().describe('本机日期 YYYY-MM-DD，含当天'),
-  type: z.string().trim().min(1).max(64).optional().describe('工具全名、池、操作或类型，如 notebook.studio、slides、image、图片'),
+  type: z.string().trim().min(1).max(64).optional().describe('工具全名、池、操作或类型。研究（research）含 Gemini 研究和 Notebook 研究启动、查询、导入。也可指定 researchStatus 等单项操作。'),
   status: z.enum(['queued', 'running', 'succeeded', 'failed', 'cancelled', 'interrupted', 'completed', 'unknown', 'notStarted']).optional(),
   taskId: taskId.optional(),
   limit: z.number().int().min(1).max(50).default(10),
@@ -34,7 +34,8 @@ const objects = new Map(Object.entries({
 const safe = v => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,256}$/.test(v);
 const label = v => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(v);
 const types = new Map(Object.entries({ 图片: 'image', 音频: 'audio', 视频: 'video', 音乐: 'music', 报告: 'report',
-  对话: 'chat', 研究: 'research', 幻灯片: 'slides', 笔记本: 'notebook', 导图: 'mindmap', 信息图: 'infographic' }));
+  对话: 'chat', 研究: 'research', 调研: 'research', 幻灯片: 'slides', 笔记本: 'notebook', 导图: 'mindmap', 信息图: 'infographic' }));
+const notebookResearch = new Set(['researchStart', 'researchStatus', 'researchImport']);
 
 // Only structured receipts count. Never infer an object from a prompt, an error or a URL.
 function resume(task) {
@@ -139,7 +140,8 @@ function find(env, q) {
         || q.from && date(createdAt) < q.from || q.to && date(createdAt) > q.to) continue;
     const files = artifactSummary(task);
     const tags = [tool, ...tool.split('.'), input.operation, result.kind, ...files.map(a => a.mimeType?.split('/')[0])];
-    if (type && !tags.some(t => t?.toLowerCase() === type)) continue;
+    const research = type === 'research' && tool === 'notebook.sources' && notebookResearch.has(input.operation);
+    if (type && !research && !tags.some(t => t?.toLowerCase() === type)) continue;
     if (words) {
       const fields = ['prompt', 'question', 'query', 'topic', 'title', 'instructions', 'text', 'answer',
         'reportText', 'requirements', 'content', 'description'];
