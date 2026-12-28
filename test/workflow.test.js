@@ -74,7 +74,7 @@ function setup(t, sdk = false) {
     const [tool] = instance.tools;
     assert.equal(z.toJSONSchema(tool.inputSchema, { io: 'input' }).type, 'object');
     const call = async input => JSON.parse((await tool.call(input)).content[0].text);
-    return { call, close: instance.close };
+    return { call, close: instance.close, isBusy: instance.isBusy };
   }
   t.after(async () => {
     for (const service of services) await service.close();
@@ -116,20 +116,55 @@ test('restart reads only, concurrent approved resumes keep the same receipts', {
   const a = client();
   const { workflowId } = await a.call(start);
   assert.ok(workflowId);
+  assert.equal(a.isBusy(), true);
   await a.close();
+  assert.equal(a.isBusy(), false);
   await delay(100);
   const b = client(), c = client();
   assert.equal((await b.call({ action: 'status', workflowId })).status, 'paused');
   assert.equal((await b.call(start)).workflowId, workflowId);
   assert.equal((await b.call({ ...start, outputs: ['video'] })).code, 'CONFLICT');
+  assert.equal(b.isBusy(), false);
   configure('b');
   assert.equal((await b.call(resume)).code, 'CHECK_ACCOUNT');
   configure('a');
   assert.deepEqual(requests.map(x => x.operation), ['list']);
   await Promise.all([b.call(resume), c.call(resume)]);
+  assert.equal(b.isBusy(), true);
   assert.equal((await finish(b.call)).status, 'succeeded');
+  assert.equal(b.isBusy(), false);
   await c.call(resume);
   assert.deepEqual(requests.map(x => x.operation), ['list', 'report']);
+});
+
+test('maintenance waits for all runners, including cancellation and shutdown cleanup', async t => {
+  const { client, tasks } = setup(t);
+  const { isBusy, call, close } = client();
+  const first = Promise.withResolvers(), second = Promise.withResolvers();
+  const gates = [first, second];
+  tasks.submit = () => gates.shift().promise;
+  assert.equal(isBusy(), false);
+  try {
+    const starting = call(start);
+    assert.equal(isBusy(), true);
+    await starting;
+    assert.equal((await call({ ...status, action: 'cancel' })).status, 'cancelled');
+    assert.equal(isBusy(), true);
+    await call({ ...start, name: 'other', requestId: 'other' });
+    assert.equal(gates.length, 0);
+    first.resolve();
+    await delay(0);
+    assert.equal(isBusy(), true);
+    const closing = close();
+    await delay(0);
+    assert.equal(isBusy(), true);
+    second.resolve();
+    await closing;
+    assert.equal(isBusy(), false);
+  } finally {
+    first.resolve();
+    second.resolve();
+  }
 });
 
 test('cancel stops later steps across clients', async t => {
