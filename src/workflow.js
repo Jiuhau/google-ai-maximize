@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -8,7 +8,8 @@ import { localNames } from './account-names.js';
 import { accountReader } from './gemini/access/accounts.js';
 import { definitions } from './gemini/contracts.js';
 import { inputSchema, plan } from './workflow-plan.js';
-import { accept, check, prepareRead, submission, verify, WorkflowError } from './workflow-steps.js';
+import { assertExportDirectory, exportArtifacts } from './artifact-library.js';
+import { accept, archive, check, interruptedQueue, prepareResume, submission, verify, WorkflowError } from './workflow-steps.js';
 
 const description = '组合 Notebook 工作流。plan 只预览。指定 name、accountId，新建用 title，已有本用 notebookId。'
   + '可选 topic + research 研究并导入前 50 个不同结果、items 批量去重、sourceIds 旧资料。outputs 选报告 report、幻灯片 slides、讲解视频 video 或 []。'
@@ -21,6 +22,8 @@ const hints = {
   CHECK_ACCOUNT: '核对原账号绑定和开关，未登录请本人登录，勿换号。',
   DISABLED: '核对 Notebook 池、工具开关和授权后再继续。',
   CHECK_DIRECTORY: '请核对用户指定的目录是否已存在且可安全写入。',
+  EXPORT_NOT_STARTED: '未写入文件，请核对目录和原任务文件，批准后用 resume 只续做导出及后续步骤。',
+  QUEUE_INTERRUPTED: '重启前仍在排队，未发送。用户批准后用 resume 按原参数继续。',
   EXPORT_UNCERTAIN: '请先检查目标目录，按原任务取件，不自动重复导出。',
   CHECK_DOWNLOAD: '作品已生成。resume 仅按原账号和编号取件，再继续余下步骤，不重新生成。',
   CHECK_SOURCES: '请在原笔记本核对来源是否就绪及数量，勿重复导入。',
@@ -82,13 +85,16 @@ export function makeWorkflow(env, { exporter } = {}) {
     } catch { /* Never echo account configuration. */ }
     throw new WorkflowError('CHECK_ACCOUNT');
   }
+  function directory(path) {
+    try { return assertExportDirectory(home, path); }
+    catch { throw new WorkflowError('CHECK_DIRECTORY'); }
+  }
   function preflight(row) {
+    check(!row.steps[row.index]?.exporting, 'EXPORT_UNCERTAIN');
+    if (row.spec.outputDir) directory(row.spec.outputDir);
     check(binding(row) === row.binding, 'CHECK_ACCOUNT');
     for (const step of row.steps.slice(row.index)) {
-      if (step.operation === 'export') {
-        check(lstatSync(row.spec.outputDir, { throwIfNoEntry: false })?.isDirectory(), 'CHECK_DIRECTORY');
-        continue;
-      }
+      if (step.operation === 'export') continue;
       const op = step.operation;
       const tool = store.getTool('notebook.' + (op === 'create' ? 'manage' : row.spec.outputs.includes(op) ? 'studio' : 'sources'));
       check(tool?.operations.includes(op) && store.isToolEnabled(tool), 'DISABLED');
@@ -109,11 +115,11 @@ export function makeWorkflow(env, { exporter } = {}) {
     const active = running.has(row.workflowId);
     const status = !active && row.status === 'running' ? 'paused' : row.status;
     const interrupted = row.steps[row.index]?.exporting ? 'EXPORT_UNCERTAIN' : 'INTERRUPTED';
-    const code = row.code ?? (status === 'paused' ? interrupted : undefined);
+    let code = row.code ?? (status === 'paused' ? interrupted : undefined);
     const steps = row.steps.map((step, i) => {
       const { operation, approval, taskId, added, skipped, artifactId, sourceCount, path } = step;
       const summary = { operation, approval, taskId, added, skipped, artifactId: artifactId ?? step.fetchId,
-        original: step.original, sourceCount, path,
+        original: step.original, previousCount: step.previous?.length, sourceCount, path,
         status: i < row.index ? 'done' : 'pending' };
       if (i === row.index && step.exporting) summary.status = active ? 'exporting' : 'unknown';
       if (i === row.index && step.requestId) {
@@ -124,6 +130,7 @@ export function makeWorkflow(env, { exporter } = {}) {
           summary.taskId = task.id;
           summary.status = task.status;
           summary.remoteState = task.remoteState;
+          if (status === 'paused' && interruptedQueue(task)) code = 'QUEUE_INTERRUPTED';
           const failure = /^([A-Z_]+):/.exec(task.error)?.[1];
           if (Object.hasOwn(failures, failure)) summary.reason = failure;
           const id = task.progress?.artifactId ?? task.result?.artifactId;
@@ -145,20 +152,26 @@ export function makeWorkflow(env, { exporter } = {}) {
       step.until ??= Date.now() + 2 * 3600000;
       if (step.operation === 'export') {
         check(!step.exporting, 'EXPORT_UNCERTAIN');
-        const exportArtifacts = exporter ?? (await import('./artifact-library.js')).exportArtifacts;
-        signal.throwIfAborted();
         preflight(row);
         step.exporting = true;
         save(row);
         const taskId = row.steps[row.index - 1].taskId;
         let result;
         try {
-          result = await exportArtifacts(env, { taskIds: [taskId], directory: row.spec.outputDir }, signal);
+          result = await (exporter ?? exportArtifacts)(env, { taskIds: [taskId], directory: row.spec.outputDir }, signal);
         } catch {
           throw new WorkflowError('EXPORT_UNCERTAIN');
         }
         signal.throwIfAborted();
         const item = result.items?.[0];
+        // E rejects these before opening any file. A generic write failure,
+        // missing receipt or partial export must retain the uncertain marker.
+        if (result.ok === false && (result.code === 'INVALID_DESTINATION_OR_TASKS' && result.items?.length === 0
+            || result.items?.length === 1 && item?.taskId === taskId && item.ok === false
+              && item.code === 'NO_ORIGINAL' && !item.path)) {
+          delete step.exporting;
+          throw new WorkflowError('EXPORT_NOT_STARTED');
+        }
         check(result.ok && result.items.length === 1 && item.ok && item.taskId === taskId && item.path, 'EXPORT_UNCERTAIN');
         step.path = item.path;
       } else {
@@ -196,8 +209,7 @@ export function makeWorkflow(env, { exporter } = {}) {
           check(['list', 'researchStatus'].includes(step.operation));
           if (Date.now() >= step.until) throw new WorkflowError(step.operation === 'list' ? 'CHECK_SOURCES' : 'RESEARCH_UNRESOLVED');
           await delay(10000, undefined, { signal });
-          delete step.requestId;
-          delete step.taskId;
+          archive(step, task);
           continue;
         }
       }
@@ -230,6 +242,7 @@ export function makeWorkflow(env, { exporter } = {}) {
   }
   function dispatch({ action, requestId, approved, ...spec }) {
     if (action === 'list') return list(spec.limit);
+    if (action === 'plan' && spec.outputDir) directory(spec.outputDir);
     if (action === 'plan') return { steps: plan(spec), quota: '按 Notebook 窗口计量，具体消耗未知。条款由本人确认。',
       sources: '使用指定旧来源及导入结果，均未指定时固定本内当前就绪来源。研究最多导入前 50 个不同结果。' };
     if (action === 'start') {
@@ -260,7 +273,7 @@ export function makeWorkflow(env, { exporter } = {}) {
         save(row);
       } else if (!active) {
         preflight(row);
-        prepareRead(row, store);
+        prepareResume(row, store);
         launch(row);
       }
     }
