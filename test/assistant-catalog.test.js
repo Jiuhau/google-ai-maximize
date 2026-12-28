@@ -27,7 +27,7 @@ import { makeWorkflow } from '../src/workflow.js';
 import { makeQuotaInsights } from '../src/quota-insights.js';
 import { makeAssistant } from '../src/assistant.js';
 
-test('all 39 default tools offer real, schema-valid guide examples without executing any example', async t => {
+test('both transports agree on all 39 schemas, guide examples and read-only first steps', async t => {
   const cleanup = new AsyncDisposableStack();
   t.after(() => cleanup.disposeAsync());
   const home = mkdtempSync(join(tmpdir(), 'gam-guide-catalog-'));
@@ -64,6 +64,14 @@ test('all 39 default tools offer real, schema-valid guide examples without execu
   const url = 'http://127.0.0.1:' + server.address().port;
   writeFileSync(join(home, 'connection.json'), JSON.stringify({ url, token }));
   assert.equal(new Set(tools.map(tool => tool.name)).size, 39);
+  const http = new Map();
+  function compare(key, value, stdio) {
+    if (!stdio) return http.set(key, value);
+    // For the real catalog the only differences allowed are registered tool names.
+    let expected = JSON.stringify(http.get(key));
+    for (const { name } of tools) expected = expected.replaceAll(name, name.replaceAll('.', '_'));
+    assert.deepEqual(value, JSON.parse(expected), key);
+  }
   for (const stdio of [false, true]) {
     const client = new Client({ name: 'offline-guide', version: '1' });
     const exposed = name => stdio ? name.replaceAll('.', '_') : name;
@@ -71,13 +79,31 @@ test('all 39 default tools offer real, schema-valid guide examples without execu
       await client.connect(stdio ? new StdioClientTransport({ command: process.execPath,
         args: [fileURLToPath(new URL('../src/stdio.js', import.meta.url))], env: { GAM_HOME: home } })
         : new StreamableHTTPClientTransport(new URL(url + '/mcp'), { requestInit: { headers: { authorization: 'Bearer ' + token } } }));
-      const names = (await client.listTools()).tools.map(tool => tool.name);
+      compare('instructions', client.getInstructions(), stdio);
+      const catalog = (await client.listTools()).tools;
+      compare('catalog including schemas', catalog, stdio);
+      const names = catalog.map(tool => tool.name);
+      assert.match(catalog.find(t => t.name === exposed('flowmusic.song')).description, /flowmusic\.app/);
+      const description = catalog.find(t => t.name === exposed('assistant.guide')).description;
+      const examples = [...description.matchAll(/\{"action":[^{}]+\}/g)].map(m => JSON.parse(m[0]));
+      assert.deepEqual(examples, [
+        { action: 'recommend', intent: 'image' }, { action: 'guide', tool: exposed('task.get') },
+      ]);
+      for (const args of examples) {
+        const result = await client.callTool({ name: exposed('assistant.guide'), arguments: args });
+        assert.ok(!result.isError);
+        const data = JSON.parse(result.content[0].text);
+        if (args.action === 'guide') assert.equal(data.tool, args.tool);
+        else assert.equal(data.recommendation, null); // No accounts in this isolated install.
+      }
       assert.deepEqual(names, tools.map(t => exposed(t.name)));
       for (const { name, inputSchema } of tools) {
         const reply = await client.callTool({ name: exposed('assistant.guide'),
           arguments: { action: 'guide', tool: exposed(name) } });
         assert.ok(!reply.isError, name);
         const info = JSON.parse(reply.content[0].text);
+        compare(name, info, stdio);
+        if (name === 'flowmusic.song') assert.match(info.description, /flowmusic\.app/);
         assert.equal(info.tool, exposed(name));
         for (const key of ['description', 'usage', 'constraints']) assert.ok(info[key]?.trim(), name + ' ' + key);
         assert.notEqual(info.usage, '用量未知。', name);
@@ -87,6 +113,24 @@ test('all 39 default tools offer real, schema-valid guide examples without execu
           assert.ok(inputSchema.safeParse(args).success, name);
           if (args.tool) assert.ok(names.includes(args.tool), args.tool);
         }
+      }
+      if (stdio) {
+        const guide = queries.tools.find(t => t.name === 'assistant.guide');
+        const unchanged = 'flowmusic.app cdn.flowmusic.app task.get.example.org https://example.org/task.get?q=flow.video task.get.json docs/task.get';
+        const data = { accountId: 'task.get', displayName: 'gemini.chat', prompt: '用 task.get', filename: 'flow.video' };
+        const sample = { description: '用 task.get ' + unchanged, next: '查 quota.status',
+          examples: [{ tool: 'flow.video', ...data }], pools: [{ accounts: [data] }],
+          inputSchema: { description: '用 task.get ' + unchanged, default: 'task.get' } };
+        const original = guide.call;
+        try {
+          guide.call = () => ({ content: [{ type: 'text', text: JSON.stringify(sample) }] });
+          const result = await client.callTool({ name: 'assistant_guide', arguments: {} });
+          assert.deepEqual(JSON.parse(result.content[0].text), {
+            description: '用 task_get ' + unchanged, next: '查 quota_status',
+            examples: [{ tool: 'flow_video', ...data }], pools: [{ accounts: [data] }],
+            inputSchema: { description: '用 task_get ' + unchanged, default: 'task.get' },
+          });
+        } finally { guide.call = original; }
       }
     } finally { await client.close(); }
   }

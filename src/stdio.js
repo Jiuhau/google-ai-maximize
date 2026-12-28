@@ -94,11 +94,71 @@ function exposedName(name) {
   return 'gam__' + createHash('sha256').update(name).digest('hex').slice(0, 59);
 }
 
-// Translate service-authored guidance only. Never rewrite a prompt, a task result,
-// a model identifier or an operation value supplied by the user.
+// References in service prose can precede discovery or refer to a disabled
+// tool. This vocabulary only formats text; it never authorizes a tool call.
+const references = new Set([
+  'account.login', 'assistant.guide', 'task.get', 'task.search', 'artifact.manage',
+  'quota.status', 'quota.estimate', 'quota.usage', 'workflow.run', 'test.echo',
+  'gemini.chat', 'gemini.search', 'gemini.research', 'gemini.analyze', 'gemini.image',
+  'gemini.video', 'gemini.music', 'gemini.canvas', 'gemini.slides', 'gemini.learning',
+  'gemini.agent', 'gemini.schedule', 'gemini.podcast', 'aimode.search',
+  'aistudio.generate', 'aistudio.video', 'aistudio.speech', 'aistudio.music',
+  'aistudio.transcribe', 'aistudio.image', 'flowmusic.song', 'flow.video', 'flow.image',
+  'flow.upscale', 'flow.edit', 'flow.extend', 'notebook.manage', 'notebook.sources',
+  'notebook.ask', 'notebook.studio',
+]);
+
+const reference = name => references.has(name) ? exposedName(name) : name;
+
 function guidance(value) {
-  return value?.replace(/\b(?:account|assistant|task|quota|gemini|notebook|flowmusic|aimode|aistudio|flow|artifact|workflow|test)\.[A-Za-z][A-Za-z0-9]*\b/g,
-    name => name.replace('.', '_'));
+  // Match whole tokens. Keep domains, URLs, paths and longer filenames intact.
+  return value.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s，。；、）]+|[\w./\\:@?&#=%+~-]+/gi, reference);
+}
+
+// Only service-authored fields carry guidance. Example payloads, account
+// names, identifiers, and arbitrary strings are never interpreted as prose.
+function guideText(text) {
+  try {
+    const guide = JSON.parse(text);
+    if (!guide || typeof guide !== 'object' || Array.isArray(guide)) return text;
+    formatGuide(guide);
+    return JSON.stringify(guide);
+  } catch {
+    // Preserve unrecognized reply formats from a different service version.
+    return text;
+  }
+}
+
+function formatGuide(guide) {
+  function format(row, fields) {
+    if (!row || typeof row !== 'object') return;
+    for (const key of fields) {
+      if (typeof row[key] === 'string') row[key] = guidance(row[key]);
+    }
+  }
+  format(guide, ['description', 'constraints', 'usage', 'next', 'login', 'check', 'wait', 'table', 'pending', 'recovery']);
+  if (guide.tool) guide.tool = reference(guide.tool);
+  describeSchema(guide.inputSchema);
+  for (const sample of guide.examples ?? []) {
+    if (sample?.tool) sample.tool = reference(sample.tool);
+  }
+  if (guide.recommendation) {
+    const plan = guide.recommendation;
+    plan.tool = reference(plan.tool);
+    format(plan, ['why', 'usage', 'prerequisite']);
+    for (const mode of plan.researchModes ?? []) format(mode, ['reason']);
+  }
+  for (const item of guide.rejected ?? []) {
+    item.tool = reference(item.tool);
+    format(item, ['reason']);
+  }
+  for (const pool of guide.pools ?? []) {
+    format(pool, ['next']);
+    for (const key of ['listed', 'disabled']) {
+      if (Array.isArray(pool[key])) pool[key] = pool[key].map(reference);
+    }
+    for (const account of pool.accounts ?? []) format(account, ['next']);
+  }
 }
 
 function describeSchema(schema) {
@@ -351,10 +411,12 @@ export async function runBridge({
               .then(reply => {
                 if (message.params.name === 'assistant.guide') {
                   for (const block of reply.result?.content ?? []) {
-                    if (block.type === 'text') block.text = guidance(block.text);
+                    if (block.type === 'text') block.text = guideText(block.text);
                   }
                 }
-                if (reply.error) reply.error.message = guidance(reply.error.message);
+                if (reply.error?.message === 'Tool unavailable: ' + message.params.name) {
+                  reply.error.message = 'Tool unavailable: ' + reference(message.params.name);
+                }
                 return send(reply);
               }, () => fail(-32000, unavailable + ' 若已提交或结果不明，用 task_get 或 task_search 查询，切勿重发。'))
               .catch(() => {}).then(() => calls.delete(call));
@@ -373,7 +435,10 @@ export async function runBridge({
           }
           if (message.method === 'prompts/get' && message.params?.name === 'login') {
             for (const item of reply?.result?.messages ?? []) {
-              if (item.content?.type === 'text') item.content.text = guidance(item.content.text);
+              if (item.content?.type === 'text') {
+                item.content.text = item.content.text.replace('google_ai_maximize 的 account.login 一次',
+                  'google_ai_maximize 的 account_login 一次');
+              }
             }
           }
           if (message.method === 'notifications/initialized') initialized = true;

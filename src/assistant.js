@@ -126,7 +126,8 @@ const reply = (value, isError = false) => ({ content: [{ type: 'text', text: JSO
 export function makeAssistant(env) {
   return { tools: [{
     name: 'assistant.guide',
-    description: '首次使用先查 status。guide 查工具参数、示例、错误和续取；recommend 根据结构化意图、权限、时长和积分预算推荐，可能只读查额度，不登录、不生成。',
+    description: '首次用 {} 查登录和开关。只读示例 {"action":"recommend","intent":"image"} 选工具，'
+      + '{"action":"guide","tool":"task.get"} 查参数和续取。推荐可按权限、时长、积分预算查额度，不登录、不生成。',
     annotations: { readOnlyHint: true },
     inputSchema: schema,
     async call(input, signal) {
