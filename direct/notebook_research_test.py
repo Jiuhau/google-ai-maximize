@@ -240,3 +240,27 @@ class Research(unittest.IsolatedAsyncioTestCase):
             research._remember(dict(request, query="replacement"), RUN)
         self.assertEqual(saved, path.read_text("ascii"))
         self.assertEqual((await self.status_result())["status"], "completed")
+
+    async def test_poll_only_explicit_web_rows_survive_to_import(self):
+        ambiguous = [[PUBLIC + "/missing", "sample-hidden", None]]
+        for i, tag in enumerate((None, {}, [], True, 1.0, "", "1", 2, 5, 99)):
+            ambiguous.append([PUBLIC + f"/row-{i}", "sample-hidden", None, tag])
+        self.pages[:0] = ambiguous
+        await self.start()
+        status = await self.status_result()
+        self.assertEqual(len(status["results"]), 1)
+        self.assertNotIn("sample-hidden", json.dumps(status))
+        ids = [status["results"][0]["resultId"]]
+        result = await self.invoke("researchImport", resultIds=ids, **STATUS)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(self.writes[-1][0], RPC.IMPORT_RESEARCH)
+        self.assertEqual([entry[2] for entry in self.writes[-1][1][4]], [[PUBLIC, "example"]])
+
+    async def test_import_rechecks_raw_tag_even_if_url_and_title_match(self):
+        await self.start()
+        ids = [(await self.status_result())["results"][0]["resultId"]]
+        for tail in ([], [None], [{}], [True], [1.0], [2], [5]):
+            self.pages[0][3:] = tail
+            result = await self.invoke("researchImport", resultIds=ids, **STATUS)
+            self.assertEqual(result.get("error", {}).get("code"), "RESEARCH_MISMATCH")
+            self.assertEqual(len(self.writes), 1)

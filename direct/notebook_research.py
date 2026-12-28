@@ -7,6 +7,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qsl, urlsplit
 
 from notebooklm._web import sharing
+from notebooklm._web.rows import research_task
 from notebooklm.rpc.types import RPCMethod as RPC
 from notebooklm.types import SharePermission, SourceType, UsageActionKind
 
@@ -174,6 +175,28 @@ def _web(value):
         return None
 
 
+async def _poll(client, book, run):
+    # SDK 0.8.7 defaults absent and malformed src[3] to WEB. Check each
+    # POLL_RESEARCH task_info[3][0] row before that lossy conversion, on
+    # both status and import. One isolated worker handles exactly one call.
+    parse = research_task._parse_source_row
+
+    def checked(src, *, task_id, report_found=False):
+        row = research_task.ResearchResultRow(src)
+        tag = row.result_type_slot if row.is_well_formed else None
+        if type(tag) is not int:
+            return None, ""
+        if tag == research_task.RESEARCH_RESULT_TYPE_WEB:
+            if not isinstance(row.url_slot, str) or not row.url_slot or row.report_markdown:
+                return None, ""
+        elif tag != research_task.RESEARCH_RESULT_TYPE_REPORT or row.url_slot is not None:
+            return None, ""
+        return parse(src, task_id=task_id, report_found=report_found)
+
+    with patch.object(research_task, "_parse_source_row", checked):
+        return await client.research.poll(book, task_id=run)
+
+
 def _results(task, request, proof):
     found = {}
     seen = set()
@@ -245,7 +268,7 @@ async def execute(client, request, progress, boundary, tier):
     mode, proof, key = _load(request)
     await _private(client, book, boundary.account)
     run = request["researchId"]
-    task = await client.research.poll(book, task_id=run)
+    task = await _poll(client, book, run)
     base = dict(notebookId=book, researchId=run, mode=mode)
     status = "unknown"
     if task.tasks:
