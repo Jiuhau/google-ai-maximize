@@ -116,7 +116,8 @@ export function notebookRecovery(store, home, saveArtifact) {
     const folder = task.notebookFetch.version;
     try {
       const result = await tool.execute(get, {
-        signal, accountId, expectedIdentity, taskId: id, noBrowser: true, expectedKind: productKind(input.operation), assertEnabled,
+        signal, accountId, expectedIdentity, taskId: id, noBrowser: true, recovering: true,
+        expectedKind: productKind(input.operation), assertEnabled,
         ...(input.sourceIds && { expectedSourceIds: [...new Set(input.sourceIds)] }),
         onProgress(value) {
           assertEnabled();

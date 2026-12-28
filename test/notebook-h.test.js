@@ -359,3 +359,83 @@ test('a batch stops if the owner changes after listing and reports every attempt
   assert.deepEqual(task.progress.items.map(row => row.status), ['failed', 'skipped']);
   assert.deepEqual(f.requests.map(req => req.action), ['studioList', 'studioGet']);
 });
+
+test('CSV requires complete signed numbers, grouped digits, decimals and exponents from the cited text', () => {
+  function accepted(source, value) {
+    const result = { conversationId: 'example', answer: '地区,降雨量,引用\n甲地,"' + value + '",[1]',
+      citations: [{ number: 1, text: '甲地降雨量' + source + '毫米' }] };
+    attachTable(result, name => name);
+    return result.table.ok;
+  }
+  for (const [original, fragments] of [
+    ['1,200', ['1', '200', '1,20']], ['1,234,567.89', ['1,234', '1,234,567', '1,234,567.8']],
+    ['-12.50', ['12.50', '-12', '-12.5', '50']], ['− 25', ['25']], ['负3.5', ['3.5', '负3']], ['＋２３．４', ['２３', '＋２３']],
+    ['.75', ['75']], ['0.009', ['0', '0.00']], ['1\u202f000', ['1']], ['4.2e-3', ['4.2', '-3']],
+  ]) {
+    for (const fragment of fragments) assert.equal(accepted(original, fragment), false, original + ' → ' + fragment);
+    assert.equal(accepted(original, original), true, original);
+  }
+});
+
+test('favorites distinguish loss of one book, missing books and global permission or identity errors', async t => {
+  const ids = ['former', 'deleted', 'kept'];
+  let mode = 'setup';
+  const f = fixture(t, (req, send) => {
+    const fail = code => { send({ ok: false, error: { code, remoteState: 'notStarted' } }); };
+    if (req.action === 'notebookList') {
+      assert.equal(req.accountId, book.accountId);
+      assert.equal(req.limit, 1);
+      if (mode === 'global') return fail('PERMISSION_DENIED');
+      return { notebooks: [{ notebookId: 'kept', title: 'Example' }] };
+    }
+    if (mode === 'identity') return fail('BINDING_CHANGED');
+    if (mode !== 'setup' && req.notebookId === 'former') return fail('PERMISSION_DENIED');
+    if (mode !== 'setup' && req.notebookId === 'deleted') return fail('NOT_FOUND');
+    return { notebookId: req.notebookId, title: 'Example', sources: [] };
+  });
+  for (const notebookId of ids) {
+    const task = await f.finish('manage', { ...book, notebookId, operation: 'favorite', requestId: notebookId });
+    assert.equal(task.status, 'succeeded');
+  }
+  const list = () => f.finish('manage', { accountId: book.accountId, operation: 'favorites' });
+  mode = 'local';
+  const local = await list();
+  assert.equal(local.status, 'succeeded', local.error);
+  assert.deepEqual(local.result.notebooks, [
+    { notebookId: 'former', unavailable: true, reason: 'accessDenied' },
+    { notebookId: 'deleted', unavailable: true, reason: 'notFound' },
+    { notebookId: 'kept', title: 'Example' },
+  ]);
+  mode = 'global';
+  const global = await list();
+  assert.equal(global.status, 'failed');
+  assert.match(global.error, /PERMISSION_DENIED/);
+  mode = 'identity';
+  const identity = await list();
+  assert.equal(identity.status, 'failed');
+  assert.match(identity.error, /BINDING_CHANGED/);
+});
+
+test('new quizzes require one correct choice; explicit legacy multiple-select retains multiple answers', async t => {
+  let marked = false;
+  const f = fixture(t, req => {
+    const question = { question: 'Example?', answerOptions: [{ text: 'A', isCorrect: true }, { text: 'B', isCorrect: true }],
+      ...(marked && { questionType: 'MULTIPLE_SELECT' }) };
+    const data = Buffer.from(JSON.stringify({ questions: [question] }));
+    writeFileSync(join(req.stagingDir, 'quiz.json'), data);
+    return { ...book, kind: 'quiz', artifactId: 'example-quiz', status: 'ready',
+      file: { name: 'quiz.json', mimeType: 'application/json', sizeBytes: data.length } };
+  });
+  const get = { ...book, operation: 'get', artifactId: 'example-quiz' };
+  const generate = requestId => f.finish('studio', { ...book, operation: 'quiz', requestId });
+  assert.equal((await generate('single')).status, 'failed');
+  assert.equal((await f.finish('studio', get)).status, 'failed');
+  marked = true;
+  assert.equal((await generate('marked')).status, 'failed');
+  const studio = f.tools.find(tool => tool.name === 'notebook.studio');
+  await assert.rejects(studio.execute(get, { accountId: book.accountId, recovering: true, noBrowser: true,
+    expectedKind: 'quiz', writeArtifact: () => assert.fail() }), { code: 'DOWNLOAD_FAILED' });
+  const legacy = await f.finish('studio', get);
+  assert.equal(legacy.status, 'succeeded');
+  assert.equal(JSON.parse(readFileSync(legacy.result.artifacts[0].path)).questions[0].questionType, 'MULTIPLE_SELECT');
+});

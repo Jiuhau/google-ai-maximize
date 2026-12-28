@@ -54,6 +54,18 @@ export function safeStoredTable(bytes) {
   return encode(parseCsv(new TextDecoder('utf-8', { fatal: true }).decode(bytes)));
 }
 
+// A cell boundary may never split a numeric token, including its sign, grouping or exponent.
+// Matching on the original text preserves UTF-16 offsets, even with full-width digits.
+const numberToken = /(?:[+\-−＋－负負][ \t\u00a0\u202f]*)?(?:\p{Nd}+(?:[,，.．'’\u00a0\u202f ]\p{Nd}{3}(?!\p{Nd}))*(?:[.,，．]\p{Nd}+)?|[.．]\p{Nd}+)(?:[eE][+\-−]?\p{Nd}+)?[%％‰]?/gu;
+
+function numericBoundaries(text) {
+  const interior = new Uint8Array(text.length);
+  for (const match of text.matchAll(numberToken)) {
+    interior.fill(1, match.index + 1, match.index + match[0].length);
+  }
+  return interior;
+}
+
 function grounded(rows, citations) {
   const header = rows[0].map(name => name.trim());
   if (header.length < 3 || header.includes('') || new Set(header).size !== header.length
@@ -61,23 +73,24 @@ function grounded(rows, citations) {
   const evidence = new Map();
   for (const { number, text } of citations) {
     if (!Number.isSafeInteger(number) || number < 1 || !text) continue;
-    evidence.set(number, evidence.has(number) ? null : text.replaceAll('\r\n', '\n'));
+    const snippet = text.replaceAll('\r\n', '\n');
+    evidence.set(number, evidence.has(number) ? null : { snippet, interior: numericBoundaries(snippet) });
   }
   return rows.slice(1).every(row => {
     const ref = /^\[([1-9]\d*)\]$/.exec(row.at(-1).trim());
-    const snippet = ref && evidence.get(Number(ref[1]));
+    const passage = ref && evidence.get(Number(ref[1]));
+    if (!passage) return false;
+    const { snippet, interior } = passage;
     let cursor = 0;
-    return snippet && row.slice(0, -1).every(value => {
+    return row.slice(0, -1).every(value => {
       const literal = value.trim().replaceAll('\r\n', '\n');
       if (!literal) return false;
       const at = snippet.indexOf(literal, cursor);
       if (at < 0) return false;
       // Do not join values from different rows or skip a different figure in the same excerpt.
-      if (cursor && (at - cursor > 160 || /[。！？;；\r\n\d]/.test(snippet.slice(cursor, at)))) return false;
+      if (cursor && (at - cursor > 160 || /[。！？;；\r\n\p{Nd}]/u.test(snippet.slice(cursor, at)))) return false;
       cursor = at + literal.length;
-      // A matching digit inside another number is not evidence for a numeric cell.
-      return !(/^\d/.test(literal) && /[\d.+-]/.test(snippet[at - 1] ?? ''))
-        && !(/\d$/.test(literal) && /^\d|^\.\d/.test(snippet.slice(cursor, cursor + 2)));
+      return !interior[at] && !interior[cursor];
     });
   });
 }
