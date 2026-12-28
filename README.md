@@ -1,3 +1,5 @@
+**简体中文** | [English](README.en.md)
+
 # Google AI Maximize
 
 在 Windows 上，让 AI 客户端通过 MCP 使用你自己的 Google 订阅。可以聊天、搜索、分析文件、做调研，也能生成图片、视频和音乐。仅供本机个人使用。Gemini 网页直连依赖单独安装的 Gemini-API（AGPL-3.0），网页变动可能影响可用性。
@@ -187,3 +189,5 @@ Flow 的剩余点数、订阅档和每月刷新时间能直接读到实数，std
 - 网页账号：[登记](docs/onboard.md)、[浏览器适配](docs/browser.md)、[号池接入](docs/pool-connect.md)、[调度与对象](docs/pool-access.md)、[对话排障](docs/chat-troubleshooting.md)、[回执核对](docs/reconcile.md)、[调研](docs/research.md)、[搜索与分析](docs/find.md)、[媒体](docs/media.md)、[画布等](docs/studio.md)、[任务与计划](docs/automation.md)、[文件传输](docs/transfer.md)、[本地接口](docs/local-provider.md)
 
 开发验证用 `npm test`（含离线端到端脚本 `direct/e2e.mjs`，没有 `direct/.venv` 时跳过，可用 `GAM_DIRECT_PYTHON` 指向已有环境的 `python.exe`）。测试里的模拟数据不能当真实账号验收依据。项目采用 [MIT 许可证](LICENSE)。
+
+[安全与漏洞报告](SECURITY.md) · [贡献指南](CONTRIBUTING.md) · [更新日志](CHANGELOG.md)

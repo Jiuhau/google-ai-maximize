@@ -1,0 +1,48 @@
+name: 问题反馈
+description: 描述可复现的问题。安全漏洞请通过仓库 Security 页面私密报告。
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        这里是公开页面。请使用模拟数据，去掉 Cookie、令牌、密码、密钥、邮箱、账号标识、私人路径和会话编号。请勿上传完整日志或连接文件。
+  - type: input
+    id: version
+    attributes:
+      label: 版本或提交号
+      description: 可填写安装日期，未知时填“未知”。
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 客户端与运行环境
+      placeholder: Windows 版本、客户端及版本、MCP 或 CLI、相关服务池
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 请写出最少的操作步骤和涉及的工具。
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 预期结果与实际结果
+      description: 有错误码时请一并提供。
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 脱敏后的日志片段（可选）
+      render: text
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 公开前检查
+      options:
+        - label: 我已检查正文、截图和附件，提供的日志片段均已脱敏，未包含凭据或个人信息。
+          required: true
