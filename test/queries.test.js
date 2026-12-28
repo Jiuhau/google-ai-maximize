@@ -339,7 +339,9 @@ test('the stdio bridge offers both lookups under their underscore names', async 
     assert.equal(matches.length, 1, name);
     const [{ description, inputSchema }] = matches;
     const summary = helpText(name).split('\n')[0].slice(name.length + 1);
-    assert.ok(summary.trim() && description.startsWith(summary), name);
+    const expected = summary.replaceAll('notebook.ask', 'notebook_ask');
+    assert.ok(expected.trim() && description.startsWith(expected), name);
+    assert.doesNotMatch(description, /\bnotebook\.ask\b/);
     const operations = operationsFor(name);
     const fields = new Set(operations.flatMap(op => Object.keys(op.shape)));
     if (key !== 'ask') {

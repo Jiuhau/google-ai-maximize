@@ -133,7 +133,7 @@ const guides = {
   },
   'notebook.sources': {
     time: '来源处理可能晚于添加请求结束。',
-    ids: '添加后检查 status，未就绪用 list 查看，保留 sourceId。',
+    ids: '研究启动后保留 researchId，用原账号和笔记本查 researchStatus。每次新查询可省略 requestId，沿用旧请求号只会找回旧任务。仅在 completed 后选择 resultIds 导入。添加后检查 status，未就绪用 list 查看，保留 sourceId。',
     fields: { ...notebookFields, query: '研究主题', mode: '快速 fast 或深度 deep，仅公开网页',
       researchId: '原账号、原本的研究编号', resultIds: '研究完成后选 1–50 个结果编号，勿传网址', title: '来源标题', text: '最多十万字', url: '公开 HTTPS 网页', file: '本机 UTF-8 文本或 PDF 的绝对路径，最多 10 MiB',
       items: '每项含 operation 和对应字段，支持 addText、addUrl、addFile，按内容或网址去重',
@@ -153,7 +153,7 @@ const guides = {
   'notebook.ask': {
     time: '等待回答和引用。',
     ids: 'citations 为空表示没有返回引用。conversationId 仅可指定此笔记本的当前会话。',
-    fields: { ...notebookFields, question: '要根据来源回答的问题', outputFormat: 'csv 按一次 QNA 制表，失败看 progress 原回答，勿重发' },
+    fields: { ...notebookFields, question: '要根据来源回答的问题', outputFormat: '填 csv 用一次问答制表。成功时 result.table.ok 为 true，CSV 在 result.artifacts。若 progress.table.ok 为 false，查看原回答和引用，勿重发' },
     examples: { ask: { ...notebook, requestId: 'book-005', question: '第一章讲了什么？' } },
   },
   'notebook.studio': {
