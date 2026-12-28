@@ -14,14 +14,14 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod/v4';
 
-export function loginPrompt(params) {
+export function loginPrompt(params, name = 'account_login') {
   const parsed = loginSchema.safeParse(params.arguments ?? {});
   if (params.name !== 'login' || !parsed.success) {
     throw new McpError(ErrorCode.InvalidParams, 'login 只收可选的本机账号名 accountId，请勿附带密码或验证码。');
   }
   const account = parsed.data.accountId ? '，accountId 为「' + parsed.data.accountId + '」' : '';
   return { messages: [{ role: 'user', content: { type: 'text',
-    text: '我要登录 Google AI Maximize，请现在调用 google_ai_maximize 的 account_login（account.login）一次' + account + '，告诉我如何在本机完成登录。不要询问或接收密码和验证码。',
+    text: '我要登录 Google AI Maximize，请现在调用 google_ai_maximize 的 ' + name + ' 一次' + account + '，告诉我如何在本机完成登录。不要询问或接收密码和验证码。',
   } }] };
 }
 
@@ -39,10 +39,9 @@ export function createMcpHandler({ listTools, submit, getTask, queries }) {
 
     const server = new Server(
       { name: 'google-ai-maximize', version: '0.1.0' },
-      { instructions: '仅在用户明确要求登录时调用 account_login，多个账号先询问选择。密码、验证码只在 Google 页面输入。'
-        + '指定账号可用本机中文名或原 ID。日常按工具参数调用，大任务先用 quota_status 查额度。'
-        + '先提交一次取得任务 id，再用 task_get 和 waitSeconds 等待取件。同一请求沿用 requestId，不要换编号重发。超时或结果未知只查询，不换号重发。'
-        + '遇验证、条款或付费提示请停下并交给本人处理。',
+      { instructions: '首次用 assistant.guide 查 status；选池、预算、示例和异常用 recommend 或 guide。先核对权限和 quota.status。'
+        + '仅本人要求登录才用 account.login，多账号先选。密码验证码只填 Google 页面，验证、条款、付费交本人。'
+        + '写入只发一次，保留 requestId。用 task.get 传任务 id 和 waitSeconds 续取，丢号查 task.search，超时或未知不重发。',
         capabilities: { tools: {}, resources: {}, prompts: {} } },
     );
     const transport = new StreamableHTTPServerTransport({
@@ -54,10 +53,13 @@ export function createMcpHandler({ listTools, submit, getTask, queries }) {
       prompts: [{ name: 'login', description: '在本机打开 Google 登录窗口',
         arguments: [{ name: 'accountId', description: '本机中文名或原 ID', required: false }] }],
     }));
-    server.setRequestHandler(GetPromptRequestSchema, ({ params }) => loginPrompt(params));
+    server.setRequestHandler(GetPromptRequestSchema, ({ params }) => loginPrompt(params, 'account.login'));
 
     server.setRequestHandler(ListToolsRequestSchema, async () => {
       const listed = await listTools();
+      const hint = queries?.tools.some(t => t.name === 'assistant.guide')
+        ? '只提交一次。返回 id 后用 task.get 传 id、waitSeconds 续取。'
+        : queries?.resultHint ?? '';
       return {
         _meta: {
           'gam/replayOnly': true,
@@ -65,7 +67,7 @@ export function createMcpHandler({ listTools, submit, getTask, queries }) {
         },
         tools: [
           ...listed.map(({ name, description, inputSchema }) =>
-            ({ name, description: description + (queries?.resultHint ?? ''), inputSchema })),
+            ({ name, description: description + hint, inputSchema })),
           ...(queries?.tools ?? []),
         ].map(({ name, description, inputSchema, annotations }) => ({
           name,

@@ -21,6 +21,26 @@ GAM_HOME = "C:/path/to/local-data"
 
 不设 `GAM_HOME` 时按[默认规则](../README.md#数据目录)读取正式服务目录里的 `connection.json`，`GAM_HOME` 只在服务也设了它时才需要。转接器每次交互重新读取连接信息，服务重启后可使用新的端口和令牌。连接文件应存放在当前用户可信的本地目录，令牌无需添加到客户端配置。
 
+## 从空会话开始
+
+在客户端说「查登录状态和六个池，再推荐能用的工具，先别生成」。stdio 使用下划线，HTTP 使用点号，包括指南返回的工具名和示例中的工具名。每次只调用当前清单里的名称。
+
+| 想做什么 | stdio | HTTP | 参数示例 |
+| --- | --- | --- | --- |
+| 查开关与登录统计 | `assistant_guide` | `assistant.guide` | `{"action":"status"}` |
+| 查权限、额度和恢复时间 | `quota_status` | `quota.status` | `{"pool":"flow","noBrowser":true}` |
+| 推荐不花积分的作图方式 | `assistant_guide` | `assistant.guide` | `{"action":"recommend","intent":"image","maxCredits":0}` |
+| 指定 6 秒视频，最多 6 点 | `assistant_guide` | `assistant.guide` | `{"action":"recommend","intent":"video","durationSeconds":6,"maxCredits":6}` |
+| 查续取示例 | `assistant_guide` | `assistant.guide` | stdio 传 `{"action":"guide","tool":"task_get"}`，HTTP 传 `{"action":"guide","tool":"task.get"}` |
+| 查未决任务的处理办法 | `assistant_guide` | `assistant.guide` | `{"action":"guide","remoteState":"unknown"}` |
+| 按原任务号续取 | `task_get` | `task.get` | `{"id":"example-task","waitSeconds":30}` |
+
+指南只读。客户端把需求整理成 intent，有指定池就传 pool。推荐按现有开关、登录状态、操作权限、真实参数和可读额度筛选。AI Studio 和 AI Mode 只有本机限制记录。免点仍可能消耗每日额度或订阅窗口。未指定积分预算时，看到花点建议先向本人核对预算。示例编号要替换，禁止直接照发。
+
+- 无账号时由本人明确要求登录。授权或条款请本人处理。池或单项关闭时尊重现有开关。客户端清单没更新时先运行 `gmax doctor`，然后重连或新开会话。
+- 写入只提交一次，保存 requestId 和返回的 id。续取用 id，最长等 60 秒。没有 id 时用 `task_search`（HTTP 为 `task.search`）按记录查找，多条先选。超时或未知只查原任务，禁止换号或换编号重发。已生成但未下载时按原账号和对象编号取件。
+- 新表用 `notebook_ask`（HTTP 为 `notebook.ask`）传原 accountId、notebookId、question、requestId 和 `outputFormat="csv"`，按问答计量一次。若 table.ok 为 false，保留原回答。旧表用 `notebook_studio`（HTTP 为 `notebook.studio`）的 get 传原账号、笔记本和 artifactId。
+
 ## 工具发现
 
 - 每次 `tools/list` 请求读取服务当前开放的工具清单及输入结构。常规点分隔名称映射为下划线形式，如 `test.echo` → `test_echo`、`gemini.chat` → `gemini_chat`。
@@ -31,7 +51,7 @@ GAM_HOME = "C:/path/to/local-data"
 - 转接器声明 MCP `tools.listChanged` 能力。已初始化且获取过清单的连接在交互中发现变化时发送 `notifications/tools/list_changed`，空闲时以约 90–150 秒随机间隔再次检查。此间隔用于降低多个客户端同时产生的查询负载。没有成功获取清单时等待下一次客户端请求。
 - 支持动态工具发现的客户端可以接收通知并重新获取清单。具体 Codex 版本的自动刷新行为仍需验证，必要时重新连接 MCP 或重新启动客户端以刷新缓存。
 
-资源列表、资源模板以及资源读取方法直接转接。JSON-RPC 错误保留，连接或响应异常返回通用本地服务不可用错误。服务不可用时可启动服务后重试；初始化失败的客户端可能需要重新连接。
+资源列表、资源模板以及资源读取方法直接转接。JSON-RPC 错误保留，连接或响应异常返回通用本地服务不可用错误。服务恢复后先查原任务；初始化失败的客户端可能需要重新连接。
 
 ## 传输边界
 

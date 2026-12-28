@@ -1,0 +1,177 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { createHandler } from '../src/http.js';
+import { createMcpHandler } from '../src/mcp.js';
+import { makeAssistant } from '../src/assistant.js';
+import { createQueries } from '../src/queries.js';
+import { createStore } from '../src/store.js';
+import { setFlowAccounts } from '../src/flow-accounts.js';
+import { setAiModeAccounts } from '../src/aimode-accounts.js';
+import { setStudioAccounts } from '../src/aistudio-accounts.js';
+import { setFlowMusicAccounts } from '../src/flowmusic-accounts.js';
+import { onboarding, loginTool } from '../src/login-tool.js';
+import {definitions} from '../src/gemini/contracts.js';
+import {createStudioTools} from '../src/aistudio.js';
+import {createAiModeTools} from '../src/aimode.js';
+import {createFlowTools} from '../src/flow.js';
+import {createFlowMusicTools} from '../src/flowmusic.js';
+import {createNotebookTools} from '../src/notebook.js';
+
+function fixture(t, configured = true) {
+  const home = mkdtempSync(join(tmpdir(), 'gam-guide-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const id = 'example-private';
+  if (configured) {
+    writeFileSync(join(home, 'accounts.json'), JSON.stringify({ accounts: [
+      { id, identity: 'a'.repeat(64), enabled: true, transport: 'gemini-webapi' },
+    ] }));
+    for (const set of [setFlowAccounts, setAiModeAccounts, setStudioAccounts, setFlowMusicAccounts]) set(home, [id]);
+  }
+  const row = { accountId: id, enabled: true, credits: 20, tier: 'ultra', usable: true };
+  const capability = { id, enabled: true, quotaState: 'available', expiresAt: new Date(Date.now() + 14000).toISOString(),
+    supportedOperations: { 'gemini.video': ['generate'], 'gemini.chat': ['new'] }, videoSeconds: [10, 15] };
+  const gemini = { readQuota: async () => [capability], pendingSubmissions: () => [] };
+  const store = createStore(':memory:', [
+    ...definitions.map(d => ({ ...d, pool: 'gemini' })),
+    ...[createStudioTools, createAiModeTools, createFlowTools, createFlowMusicTools, createNotebookTools]
+      .flatMap(create => create(home, gemini)),
+  ]);
+  const access = onboarding(home, store);
+  const queries = createQueries({ home, store, gemini, getTask: async id => ({ id, status: 'completed', result: 'task.get' }) });
+  t.after(() => { queries.close(); store.close(); });
+  const env = { home, access, store, queries, gemini, logins: { list: () => [] },
+    async readQuota({ pool, noBrowser }) {
+      assert.equal(noBrowser, true);
+      return { pools: { [pool]: { enabled: true, accounts: [row] } },
+        insights: { [pool]: { accounts: [{ accountId: id, availability: 'available' }] } } };
+    } };
+  const [assistant] = makeAssistant(env).tools;
+  queries.tools.push(loginTool(home, { rehearse: true }), assistant);
+  async function call(input) {
+    const result = await assistant.call(input);
+    assert.doesNotMatch(JSON.stringify(result), /example-private|secret-detail/);
+    return JSON.parse(result.content[0].text);
+  }
+  return { env, call, assistant, row, capability, recommend: input => call({ action: 'recommend', ...input }) };
+}
+
+test('six pools, strict budget and duration, only schema-valid examples and no submissions', async t => {
+  const { env, recommend, row, capability } = fixture(t);
+  for (const [intent, pool, expected, extra] of [
+    ['chat', 'gemini', 'gemini.chat'], ['search', 'aimode', 'aimode.search'],
+    ['speech', 'aistudio', 'aistudio.speech'], ['music', 'flowmusic', 'flowmusic.song', { maxCredits: 5 }],
+    ['table', 'notebook', 'notebook.ask'], ['image', undefined, 'flow.image', { maxCredits: 0 }],
+    ['video', undefined, 'flow.video', { durationSeconds: 6, maxCredits: 6 }],
+    ['video', 'aistudio', 'aistudio.video', { durationSeconds: 10 }],
+    ['video', 'gemini', 'gemini.video', { durationSeconds: 15, maxCredits: 0 }],
+    ['video', 'flow', 'flow.video', { durationSeconds: 12, maxCredits: 20 }],
+  ]) {
+    const result = await recommend({ intent, pool, ...extra });
+    assert.equal(result.recommendation?.tool, expected, JSON.stringify(result));
+    const args = result.recommendation.example;
+    assert.ok(env.access.catalog().find(t => t.name === expected).inputSchema.safeParse(args).success);
+    if (intent === 'table') assert.equal(args.outputFormat, 'csv');
+    if (extra?.durationSeconds) assert.equal(args.durationSeconds, extra.durationSeconds);
+  }
+  for (const input of [
+    { intent: 'music', pool: 'flowmusic', maxCredits: 4 },
+    { intent: 'video', durationSeconds: 6, maxCredits: 5 },
+    { intent: 'video', durationSeconds: 12, maxCredits: 0 },
+    { intent: 'video', durationSeconds: 16 },
+  ]) assert.equal((await recommend(input)).recommendation, null);
+  row.tier = 'pro';
+  capability.videoSeconds = [10];
+  assert.equal((await recommend({ intent: 'video', durationSeconds: 15 })).recommendation, null);
+  row.credits = 0;
+  assert.equal((await recommend({ intent: 'image', maxCredits: 0 })).recommendation.tool, 'flow.image');
+  assert.equal((await recommend({ intent: 'video', durationSeconds: 4 })).recommendation, null);
+  assert.equal(env.store.list().length, 0);
+});
+
+test('empty configuration, disabled tools, authorization, stale and pending, private diagnostics', async t => {
+  const empty = fixture(t, false);
+  assert.match((await empty.call({})).pools[0].next, /账号/);
+  assert.equal((await empty.recommend({ intent: 'chat' })).recommendation, null);
+  const { env, assistant, call, recommend, row, capability } = fixture(t);
+  env.store.setEnabled('tool', 'flow.image', false);
+  assert.ok((await call({ pool: 'flow' })).pools[0].disabled.includes('flow.image'));
+  assert.equal((await recommend({ intent: 'image', pool: 'flow' })).recommendation, null);
+  env.store.setEnabled('pool', 'aistudio', false);
+  assert.equal((await call({ pool: 'aistudio' })).pools[0].enabled, false);
+  env.logins.list = () => [{ accountId: 'example-private', pool: 'aimode', state: 'loginRequired', checkedAt: new Date().toISOString() }];
+  assert.match((await call({ pool: 'aimode' })).pools[0].next, /授权/);
+  assert.equal((await recommend({ intent: 'search', pool: 'aimode' })).recommendation, null);
+  row.stale = true;
+  assert.equal((await recommend({ intent: 'video', pool: 'flow' })).recommendation, null);
+  capability.pending = { taskId: 'secret-detail' };
+  assert.match(JSON.stringify(await recommend({ intent: 'chat', pool: 'gemini' })), /未决/);
+  for (const [remoteState, text] of [['unknown', /不重发/], ['completed', /取件/], ['notStarted', /未提交/]])
+    assert.match((await call({ action: 'guide', remoteState })).next, text);
+  assert.match((await call({ action: 'guide', errorCode: 'GOOGLE_EMAIL_UNAVAILABLE' })).next, /待核/);
+  for (const input of [{ action: 'recommend', intent: '随意猜' }, { prompt: 'secret-detail' }, { action: 'recommend' }]) {
+    const result = await assistant.call(input);
+    assert.equal(result.isError, true);
+    assert.doesNotMatch(JSON.stringify(result), /secret-detail/);
+  }
+  assert.equal((await call({ action: 'guide', tool: 'flow.image' })).available, false);
+});
+
+test('examples reflect live operation schemas and existing tables use get', async t => {
+  const { call, env } = fixture(t);
+  for (const { name: tool } of env.access.catalog()) {
+    const details = await call({ action: 'guide', tool });
+    assert.ok(details.examples.length, tool);
+    if (tool === 'notebook.studio') {
+      assert.ok(details.examples.some(e => e.operation === 'get'));
+      assert.ok(!details.examples.some(e => e.operation === 'dataTable'));
+    }
+  }
+});
+
+test('fresh HTTP and stdio clients follow advertised names and resume without changing result text', async t => {
+  const { env } = fixture(t);
+  const token = 'b'.repeat(64);
+  let submissions = 0;
+  const server = createServer(createHandler({ token, mcp: createMcpHandler({
+    listTools: env.access.catalog, queries: env.queries, submit() { submissions++; throw Error(); },
+  }) }));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const url = 'http://127.0.0.1:' + server.address().port;
+  writeFileSync(join(env.home, 'connection.json'), JSON.stringify({ url, token }));
+  for (const stdio of [false, true]) {
+    const client = new Client({ name: 'offline', version: '1' });
+    try {
+      await client.connect(stdio ? new StdioClientTransport({ command: process.execPath,
+        args: [fileURLToPath(new URL('../src/stdio.js', import.meta.url))], env: { GAM_HOME: env.home } })
+        : new StreamableHTTPClientTransport(new URL(url + '/mcp'), { requestInit: { headers: { authorization: 'Bearer ' + token } } }));
+      const name = n => stdio ? n.replace('.', '_') : n;
+      const tools = (await client.listTools()).tools;
+      const instructions = client.getInstructions();
+      for (const n of ['task.get', 'assistant.guide', 'quota.status', 'account.login']) {
+        assert.ok(instructions.includes(name(n)));
+        assert.ok(tools.some(t => t.name === name(n)));
+      }
+      assert.ok((await client.getPrompt({ name: 'login' })).messages[0].content.text.includes(name('account.login')));
+      assert.ok(tools.find(t => t.name === name('gemini.chat')).description.includes(name('task.get')));
+      const read = async (tool, args) => JSON.parse((await client.callTool({ name: tool, arguments: args })).content[0].text);
+      const guide = name('assistant.guide');
+      const details = await read(guide, { action: 'guide', tool: name('task.get') });
+      assert.equal(details.tool, name('task.get'));
+      assert.equal((await read(details.tool, details.examples[0])).result, 'task.get');
+      const plan = await read(guide, { action: 'recommend', intent: 'image', maxCredits: 0 });
+      assert.equal(plan.recommendation.tool, name('flow.image'));
+    } finally { await client.close(); }
+  }
+  assert.equal(submissions, 0);
+});
