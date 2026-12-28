@@ -59,9 +59,15 @@ export function lastFailure(home, id) {
 // One tracker per pool. AI Studio and AI Mode have no quota probe, so report the
 // last worker's sign-in failure until a successful call or another local login.
 export const sessionChecked = Symbol('sessionChecked');
+// A failed check is distinct from a confirmed sign-out. Keep it local to discovery.
+const observationLifetime = 30 * 60_000;
+const checkIssue = Symbol('checkIssue');
+const checkErrors = new Set(['READ_FAILED', 'BINDING_CHANGED', 'GOOGLE_EMAIL_UNAVAILABLE',
+  'VERIFICATION_REQUIRED', 'PERMISSION_DENIED', 'CONSENT_REQUIRED', 'SESSION_EXPIRED']);
 
 export function loginTracker(home) {
   const observations = new Map();
+  const issues = new Map();
   const failed = new Map();
   return {
     async track(id, work, observe = true) {
@@ -69,12 +75,17 @@ export function loginTracker(home) {
       try {
         const result = await work;
         failed.delete(id);
-        if (observe) observations.set(id, { stamp, at: Date.now(), state: 'ok' });
+        if (observe) {
+          issues.delete(id);
+          observations.set(id, { stamp, at: Date.now(), state: 'ok' });
+        }
         return result;
       } catch (error) {
         if (error?.code === 'LOGIN_REQUIRED') {
           failed.set(id, stamp);
           if (observe) observations.set(id, { stamp, at: Date.now(), state: 'loginRequired' });
+        } else if (observe && checkErrors.has(error?.code)) {
+          issues.set(id, { stamp, consent: error.code === 'CONSENT_REQUIRED' });
         }
         throw error;
       }
@@ -87,6 +98,8 @@ export function loginTracker(home) {
           ? { ...row, reason: 'LOGIN_REQUIRED: ' + loginMessage(row.id, home) } : { ...row };
         const observation = observations.get(row.id);
         if (observation?.stamp === stamp) Object.defineProperty(shown, sessionChecked, { value: observation });
+        const issue = issues.get(row.id);
+        if (issue?.stamp === stamp) Object.defineProperty(shown, checkIssue, { value: issue });
         return shown;
       });
     },
@@ -134,6 +147,21 @@ function receipt(home, account) {
   } catch { return {}; }
 }
 
+// These two pools are never probed by the periodic login watcher. Its synthetic
+// unknown must neither veto first use nor erase a real login or permission failure.
+function passiveChecks(store, settings) {
+  const checks = new Map();
+  for (const pool of ['aistudio', 'notebook']) {
+    const tool = settings.tools.find(t => t.pool === pool && t.effective);
+    if (!tool) continue;
+    try {
+      const rows = store?.getTool?.(tool.id)?.poolAccounts?.() ?? [];
+      checks.set(pool, new Map(rows.map(row => [row.id, row])));
+    } catch { checks.set(pool, null); }
+  }
+  return checks;
+}
+
 // The login receipt only attests to a read at that time. Never use it for routing or billing.
 export function loginStatus({ home, store, logins }, accountId) {
   const { accounts, reason } = accountReader(home, definitions)();
@@ -147,6 +175,7 @@ export function loginStatus({ home, store, logins }, accountId) {
   let settings;
   try { settings = store?.describe() ?? terminalSettings(home); }
   catch { return { accounts: [], next: '无法读取本机工具开关，请检查数据目录权限。' }; }
+  const checks = passiveChecks(store, settings);
   const enrolled = { aimode: aiModeAccounts(home), flow: flowAccounts(home),
     flowmusic: flowMusicAccounts(home), aistudio: studioAccounts(home) };
   return {
@@ -161,18 +190,35 @@ export function loginStatus({ home, store, logins }, accountId) {
         if (existsSync(join(home, pool + '.off')) || settings.pools.some(p => p.id === pool && !p.enabled)
             || (store && tools.length && !tools.some(t => t.effective))) return show('disabled', '请核对额度池和工具开关。');
         if (interrupted) return show('unknown', '登录仍在进行或已中断，请查看本机登录终端。');
-        const notice = notices.find(n => n.accountId === account.id && n.pool === pool && Date.parse(n.checkedAt) > (Date.parse(checkedAt) || 0));
+        const since = Date.parse(checkedAt) || 0;
+        const passive = pool === 'aistudio' || pool === 'notebook';
+        const row = checks.get(pool)?.get(account.id);
+        const live = row?.[sessionChecked];
+        const now = Date.now();
+        const notice = notices.filter(n => n.accountId === account.id && n.pool === pool && Date.parse(n.checkedAt) > since
+          && !(passive && n.state === 'unknown' && !n.reason && !n.error))
+          .sort((a, b) => Date.parse(b.checkedAt) - Date.parse(a.checkedAt))[0];
+        const at = Date.parse(notice?.checkedAt) || 0;
+        const recent = live?.at >= Math.max(since, at) && live.at <= now && now - live.at < observationLifetime;
+        const staleSuccess = notice?.state === 'ok' && (at > now || now - at >= observationLifetime);
+        const state = recent ? live.state : staleSuccess ? undefined : notice?.state;
         const result = results?.[pool];
-        if (notice?.state === 'loginRequired' || (!notice && result === 'authorizationRequired')) {
+        if (row?.enabled === false) return show('disabled', '该账号未启用此池，请核对账号开关。');
+        if (state === 'loginRequired' || row?.reason?.startsWith('LOGIN_REQUIRED') || row?.[checkIssue]?.consent
+            || (state !== 'ok' && result === 'authorizationRequired')) {
           return show('authorizationRequired', pool === 'aistudio' ? '请本人在登录终端查看并决定是否同意 AI Studio 条款。'
-            : pool === 'flowmusic' ? '请本人在 Flow Music 选择同一个 Google 账号并授权。' : '请本人确认 Google 登录。');
+            : pool === 'flowmusic' ? '请本人在 Flow Music 选择同一个 Google 账号并授权。'
+            : pool === 'notebook' ? '请本人核对原账号及 Notebook 首次授权。' : '请本人确认 Google 登录。');
         }
         if (enrolled[pool] && !enrolled[pool].includes(account.id)) return show('unknown', '此账号未接入该池，请核对账号范围或首次授权。');
-        if (notice && notice.state !== 'ok') return show('unknown', '会话待核，请先查额度，无需自动重登。');
-        if (!notice && result === 'unknown') return show('unknown', '请查看登录终端的提示并核对额度和权限。');
-        if (!notice && result === 'verified' && !['notebook', 'aistudio'].includes(pool)
-            && Date.now() - Date.parse(checkedAt) < 30 * 60_000) return show('verified', '登录时只读检查通过，使用前仍需核对额度和权限。');
-        return show('configured', pool === 'notebook' ? '沿用已启用的 Google 账号，请先查 Notebook 用量，首次条款由本人处理。'
+        if (checks.get(pool) === null || row?.[checkIssue] || row?.reason || (state && state !== 'ok')) {
+          return show('unknown', '最近检查未通过，请先用原账号只读核对登录、权限和用量，不自动重登。');
+        }
+        if (state !== 'ok' && result === 'unknown') return show('unknown', '请查看登录终端的提示并核对额度和权限。');
+        if (!notice && result === 'verified' && !passive
+            && now - since < observationLifetime) return show('verified', '登录时只读检查通过，使用前仍需核对额度和权限。');
+        return show('configured', pool === 'notebook' ? '沿用已启用的 Google 账号，请先查同账号 Notebook 用量和权限，首次条款由本人处理。'
+          : pool === 'aistudio' ? '请核对同账号网页权限、条款和工具限制，确认未选付费密钥后才能生成。'
           : '仅确认本机配置，请先查额度和权限。');
       });
       return { accountId: names.name(account.id), enabled: account.enabled, checkedAt, pools: summary };
