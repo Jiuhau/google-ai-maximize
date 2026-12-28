@@ -87,3 +87,78 @@ test('terminal and MCP respect pool, tool, account switches and newer login warn
   put('accounts.json', { accounts: [{ ...sample, displayName: 'fake@example.invalid' }] });
   assert.deepEqual(loginStatus({ home }).accounts, []);
 });
+
+test('passive watch placeholders do not invalidate first use or clear real failures', async t => {
+  const { loginTracker } = await import('../src/login-status.js');
+  const { watchLogins } = await import('../src/login-watch.js');
+  const { home, put, save } = fixture(t);
+  put('accounts.json', { accounts: [sample] });
+  put('aistudio.json', { accountIds: [sample.id] });
+  put('flow.json', { accountIds: [sample.id] });
+  const ids = ['aistudio', 'notebook', 'flow'];
+  const trackers = new Map(ids.map(id => [id, loginTracker(home)]));
+  const store = {
+    describe: () => ({
+      pools: ids.map(id => ({ id, enabled: true })),
+      tools: ids.map(id => ({ id, pool: id, effective: true })),
+    }),
+    getTool: id => ({ poolAccounts: () => trackers.get(id).report([{ id: sample.id, enabled: true }]) }),
+  };
+  const calls = [];
+  const logins = watchLogins(home, store, { dedicated: () => true }, {
+    read: async (_, id, pools) => { calls.push(pools); return {}; }, notify: () => {},
+  });
+  t.after(() => logins.close());
+  const read = pool => loginStatus({ home, store, logins }).accounts[0].pools.find(p => p.pool === pool);
+  save({ aistudio: 'configured', notebook: 'configured', flow: 'verified' }, 5000);
+  await logins.check();
+  assert.deepEqual(calls, [['flow']]);
+  assert.ok(logins.list(sample.id).every(n => n.state === 'unknown'));
+  assert.equal(read('flow').state, 'unknown');
+  assert.equal(read('aistudio').state, 'configured');
+  assert.equal(read('notebook').state, 'configured');
+  assert.match(read('aistudio').next, /付费密钥/);
+  assert.match(read('notebook').next, /用量/);
+  const fail = (pool, code) => assert.rejects(trackers.get(pool).track(sample.id,
+    Promise.reject(Object.assign(Error('private detail'), { code }))));
+  await fail('notebook', 'READ_FAILED');
+  await fail('aistudio', 'CONSENT_REQUIRED');
+  await logins.check();
+  assert.equal(read('notebook').state, 'unknown');
+  assert.equal(read('aistudio').state, 'authorizationRequired');
+  await trackers.get('notebook').track('different', Promise.resolve({}));
+  assert.equal(read('notebook').state, 'unknown');
+  await trackers.get('notebook').track(sample.id, Promise.resolve({}));
+  assert.equal(read('notebook').state, 'configured');
+  await fail('notebook', 'LOGIN_REQUIRED');
+  assert.equal(read('notebook').state, 'authorizationRequired');
+  assert.doesNotMatch(JSON.stringify(read('notebook')), /private detail/);
+});
+
+test('passive empty notices preserve receipt restrictions and explicit refresh failures', t => {
+  const { home, put, save } = fixture(t);
+  put('accounts.json', { accounts: [sample] });
+  put('aistudio.json', { accountIds: [sample.id] });
+  save({ aistudio: 'authorizationRequired', notebook: 'unknown' }, 10000);
+  let state = 'unknown';
+  let detail = {};
+  const logins = { list: accountId => ['aistudio', 'notebook'].map(pool => ({
+    accountId, pool, state, checkedAt: new Date().toISOString(), ...detail,
+  })) };
+  const read = () => loginStatus({ home, logins }).accounts[0].pools.slice(-2).map(p => p.state);
+  assert.deepEqual(read(), ['authorizationRequired', 'unknown']);
+  state = 'ok';
+  detail = { checkedAt: new Date(Date.now() + 60000).toISOString() };
+  assert.deepEqual(read(), ['authorizationRequired', 'unknown']);
+  detail = {};
+  assert.deepEqual(read(), ['configured', 'configured']);
+  save({ aistudio: 'configured', notebook: 'configured' }, 10000);
+  state = 'unknown';
+  detail = { error: 'READ_FAILED' };
+  assert.deepEqual(read(), ['unknown', 'unknown']);
+  detail = {};
+  state = 'refreshNeeded';
+  assert.deepEqual(read(), ['unknown', 'unknown']);
+  state = 'loginRequired';
+  assert.deepEqual(read(), ['authorizationRequired', 'authorizationRequired']);
+});
