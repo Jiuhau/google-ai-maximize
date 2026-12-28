@@ -6,6 +6,8 @@ import { join, resolve } from 'node:path';
 import { boundedRead, directory, identify, readNamedFile } from './gemini/assets.js';
 import { kinds, extensionOf } from './gemini/attachments.js';
 import { wav } from './gemini/features/media-bytes.js';
+import { mapPage } from './notebook-map.js';
+import { safeStoredTable } from './notebook-table.js';
 import { failure } from './notebook-worker.js';
 
 const restricted = new BlockList();
@@ -67,6 +69,9 @@ export async function withNotebookStage(home, file, work) {
 
 const products = {
   audio: { 'overview.m4a': 'audio/mp4', 'overview.wav': 'audio/wav' },
+  quiz: { 'quiz.json': 'application/json' },
+  flashcards: { 'flashcards.json': 'application/json' },
+  dataTable: { 'dataTable.csv': 'text/csv' },
   report: { 'report.md': 'text/markdown' },
   video: { 'overview.mp4': 'video/mp4' },
   mindMap: { 'mind-map.json': 'application/json' },
@@ -76,6 +81,18 @@ const slides = {
   pdf: { 'slides.pdf': 'application/pdf' },
   pptx: { 'slides.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation' },
 };
+
+function checkStudy(bytes, kind) {
+  const data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  const filled = value => typeof value === 'string' && value.trim();
+  const quiz = kind === 'quiz';
+  const items = quiz ? data?.questions : data?.cards;
+  if (!Array.isArray(items) || !items.length || !items.every(item => quiz
+    ? filled(item?.question) && Array.isArray(item.answerOptions) && item.answerOptions.length >= 2
+      && item.answerOptions.every(option => filled(option?.text) && typeof option.isCorrect === 'boolean')
+      && item.answerOptions.some(option => option.isCorrect)
+    : filled(item?.front) && filled(item.back))) throw Error();
+}
 
 function checkTree(bytes) {
   const root = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
@@ -91,20 +108,25 @@ function checkTree(bytes) {
   visit(root, 0);
 }
 
-export async function collect(stage, result, writeArtifact, format = 'pdf') {
+export async function collect(stage, result, writeArtifact, format = 'pdf', interactive = true) {
   try {
     const { name, sizeBytes, mimeType, sha256 } = result.file;
     const allowed = result.kind === 'slides' ? slides[format] : products[result.kind];
     if (typeof name !== 'string' || !Object.hasOwn(allowed, name) || allowed[name] !== mimeType
         || !Number.isSafeInteger(sizeBytes) || sizeBytes < 1 || sizeBytes > maxOutput) throw Error();
-    if (name === 'report.md' && sizeBytes > 16 * 1024 * 1024
+    if (['report.md', 'quiz.json', 'flashcards.json', 'dataTable.csv'].includes(name) && sizeBytes > 16 * 1024 * 1024
         || name === 'mind-map.json' && sizeBytes > 32 * 1024 * 1024) throw Error();
-    const bytes = await boundedRead(join(stage, name), sizeBytes);
+    let bytes = await boundedRead(join(stage, name), sizeBytes);
     if (bytes.length !== sizeBytes || sha256 !== undefined && createHash('sha256').update(bytes).digest('hex') !== sha256) throw Error();
     if (name === 'mind-map.json') checkTree(bytes);
+    else if (result.kind === 'quiz' || result.kind === 'flashcards') checkStudy(bytes, result.kind);
+    else if (result.kind === 'dataTable') bytes = safeStoredTable(bytes);
     else if (identify(name, bytes, maxOutput) !== mimeType) throw Error();
     if (name === 'overview.wav') wav(bytes);
-    const path = writeArtifact(name, bytes);
-    return [{ path, filename: name, mimeType, sizeBytes }];
+    const files = [{ filename: name, mimeType, bytes }];
+    if (interactive && result.kind === 'mindMap') files.push({ filename: 'mind-map.html', mimeType: 'text/html', bytes: mapPage(bytes) });
+    return files.map(({ filename, mimeType, bytes }) => ({
+      path: writeArtifact(filename, bytes), filename, mimeType, sizeBytes: bytes.length,
+    }));
   } catch { throw failure('DOWNLOAD_FAILED', 'completed', undefined, result); }
 }
