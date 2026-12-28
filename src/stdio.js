@@ -109,7 +109,7 @@ function describeSchema(schema) {
   }
 }
 
-async function fetchTools(connection, version, timeout = 10000) {
+async function fetchTools(connection, version, { timeout = 10000, localOnly = false } = {}) {
   const tools = [];
   const names = new Map();
   const cursors = new Set();
@@ -121,7 +121,10 @@ async function fetchTools(connection, version, timeout = 10000) {
   do {
     const reply = await forward(connection, {
       jsonrpc: '2.0', id: randomUUID(), method: 'tools/list',
-      ...(cursor === undefined ? {} : { params: { cursor } }),
+      ...((localOnly || cursor !== undefined) && { params: {
+        ...(localOnly && { _meta: { 'gam/localList': true } }),
+        ...(cursor !== undefined && { cursor }),
+      } }),
     }, version, signal);
     if (reply.error) return { error: reply.error };
     if (!Array.isArray(reply.result?.tools)) throw Error();
@@ -202,7 +205,7 @@ export async function runBridge({
   }
 
   async function refresh(connection, timeout) {
-    const listing = await fetchTools(connection, version, timeout);
+    const listing = await fetchTools(connection, version, { timeout });
     if (listing.error) return listing;
     if (listing.probePending) {
       pendingUntil ??= performance.now() + pendingWindow;
@@ -288,6 +291,14 @@ export async function runBridge({
         if (!expectsReply && message.method !== 'notifications/initialized') continue;
         try {
           const connection = await readConnection(file);
+          if (message.method === 'tools/list' && message.params?._meta?.['gam/localList'] === true) {
+            // Never seed ordinary polling, pending discovery, replay aliases or
+            // change notifications with a partial diagnostic snapshot.
+            const listing = await fetchTools(connection, version, { localOnly: true });
+            await send({ jsonrpc: '2.0', id: message.id,
+              ...(listing.error ? { error: listing.error } : { result: { tools: listing.tools } }) });
+            continue;
+          }
           if (message.method === 'tools/list' || message.method === 'tools/call') {
             if (pendingUntil !== undefined && performance.now() >= pendingUntil) pendingUntil = undefined;
             const firstList = message.method === 'tools/list' && !listed;

@@ -42,7 +42,7 @@ export function createMcpHandler({ listTools, submit, getTask, queries }) {
       { instructions: '首次用 assistant.guide 查 status；选池、预算、示例和异常用 recommend 或 guide。先核对权限和 quota.status。'
         + '仅本人要求登录才用 account.login，多账号先选。密码验证码只填 Google 页面，验证、条款、付费交本人。'
         + '写入只发一次，保留 requestId。用 task.get 传任务 id 和 waitSeconds 续取，丢号查 task.search，超时或未知不重发。',
-        capabilities: { tools: {}, resources: {}, prompts: {} } },
+        capabilities: { tools: {}, resources: {}, prompts: {}, experimental: { 'gam/localList': {} } } },
     );
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
@@ -55,16 +55,18 @@ export function createMcpHandler({ listTools, submit, getTask, queries }) {
     }));
     server.setRequestHandler(GetPromptRequestSchema, ({ params }) => loginPrompt(params, 'account.login'));
 
-    server.setRequestHandler(ListToolsRequestSchema, async () => {
-      const listed = await listTools();
+    server.setRequestHandler(ListToolsRequestSchema, async ({ params }) => {
+      // Diagnostics must not even enter account-dependent catalog discovery.
+      const localOnly = params?._meta?.['gam/localList'] === true;
+      const listed = localOnly ? [] : await listTools();
       const hint = queries?.tools.some(t => t.name === 'assistant.guide')
         ? '只提交一次。返回 id 后用 task.get 传 id、waitSeconds 续取。'
         : queries?.resultHint ?? '';
       return {
-        _meta: {
+        ...(!localOnly && { _meta: {
           'gam/replayOnly': true,
           ...(listed.probePending === true ? { 'gam/probePending': true } : {}),
-        },
+        } }),
         tools: [
           ...listed.map(({ name, description, inputSchema }) =>
             ({ name, description: description + hint, inputSchema })),
