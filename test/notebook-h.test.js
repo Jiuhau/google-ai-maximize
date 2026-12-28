@@ -25,7 +25,7 @@ const python = process.env.GAM_DIRECT_PYTHON || join(import.meta.dirname, '../di
 const book = { accountId: 'example', notebookId: 'test-book' };
 const sourceIds = ['00000000-0000-0000-0000-000000000001'];
 
-function service(t, spawnProcess) {
+function service(t, spawnProcess, persistent = false) {
   const home = mkdtempSync(join(tmpdir(), 'nb-h-'));
   const bind = digit => writeFileSync(join(home, 'accounts.json'), JSON.stringify({ accounts: [
     { id: book.accountId, identity: digit.repeat(64), enabled: true, transport: 'gemini-webapi' },
@@ -33,15 +33,24 @@ function service(t, spawnProcess) {
   bind('a');
   const gemini = { dedicated: () => true, occupy: (_, work) => work() };
   const tools = createNotebookTools(home, gemini, { spawnProcess });
-  const store = createStore(':memory:', tools);
+  const db = persistent ? join(home, 'test.sqlite') : ':memory:';
+  let store = createStore(db, tools);
   const access = onboarding(home, store);
-  const tasks = createTasks(store, home, gemini, access);
+  let tasks = createTasks(store, home, gemini, access);
+  function restart() {
+    tasks.close();
+    store.close();
+    store = createStore(db, tools);
+    store.interrupt();
+    tasks = createTasks(store, home, gemini, onboarding(home, store));
+    return tasks;
+  }
   t.after(() => {
     tasks.close();
     store.close();
     rmSync(home, { recursive: true, force: true, maxRetries: 5 });
   });
-  return { tasks, access, bind, tools, store };
+  return { tasks, access, bind, tools, store, restart };
 }
 
 test('Notebook MCP tasks through SDK 0.8.7 to simulated HTTP, including read-only legacy tables', {
@@ -113,7 +122,7 @@ test('Notebook MCP tasks through SDK 0.8.7 to simulated HTTP, including read-onl
     'studioQuiz', 'studioFlashcards', 'studioList', 'studioGet', 'studioGet', 'studioGet']);
 });
 
-function fixture(t, reply) {
+function fixture(t, reply, persistent = false) {
   const requests = [];
   const api = service(t, () => {
     const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough() });
@@ -127,7 +136,7 @@ function fixture(t, reply) {
       child.kill();
     });
     return child;
-  });
+  }, persistent);
   async function finish(tool, input) {
     const { id } = await api.tasks.submit('notebook.' + tool, input);
     let row;
@@ -316,7 +325,7 @@ for (const operation of ['quiz', 'flashcards', 'reviseSlide']) {
     assert.equal(f.requests.length, 2);
     assert.deepEqual(f.requests[1], { ...book, ...ids, action: 'studioGet', waitSeconds: 0, download: false,
       noBrowser: true, expectedKind: kind, expectedIdentity: 'a'.repeat(64),
-      ...(kind === 'slides' ? { format: 'pptx' } : { expectedSourceIds: sourceIds }) });
+      ...(kind === 'slides' ? { format: 'pptx', requireRevisionReceipt: true } : { expectedSourceIds: sourceIds }) });
   });
 }
 
@@ -439,3 +448,68 @@ test('new quizzes require one correct choice; explicit legacy multiple-select re
   assert.equal(legacy.status, 'succeeded');
   assert.equal(JSON.parse(readFileSync(legacy.result.artifacts[0].path)).questions[0].questionType, 'MULTIPLE_SELECT');
 });
+
+test('CSV anchors each record locally within one multi-sentence citation', () => {
+  const header = '名称,数量,株数,引用\n';
+  function verified(answer, text) {
+    const result = { answer: header + answer, conversationId: 'example-chat', citations: [{ number: 1, text }] };
+    let writes = 0;
+    attachTable(result, name => { writes++; return name; });
+    assert.equal(writes, Number(result.table.ok));
+    return result.table.ok;
+  }
+  const row = '甲箱,120,8,[1]';
+  assert.ok(verified(row, '甲箱每天120毫升。第七天出苗8株。'));
+  assert.ok(verified(row, '甲箱每天120毫升。甲箱出苗8株。'));
+  const rows = '甲箱,180,11,[1]\n乙箱,150,9,[1]\n丙箱,120,8,[1]';
+  const gap = length => '毫升。第七天' + '，观察记录明确显示，'.slice(0, length - 8) + '出苗';
+  assert.deepEqual([14, 17, 15].map(n => gap(n).length), [14, 17, 15]);
+  const text = ('先介绍甲箱、乙箱、丙箱。各箱逐日观察。甲箱每天180' + gap(14) + '11株。乙箱每天150'
+    + gap(17) + '9株。丙箱每天120' + gap(15) + '8株。').padEnd(452, '例');
+  assert.ok(verified(rows, text));
+  assert.equal(verified(rows.replace('11,', '8,'), text), false);
+  assert.equal(verified(rows.replace('120,8', '150,8'), text), false);
+  assert.equal(verified(rows.replace('120,8', '120,9'), text), false);
+  assert.equal(verified(rows.replace('8,[1]', '8,[2]'), text), false);
+  for (const tail of ['乙箱出苗8株', '第七天乙箱出苗8株', '甲箱旁的乙箱出苗8株', '另一个对象出苗8株', '第七天出苗18株',
+    '第七天出苗180株，另有8株', '第七天出苗8.2株', '第七天出苗-8株', '第七天\n出苗8株', '出苗。计8株']) {
+    assert.equal(verified(row, '甲箱每天120毫升。' + tail), false, tail);
+  }
+});
+
+for (const code of ['RECEIPT_UNAVAILABLE', 'SOURCE_MISMATCH']) {
+  test('revision readback after restart stops permanently on ' + code, async t => {
+    const ids = { notebookId: book.notebookId, artifactId: 'example-new' };
+    const f = fixture(t, (req, send) => {
+      if (req.action === 'studioGet') {
+        if (!req.requireRevisionReceipt) return { ...ids, artifactId: req.artifactId, kind: 'slides', status: 'ready' };
+        send({ ok: false, error: { ...ids, code, remoteState: 'completed' } });
+        return;
+      }
+      send({ event: 'submitted', ...ids });
+      send({ ok: false, error: { ...ids, code: 'NOT_READY', remoteState: 'unknown' } });
+    }, true);
+    const input = { ...book, operation: 'reviseSlide', page: 1, instructions: '示例', artifactId: 'example-original',
+      requestId: 'example-revision', waitSeconds: 0, download: false };
+    const first = await f.finish('studio', input);
+    assert.equal(first.status, 'interrupted');
+    const tasks = f.restart();
+    tasks.watchPending({ everyMs: 20, delayFor: () => 0 });
+    for (let i = 0; i < 150 && tasks.getTask(first.id).recovery?.state !== 'gaveUp'; i++) await delay(10);
+    const final = await tasks.submit('notebook.studio', input);
+    assert.equal(final.id, first.id);
+    assert.equal(final.recovery.state, 'gaveUp');
+    assert.match(final.error, new RegExp(code));
+    assert.equal(f.requests.length, 2);
+    assert.equal(f.requests[1].requireRevisionReceipt, true);
+    assert.equal(f.requests[1].expectedKind, 'slides');
+    assert.equal(f.requests[1].artifactId, ids.artifactId);
+    const get = { ...book, operation: 'get', artifactId: 'example-old', download: false };
+    await assert.rejects(tasks.submit('notebook.studio', { ...get, requireRevisionReceipt: true }));
+    const old = await tasks.submit('notebook.studio', get);
+    for (let i = 0; i < 150 && tasks.getTask(old.id).status !== 'succeeded'; i++) await delay(10);
+    assert.equal(tasks.getTask(old.id).status, 'succeeded');
+    assert.ok(!('requireRevisionReceipt' in f.requests[2]));
+    assert.equal(f.requests.length, 3);
+  });
+}

@@ -123,6 +123,7 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
         params.download ??= true;
         if (context.noBrowser === true) params.noBrowser = true;
         if (context.expectedKind) params.expectedKind = context.expectedKind;
+        if (context.requireRevisionReceipt === true) params.requireRevisionReceipt = true;
         if (interactive !== undefined) {
           if (context.expectedKind && context.expectedKind !== 'mindMap') throw failure('INVALID_REQUEST', 'notStarted');
           params.expectedKind = 'mindMap';

@@ -37,7 +37,7 @@ Notebook 使用本人订阅的独立用量。已有启用的直连账号会自�
 {"accountId":"example","notebookId":"example-book","sourceIds":["example-source"],"requestId":"example-table","question":"按地区列出原文中的年降雨量","outputFormat":"csv"}
 ```
 
-工具会要求逐字摘录，至少两列数据，末列为引用编号。每行各值须按顺序出现在同一句引用摘录内，不能跳过其他数字。数值须连同正负号、千分位、小数等完整摘录，例如原文为 `1,200` 时不能只取 `1`。此检查不能替代人工核实数值和对象之间的关系。成功后从 `result.artifacts` 取 UTF-8 带 BOM 的 CSV，含引号和换行的单元格会按 CSV 规则转义，疑似公式按文本保存。格式错误、没有足够引用或保存失败时任务为 `failed`，问答已完成，查看 `progress.answer`、`progress.citations`、`progress.conversationId` 和 `progress.table.code`。不要重发。旧版 Studio 的 `dataTable` 仍可用 `list` 查找并用 `get` 下载，不能再创建。
+工具会要求逐字摘录，至少两列数据，末列为引用编号。每行各值须按顺序出现在同一条引用摘录内。旧回答中，同一对象的连续测量可跨相邻两句核对，不能换对象、跨行或跳过其他数字。数值须连同正负号、千分位、小数等完整摘录，例如原文为 `1,200` 时不能只取 `1`。此检查不能替代人工核实数值和对象之间的关系。成功后从 `result.artifacts` 取 UTF-8 带 BOM 的 CSV，含引号和换行的单元格会按 CSV 规则转义，疑似公式按文本保存。格式错误、没有足够引用或保存失败时任务为 `failed`，问答已完成，查看 `progress.answer`、`progress.citations`、`progress.conversationId` 和 `progress.table.code`。不要重发。旧版 Studio 的 `dataTable` 仍可用 `list` 查找并用 `get` 下载，不能再创建。
 
 ## 批量导入来源
 

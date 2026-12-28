@@ -76,23 +76,56 @@ function grounded(rows, citations) {
     const snippet = text.replaceAll('\r\n', '\n');
     evidence.set(number, evidence.has(number) ? null : { snippet, interior: numericBoundaries(snippet) });
   }
-  return rows.slice(1).every(row => {
-    const ref = /^\[([1-9]\d*)\]$/.exec(row.at(-1).trim());
+  const records = rows.slice(1).map(row => row.map(value => value.trim().replaceAll('\r\n', '\n')));
+  const names = new Set(records.map(row => row[0]));
+  return records.every(row => {
+    const ref = /^\[([1-9]\d*)\]$/.exec(row.at(-1));
     const passage = ref && evidence.get(Number(ref[1]));
-    if (!passage) return false;
+    const cells = row.slice(0, -1);
+    if (!passage || cells.includes('')) return false;
     const { snippet, interior } = passage;
-    let cursor = 0;
-    return row.slice(0, -1).every(value => {
-      const literal = value.trim().replaceAll('\r\n', '\n');
-      if (!literal) return false;
-      const at = snippet.indexOf(literal, cursor);
-      if (at < 0) return false;
-      // Do not join values from different rows or skip a different figure in the same excerpt.
-      if (cursor && (at - cursor > 160 || /[。！？;；\r\n\p{Nd}]/u.test(snippet.slice(cursor, at)))) return false;
-      cursor = at + literal.length;
-      return !interior[at] && !interior[cursor];
-    });
+    const [name] = cells;
+    // A name may appear in an introduction or as part of an earlier number. Start
+    // a fresh local match at each occurrence, never borrow fields from a later row.
+    for (let start = snippet.indexOf(name); start !== -1; start = snippet.indexOf(name, start + 1)) {
+      let cursor = start + name.length;
+      if (interior[start] || interior[cursor]) continue;
+      let column = 1;
+      for (; column < cells.length; column++) {
+        const value = cells[column];
+        const at = snippet.slice(cursor, cursor + 160 + value.length).indexOf(value);
+        if (at < 0 || at > 160 || interior[cursor + at] || interior[cursor + at + value.length]) break;
+        const gap = snippet.slice(cursor, cursor + at);
+        if (/[！？;；\r\n\p{Nd}]/u.test(gap) || mentionsOtherRow(gap, names, name)) break;
+        if (gap.includes('。') && !continuesRecord(gap, cells, column)) break;
+        cursor += at + value.length;
+      }
+      if (column === cells.length) return true;
+    }
+    return false;
   });
+}
+
+function mentionsOtherRow(gap, names, current) {
+  // Also reject a change to an object omitted from the proposed CSV.
+  const rest = gap.replaceAll(current, '');
+  if (/(?:另一|另外|其他|其它|对照组|[甲乙丙丁戊己庚辛壬癸A-Za-z](?:箱|组|区|地|盆|桶|号|班|站|样本))/u.test(rest)) return true;
+  for (const name of names) {
+    if (name !== current && name && gap.includes(name)) return true;
+  }
+  return false;
+}
+
+// Older answers can cite a follow-up measurement in the next sentence.
+// Require an established subject and a local continuation, not a fresh subject.
+function continuesRecord(gap, cells, column) {
+  if (column < 2 || gap.length > 48 || !/\p{Nd}/u.test(cells[column - 1]) || !/\p{Nd}/u.test(cells[column])) return false;
+  const parts = gap.split('。');
+  if (parts.length !== 2) return false;
+  const tail = parts[1].trim();
+  const subject = tail.replace(/^(?:第?[一二三四五六七八九十百两]+[天日周月年](?:后|时|末)?|随后|当日|次日)[，、,：:\s]*/u, '');
+  return subject.startsWith(cells[0])
+    || /^(?:该|本|此|其|它|共|计|有|累计|合计|总计|其中|记录|观察|测得|检出|达到|出苗|发芽|成活|剩余|结果|最终|实际|平均|统计|检查|清点|发现|数得)/u.test(subject);
 }
 
 export function attachTable(result, writeArtifact) {

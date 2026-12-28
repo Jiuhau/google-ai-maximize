@@ -118,6 +118,7 @@ export function notebookRecovery(store, home, saveArtifact) {
       const result = await tool.execute(get, {
         signal, accountId, expectedIdentity, taskId: id, noBrowser: true, recovering: true,
         expectedKind: productKind(input.operation), assertEnabled,
+        ...(input.operation === 'reviseSlide' && { requireRevisionReceipt: true }),
         ...(input.sourceIds && { expectedSourceIds: [...new Set(input.sourceIds)] }),
         onProgress(value) {
           assertEnabled();
