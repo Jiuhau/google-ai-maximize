@@ -109,7 +109,9 @@ test('MCP history → same Notebook get → SDK with simulated HTTP → preview 
     writeFileSync(join(home, 'accounts.json'), JSON.stringify({ accounts: [
       { id: accountId, identity: 'c'.repeat(64), enabled: true, transport: 'gemini-webapi' },
     ] }));
-    assert.equal((await call('task.search', { taskId: id })).items[0].recoverable, false);
+    const rebound = (await call('task.search', { taskId: id })).items[0];
+    assert.equal(rebound.recoverable, false);
+    assert.deepEqual(rebound.resume, {});
     const denied = await rpc('tools/call', { name: 'artifact.manage', arguments: { ...get, requestId: 'other' } });
     assert.equal(denied.isError, true);
     assert.equal(calls.length, 1);

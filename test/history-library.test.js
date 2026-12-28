@@ -9,13 +9,15 @@ import { z } from 'zod/v4';
 import { exportArtifacts } from '../src/artifact-library.js';
 import { makeHistory } from '../src/history.js';
 import { createStore } from '../src/store.js';
+import { acceptanceBinding } from '../src/gemini/access/accounts.js';
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'history-library-'));
   const home = mkdtempSync(join(root, 'home-'));
   const out = mkdtempSync(join(root, 'output-'));
   const store = createStore(join(home, 'tasks.sqlite'), [{ name: 'notebook.studio', pool: 'notebook',
-    inputSchema: z.object({ operation: z.literal('get') }), bind: q => q.accountId }]);
+    inputSchema: z.object({ operation: z.literal('get') }), bind: q => q.accountId },
+  { name: 'gemini.canvas', pool: 'gemini', inputSchema: z.object({ operation: z.literal('get') }) }]);
   const calls = [];
   const env = { store, home, tasks: { submit(tool, input) {
     calls.push(input);
@@ -50,7 +52,7 @@ function fixture(t) {
     return f;
   }
   const call = async (n, input) => JSON.parse((await module.tools[n].call(input)).content[0].text);
-  return { task, file, out, root, store, env, calls, search: q => call(0, q), manage: q => call(1, q),
+  return { task, file, out, root, store, env, calls, module, search: q => call(0, q), manage: q => call(1, q),
     copy: (ids, directory = out) => exportArtifacts(env, { taskIds: ids, directory }) };
 }
 
@@ -102,6 +104,71 @@ test('turn, project, media, version and account remain scoped to the original re
   assert.equal((await find(good)).recoverable, false);
   assert.equal((await manage({ action: 'recover', taskId: good.id, operation: 'slides' })).ok, false);
   assert.equal(calls.length, 1);
+});
+
+test('a restart keeps original identity, never stamps old or rebound tasks during a lookup', async t => {
+  const { task, env, module } = fixture(t);
+  const row = task('notebook.studio', { operation: 'report' }, { artifactId: 'report-example' });
+  module.close();
+  const old = { ...row, id: randomUUID() };
+  env.store.save(old);
+  for (const identity of ['a', 'b', 'a']) {
+    writeFileSync(join(env.home, 'accounts.json'), JSON.stringify({ accounts: [
+      { id: row.accountId, identity: identity.repeat(64), enabled: true, transport: 'gemini-webapi' },
+    ] }));
+    const reopened = makeHistory(env);
+    try {
+      const search = await reopened.tools[0].call({});
+      const items = JSON.parse(search.content[0].text).items;
+      assert.equal(items.find(item => item.taskId === row.id).recoverable, identity === 'a');
+      assert.equal(items.find(item => item.taskId === old.id).recoverable, false);
+    } finally { reopened.close(); }
+  }
+});
+
+test('get requires verified operation, object, revision and original owner', async t => {
+  const { task, env, search, manage, calls } = fixture(t);
+  const canvasId = randomUUID(), versionId = 'example-revision';
+  const row = task('gemini.canvas', {}, { canvasId, versionId });
+  const config = identity => {
+    const a = { id: row.accountId, transport: 'gemini-webapi', enabled: true, identity };
+    a.automatic = { binding: acceptanceBinding(a, 'direct', 'automatic'), excluded: [], pendingPools: [] };
+    writeFileSync(join(env.home, 'accounts.json'), JSON.stringify({ accounts: [a] }));
+  };
+  const canGet = async () => (await search({ taskId: row.id })).items[0].recoverable;
+  config('a'.repeat(64));
+  const db = new DatabaseSync(join(env.home, 'gemini.sqlite'));
+  db.exec('CREATE TABLE owners(accountId TEXT,fingerprint TEXT); CREATE TABLE objects(accountId TEXT,tool TEXT,id TEXT);'
+    + ' CREATE TABLE revisions(objectId TEXT,version TEXT)');
+  db.prepare('INSERT INTO owners VALUES (?,?)').run(row.accountId, createHash('sha256').update('a'.repeat(64)).digest('hex'));
+  db.prepare('INSERT INTO objects VALUES (?,?,?)').run(row.accountId, row.tool, canvasId);
+  try {
+    assert.equal(await canGet(), false);
+    db.prepare('INSERT INTO revisions VALUES (?,?)').run(canvasId, versionId);
+  } finally { db.close(); }
+  assert.equal(await canGet(), true);
+  const q = { action: 'recover', taskId: row.id };
+  assert.equal((await manage(q)).ok, true);
+  assert.equal(calls[0].versionId, versionId);
+  config('b'.repeat(64));
+  assert.equal(await canGet(), false);
+  assert.equal((await manage(q)).ok, false);
+  assert.equal(calls.length, 1);
+});
+
+test('registered pictures render as MCP images and never as unbounded text', async t => {
+  const { task, file, module } = fixture(t);
+  const row = task('flow.image');
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC', 'base64');
+  const f = file(row, 'example.png', 'image/png', bytes);
+  const show = () => module.tools[1].call({ action: 'preview', taskId: row.id });
+  const { content } = await show();
+  assert.equal(content[1].type, 'image');
+  assert.equal(content[1].data, bytes.toString('base64'));
+  assert.doesNotMatch(content[0].text, /base64|path/);
+  bytes[30] ^= 1;
+  writeFileSync(f.path, bytes);
+  assert.equal((await show()).isError, true);
 });
 
 test('bounded preview, explicit selection, exclusive filenames, mixed batch, restricted destinations', async t => {
