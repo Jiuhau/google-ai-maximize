@@ -82,16 +82,24 @@ const slides = {
   pptx: { 'slides.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation' },
 };
 
-function checkStudy(bytes, kind) {
+function checkStudy(bytes, kind, allowLegacyMultiSelect) {
   const data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   const filled = value => typeof value === 'string' && value.trim();
   const quiz = kind === 'quiz';
   const items = quiz ? data?.questions : data?.cards;
-  if (!Array.isArray(items) || !items.length || !items.every(item => quiz
-    ? filled(item?.question) && Array.isArray(item.answerOptions) && item.answerOptions.length >= 2
-      && item.answerOptions.every(option => filled(option?.text) && typeof option.isCorrect === 'boolean')
-      && item.answerOptions.some(option => option.isCorrect)
-    : filled(item?.front) && filled(item.back))) throw Error();
+  if (!Array.isArray(items) || !items.length) throw Error();
+  for (const item of items) {
+    if (!quiz) {
+      if (!filled(item?.front) || !filled(item.back)) throw Error();
+      continue;
+    }
+    if (!filled(item?.question) || !Array.isArray(item.answerOptions) || item.answerOptions.length < 2
+        || !item.answerOptions.every(option => filled(option?.text) && typeof option.isCorrect === 'boolean')) throw Error();
+    const correct = item.answerOptions.filter(option => option.isCorrect).length;
+    if (item.questionType === 'MULTIPLE_SELECT') {
+      if (!allowLegacyMultiSelect || !correct) throw Error();
+    } else if (correct !== 1) throw Error();
+  }
 }
 
 function checkTree(bytes) {
@@ -108,7 +116,9 @@ function checkTree(bytes) {
   visit(root, 0);
 }
 
-export async function collect(stage, result, writeArtifact, format = 'pdf', interactive = true, remainingBytes = Infinity) {
+export async function collect(stage, result, writeArtifact, format = 'pdf', {
+  interactive = true, remainingBytes = Infinity, allowLegacyMultiSelect = false,
+} = {}) {
   try {
     const { name, sizeBytes, mimeType, sha256 } = result.file;
     const allowed = result.kind === 'slides' ? slides[format] : products[result.kind];
@@ -119,7 +129,7 @@ export async function collect(stage, result, writeArtifact, format = 'pdf', inte
     let bytes = await boundedRead(join(stage, name), sizeBytes);
     if (bytes.length !== sizeBytes || sha256 !== undefined && createHash('sha256').update(bytes).digest('hex') !== sha256) throw Error();
     if (name === 'mind-map.json') checkTree(bytes);
-    else if (result.kind === 'quiz' || result.kind === 'flashcards') checkStudy(bytes, result.kind);
+    else if (result.kind === 'quiz' || result.kind === 'flashcards') checkStudy(bytes, result.kind, allowLegacyMultiSelect);
     else if (result.kind === 'dataTable') bytes = safeStoredTable(bytes);
     else if (identify(name, bytes, maxOutput) !== mimeType) throw Error();
     if (name === 'overview.wav') wav(bytes);

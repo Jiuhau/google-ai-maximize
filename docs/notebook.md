@@ -19,7 +19,7 @@ Notebook 使用本人订阅的独立用量。已有启用的直连账号会自�
 
 用 `notebook_manage` 的 `search` 指定 `accountId` 和 `query`，按标题片段忽略大小写搜索本人笔记本。默认取 20 本，`limit` 最多 100。先筛选再截取，`total` 是命中总数。即使只取一本，`ambiguous=true` 也要让本人从候选中选编号。后续用编号，不按名称猜。
 
-用 `favorite` 或 `unfavorite` 传 `accountId`、`notebookId` 和 `requestId` 收藏或取消。每个账号本机最多收藏 20 本，账号换绑后，新身份看不到旧收藏。`favorites` 指定账号，逐本检查归属并读取现有标题。收藏不会改云端内容。
+用 `favorite` 或 `unfavorite` 传 `accountId`、`notebookId` 和 `requestId` 收藏或取消。每个账号本机最多收藏 20 本，账号换绑后，新身份看不到旧收藏。`favorites` 指定账号，逐本检查归属并读取现有标题。已删除或找不到的本标记为 `reason=notFound`，单本失权标记为 `reason=accessDenied`，不影响其他收藏。账号整体访问被拒、登录失效或身份不符会停止查询。收藏不会改云端内容。
 
 ## 网页研究和选择导入
 
@@ -37,7 +37,7 @@ Notebook 使用本人订阅的独立用量。已有启用的直连账号会自�
 {"accountId":"example","notebookId":"example-book","sourceIds":["example-source"],"requestId":"example-table","question":"按地区列出原文中的年降雨量","outputFormat":"csv"}
 ```
 
-工具会要求逐字摘录，至少两列数据，末列为引用编号。每行各值须按顺序出现在同一句引用摘录内，不能跳过其他数字。此检查不能替代人工核实数值和对象之间的关系。成功后从 `result.artifacts` 取 UTF-8 带 BOM 的 CSV，含引号和换行的单元格会按 CSV 规则转义，疑似公式按文本保存。格式错误、没有足够引用或保存失败时任务为 `failed`，问答已完成，查看 `progress.answer`、`progress.citations`、`progress.conversationId` 和 `progress.table.code`。不要重发。旧版 Studio 的 `dataTable` 仍可用 `list` 查找并用 `get` 下载，不能再创建。
+工具会要求逐字摘录，至少两列数据，末列为引用编号。每行各值须按顺序出现在同一句引用摘录内，不能跳过其他数字。数值须连同正负号、千分位、小数等完整摘录，例如原文为 `1,200` 时不能只取 `1`。此检查不能替代人工核实数值和对象之间的关系。成功后从 `result.artifacts` 取 UTF-8 带 BOM 的 CSV，含引号和换行的单元格会按 CSV 规则转义，疑似公式按文本保存。格式错误、没有足够引用或保存失败时任务为 `failed`，问答已完成，查看 `progress.answer`、`progress.citations`、`progress.conversationId` 和 `progress.table.code`。不要重发。旧版 Studio 的 `dataTable` 仍可用 `list` 查找并用 `get` 下载，不能再创建。
 
 ## 批量导入来源
 
@@ -60,7 +60,7 @@ Notebook 使用本人订阅的独立用量。已有启用的直连账号会自�
 | `audio` | M4A 或 WAV 音频 |
 | `slides` | 默认 PDF，传 `format=pptx` 取 PowerPoint。2026-12-27 开发版实测导出的 PPTX 每页是一张完整图片，不保证文字可编辑。 |
 | `report` | Markdown 报告。用 `reportType` 选简报 `briefingDoc`（默认）、学习指南 `studyGuide`、博客 `blogPost`、概念讲解 `conceptExplanation`（自定义提示模板）或 `custom`（必须传 `instructions`）。 |
-| `quiz` | JSON 测验。查看 `questions[].question` 和选项 `answerOptions[].text`，按 `isCorrect` 核对答案。 |
+| `quiz` | JSON 测验。新生成单选题每题恰有一个正确答案。下载旧题时，只有明确标记为 `questionType=MULTIPLE_SELECT` 的多选题允许多个正确答案。查看 `questions[].question` 和选项 `answerOptions[].text`，按 `isCorrect` 核对答案。 |
 | `flashcards` | JSON 学习卡。每张 `cards[]` 有正面 `front` 和背面 `back`。 |
 | `reviseSlide` | 在原本传已就绪幻灯片的 `artifactId`、从 1 开始的 `page` 和 `instructions`，向这一页发修改提示。消耗幻灯片修改用量，返回新作品编号，按新号取 PDF 或 PPTX。效果由服务生成，不能任意编辑页中文字。 |
 | `video` | MP4 视频概览 |

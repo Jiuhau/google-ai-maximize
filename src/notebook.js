@@ -203,7 +203,10 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
         if (params.download !== false) result.artifacts = await collect(stage.stagingDir, result, (name, bytes) => {
           guard();
           return writeArtifact(name, bytes);
-        }, params.format, interactive, context.remainingBytes);
+        }, params.format, {
+          interactive, remainingBytes: context.remainingBytes,
+          allowLegacyMultiSelect: action === 'studioGet' && !context.recovering,
+        });
         delete result.file;
       }
       return { ...result, accountId };

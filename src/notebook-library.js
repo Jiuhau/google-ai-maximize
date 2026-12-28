@@ -33,8 +33,15 @@ export async function favorites(home, input, identity, run, guard) {
       try { notebooks.push(await lookup(id)); }
       catch (error) {
         guard();
-        if (!['NOT_FOUND', 'NOT_OWNER', 'NOTEBOOK_NOT_FOUND'].includes(error.code)) throw error;
-        notebooks.push({ notebookId: id, unavailable: true });
+        const missing = ['NOT_FOUND', 'NOTEBOOK_NOT_FOUND'].includes(error.code);
+        if (!missing && !['NOT_OWNER', 'PERMISSION_DENIED'].includes(error.code)) throw error;
+        if (error.code === 'PERMISSION_DENIED') {
+          // A denied book and a denied account may use the same code. Verify the pinned
+          // account can still list books before treating this as a local loss of access.
+          await run({ operation: 'list', accountId, limit: 1 });
+          guard();
+        }
+        notebooks.push({ notebookId: id, unavailable: true, reason: missing ? 'notFound' : 'accessDenied' });
       }
     }
     return { accountId, notebooks };
