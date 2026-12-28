@@ -47,7 +47,7 @@ function Get-GamRequired {
     return $after
 }
 
-function Install-GamPackages {
+function Get-GamPackageApproval {
     $missing = @(Get-GamRequired)
     if (!$missing.Count) { return }
     Write-Host '缺少或版本不符合要求的软件'
@@ -55,8 +55,17 @@ function Install-GamPackages {
     $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
     if (!$winget) { throw '未找到 winget。请先安装应用安装程序或手动安装以上软件，再重新运行。' }
     if (!(Confirm-GamPackages)) { throw '未明确同意，未安装软件。请在交互终端重新运行。' }
+    return @{ Packages = $missing; Command = $winget.Source }
+}
+
+function Install-GamPackages($Approval = (Get-GamPackageApproval)) {
+    if (!$Approval) { return }
+    $missing = @(Get-GamMissing)
+    if ($missing | Where-Object { $_ -notin $Approval.Packages }) {
+        throw '缺少的软件清单已变化，请重新运行并确认。'
+    }
     foreach ($id in $missing) {
-        & $winget.Source install --exact --id $id --source winget
+        & $Approval.Command install --exact --id $id --source winget
         if ($LASTEXITCODE -ne 0) { throw "$id 安装失败或已取消，请检查下载和安装权限后重试。" }
     }
     Update-GamPath

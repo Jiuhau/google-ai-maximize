@@ -1,4 +1,5 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿param([switch]$PackagesOnly)
+$ErrorActionPreference = 'Stop'
 $env:Path = ''
 . "$PSScriptRoot\..\scripts\setup-deps.ps1"
 function Assert-Gam([bool]$ok) { if (!$ok) { throw 'simulation assertion failed' } }
@@ -38,6 +39,48 @@ $before = $script:installed
 Install-GamPackages
 Assert-Gam ($script:installed -eq $before -and $script:refreshed)
 
+# Run just the production approval and deferred install blocks with fake boundaries.
+$setup = Get-Content -Raw -LiteralPath "$PSScriptRoot\..\scripts\setup.ps1"
+$approval = $setup.IndexOf('$deferredPackages = $null')
+$cut = $setup.IndexOf('if (!(Get-Command node.exe', $approval)
+$apply = $setup.IndexOf('        if ($deferredPackages)')
+Assert-Gam ($approval -gt 0 -and $cut -lt $setup.IndexOf('Open-GamMaintenance') -and
+    $apply -gt $setup.LastIndexOf('setup-stop.ps1') -and $setup.Contains('Install-GamPackages -Approval $deferredPackages'))
+$preflight = [scriptblock]::Create($setup.Substring($approval, $cut - $approval))
+$running = $true
+$Fix = ''
+$script:installed = 0
+$script:missing = @('Google.Chrome')
+function Get-GamMissing { $script:missing }
+function Update-GamPath {}
+function Get-Command([string]$Name, $ErrorAction) {
+    if ($script:available) { return @{ Source = 'Invoke-FakeInstall' } }
+}
+function Invoke-FakeInstall {
+    Assert-Gam ($args[3] -eq 'Google.Chrome')
+    $script:installed++
+    $script:missing = @()
+    $global:LASTEXITCODE = 0
+}
+$script:asked = 0
+function Confirm-GamPackages { $script:asked++; return $script:allow }
+$script:available = $false
+Assert-GamBlocked { & $preflight } '未找到 winget'
+Assert-Gam ($script:asked -eq 0)
+$script:available = $true
+$script:allow = $false
+Assert-GamBlocked { & $preflight } '未明确同意'
+$script:allow = $true
+. $preflight
+Assert-Gam ($script:installed -eq 0 -and $script:asked -eq 2)
+$script:missing += 'example.extra'
+Assert-GamBlocked { Install-GamPackages -Approval $deferredPackages } '清单已变化'
+Assert-Gam ($script:installed -eq 0)
+$script:missing = @('Google.Chrome')
+Install-GamPackages -Approval $deferredPackages
+Assert-Gam ($script:installed -eq 1 -and $script:asked -eq 2)
+if ($PackagesOnly) { Write-Host 'package simulation passed'; return }
+
 . "$PSScriptRoot\..\scripts\setup-lock.ps1"
 $held = Open-GamMaintenance $env:TEMP
 Assert-GamBlocked { Open-GamMaintenance $env:TEMP } '加锁'
@@ -60,7 +103,7 @@ $mock = Join-Path $env:TEMP 'simulation'
 New-Item -ItemType Directory -Path "$mock\scripts\autostart" -Force | Out-Null
 Copy-Item -LiteralPath "$PSScriptRoot\..\scripts\setup.ps1" -Destination "$mock\scripts"
 @'
-function Get-GamRequired {}
+function Get-GamPackageApproval {}
 function Install-GamPackages { $global:steps += 'packages' }
 function Test-GamNative { return $global:started }
 '@ | Set-Content -LiteralPath "$mock\scripts\setup-deps.ps1"

@@ -71,9 +71,11 @@ if ($Rollback) {
     }
     return
 }
-$deferredPackages = $false
+$deferredPackages = $null
 if ($Fix -ne 'service') {
-    if ($running) { $deferredPackages = @(Get-GamRequired).Count -gt 0 }
+    if ($running) {
+        $deferredPackages = Get-GamPackageApproval
+    }
     else { Install-GamPackages }
 }
 if (!(Get-Command node.exe -ErrorAction SilentlyContinue)) { throw '请先运行 .\install.cmd -Fix environment。' }
@@ -150,7 +152,9 @@ try {
         if ($running) { & "$PSScriptRoot\setup-stop.ps1" -Root $root }
         Assert-GamNoLogin $root
         if ($deferredPackages) {
-            Install-GamPackages
+            & $node --disable-warning=ExperimentalWarning "$source\src\setup-update.js" check
+            if ($LASTEXITCODE) { throw $busy }
+            Install-GamPackages -Approval $deferredPackages
             if ((Get-Command node.exe).Source -ne $node) { throw 'Node.js 路径已变化，请核对自启配置。' }
             Assert-GamNoLogin $root
         }
