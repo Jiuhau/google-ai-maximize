@@ -1,6 +1,6 @@
 import { z } from 'zod/v4';
 import { localNames } from './account-names.js';
-import { loginStatus } from './login-status.js';
+import { loginMessage, loginStatus } from './login-status.js';
 import { example, recommend, routes } from './assistant-routes.js';
 
 const pools = ['gemini', 'aistudio', 'aimode', 'flowmusic', 'flow', 'notebook'];
@@ -59,8 +59,7 @@ function advice(code, state) {
   return hint + ' ' + wait;
 }
 
-function status(env, tools, pool) {
-  const { accounts } = loginStatus(env);
+function status(env, tools, pool, accounts) {
   const { tools: rows, pools: switches } = env.store.describe();
   const states = pools.filter(id => !pool || id === pool).map(id => {
     const enabled = switches.some(item => item.id === id && item.enabled);
@@ -74,7 +73,7 @@ function status(env, tools, pool) {
     }
     const next = !enabled ? '池已关闭，请本人核对池开关。'
       : !listed.length ? '没有开放的工具，请核对单项开关和池配置。'
-      : !accounts.length ? '未读到账号，用 gmax accounts 核对配置。' + login
+      : !accounts.length ? '尚未登记直连账号。' + login
       : counts.disabled === accounts.length ? '账号停用，请本人核对账号设置。'
       : counts.authorizationRequired ? '有账号尚需授权，由本人在对应页面确认。' + login
       : check;
@@ -139,15 +138,26 @@ export function makeAssistant(env) {
       const parsed = schema.safeParse(input);
       if (!parsed.success) return reply({ next: '请核对 action 和参数。recommend 必填 intent，只有 video 接受 durationSeconds。guide 可传 tool、errorCode、remoteState。' }, true);
       try {
-        const tools = new Map([...(await env.access.catalog()), ...env.queries.tools].map(t => [t.name, t]));
         const v = parsed.data;
+        // Only the explicit empty-account response permits enrollment guidance.
+        // Other empty results include unreadable settings. Never echo local diagnostics.
+        const { accounts, next } = loginStatus(env, v.accountId);
+        const local = !accounts.length && v.accountId ? loginStatus(env) : { accounts, next };
+        if (!local.accounts.length && local.next !== loginMessage()) {
+          return reply({
+            accountState: 'unreadable',
+            next: '无法读取本机账号清单或工具开关。先运行 gmax accounts 核对配置，检查数据目录读取权限、账号清单格式和重名。'
+              + '保留原文件，必要时从可信备份恢复，再查 assistant.guide 的 status。修复前不要新建账号、登录或提交任务。',
+            ...(v.action === 'recommend' && { recommendation: null }),
+          });
+        }
+        const tools = new Map([...(await env.access.catalog()), ...env.queries.tools].map(t => [t.name, t]));
         if (v.action === 'guide') return reply(guide(v, tools));
-        if (v.action === 'status') return reply(status(env, tools, v.pool));
-        const { accounts } = loginStatus(env, v.accountId);
+        if (v.action === 'status') return reply(status(env, tools, v.pool, accounts));
         const names = localNames(env.home);
         const permissions = new Map(accounts.map(a => [names.resolve(a.accountId), a.pools]));
         if (!permissions.size && v.accountId) return reply({ recommendation: null, next: '未找到指定账号，先用 gmax accounts 核对原账号，不换号。' });
-        if (!permissions.size) return reply({ recommendation: null, next: '未读到账号，请核对配置。' + login });
+        if (!permissions.size) return reply({ recommendation: null, next: '尚未登记直连账号。' + login });
         if (v.accountId) v.accountId = permissions.keys().next().value;
         return reply({ ...await recommend(env, v, tools, permissions, signal), replace, check, wait });
       } catch {
