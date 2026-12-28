@@ -19,7 +19,8 @@ function fixture(t) {
     inputSchema: z.object({ operation: z.literal('get') }), bind: q => q.accountId },
   { name: 'gemini.canvas', pool: 'gemini', inputSchema: z.object({ operation: z.literal('get') }) }]);
   const calls = [];
-  const env = { store, home, tasks: { submit(tool, input) {
+  const env = { store, home, tasks: { submit(tool, input, options) {
+    assert.equal(options, undefined);
     calls.push(input);
     return { tool, id: randomUUID(), accountId: input.accountId, input, status: 'queued' };
   } } };
@@ -102,6 +103,101 @@ test('research type spans Notebook start, status and import plus Gemini, with ex
     const exact = await search({ type: row.input.operation });
     assert.deepEqual(exact.items.map(item => item.taskId), [row.id]);
   }
+});
+
+test('table aliases require actual CSV delivery for ask and keep failed questions searchable', async t => {
+  const { task, search, store } = fixture(t);
+  const input = { question: '表格', outputFormat: 'csv' };
+  const artifacts = [{ filename: 'dataTable.csv', mimeType: 'text/csv', sizeBytes: 25 }];
+  const delivered = task('notebook.ask', input, { table: { ok: true }, artifacts });
+  task('notebook.ask', input, { table: { ok: false }, artifacts });
+  task('notebook.ask', input, { table: { ok: true } });
+  const failed = task('notebook.ask', input);
+  store.save({ ...failed, status: 'failed', result: undefined, progress: { table: { ok: false, code: 'INVALID_CSV' } } });
+  const existing = task('notebook.studio', { operation: 'get' }, { kind: 'dataTable', artifacts });
+  for (const type of ['csv', 'CSV', 'dataTable', '表格', '数据表']) {
+    const page = await search({ type });
+    assert.deepEqual(page.items.map(r => r.taskId), [existing.id, delivered.id]);
+  }
+  assert.equal((await search({ type: 'notebook.ask', status: 'failed' })).total, 1);
+  assert.equal((await search({ keyword: '表格' })).total, 4);
+});
+
+test('Studio report variants, learning products, single-slide revision and verified batch files', async t => {
+  const { task, search } = fixture(t);
+  for (const [reportType, alias] of [['studyGuide', '学习指南'], ['briefingDoc', '简报'], ['blogPost', '博客'],
+    ['conceptExplanation', '概念讲解'], ['custom', '自定义报告']]) {
+    const input = reportType === 'briefingDoc' ? {} : { reportType };
+    const row = task('notebook.studio', { operation: 'report', ...input }, { kind: 'report' });
+    for (const type of [reportType, alias]) assert.deepEqual((await search({ type })).items.map(r => r.taskId), [row.id]);
+  }
+  assert.equal((await search({ type: '报告' })).total, 5);
+  task('notebook.studio', { operation: 'quiz' }, { kind: 'quiz' });
+  task('notebook.studio', { operation: 'flashcards' }, { kind: 'flashcards' });
+  task('notebook.studio', { operation: 'reviseSlide', artifactId: 'sample-parent' }, { kind: 'slides', artifactId: 'sample-revision' });
+  const items = ['quiz', 'dataTable', 'flashcards', 'report', 'mindMap'].map((kind, i) => ({
+    kind, artifactId: 'batch-' + i, status: ['downloaded', 'downloaded', 'skipped', 'failed', 'downloaded'][i],
+    filenames: [i + 1 + '-' + kind + (i === 1 ? '.csv' : '.json')],
+  }));
+  const artifacts = items.slice(0, 2).map(({ artifactId, filenames }, i) => ({
+    artifactId, filename: filenames[0], mimeType: i ? 'text/csv' : 'application/json', sizeBytes: 42,
+  }));
+  task('notebook.studio', { operation: 'downloadAll' }, { items, artifacts, ok: false });
+  for (const [type, total] of [['测验', 2], ['quiz', 2], ['学习卡', 1], ['闪卡', 1], ['报告', 5], ['思维导图', 0],
+    ['单页修订', 1], ['幻灯片', 1], ['CSV', 1], ['表格', 1], ['批量下载', 1]]) {
+    assert.equal((await search({ type })).total, total, type);
+  }
+});
+
+test('slide revision recovery requires its own receipt even when the original has one', async t => {
+  const { task, search, manage, env, calls } = fixture(t);
+  const row = task('notebook.studio', { operation: 'reviseSlide', artifactId: 'example-parent', page: 2 },
+    { kind: 'slides', artifactId: 'example-revised' });
+  const folder = join(env.home, 'direct', 'studio-receipts');
+  mkdirSync(folder, { recursive: true });
+  const path = id => join(folder, createHash('sha256').update('["slide_deck", "example-book", "' + id + '"]').digest('hex'));
+  const proof = 'a'.repeat(128);
+  writeFileSync(path(row.input.artifactId), proof);
+  const canRecover = async () => (await search({ taskId: row.id })).items[0].recoverable;
+  const recover = () => manage({ action: 'recover', taskId: row.id });
+  assert.equal(await canRecover(), false);
+  assert.equal((await recover()).ok, false);
+  const file = path(row.result.artifactId);
+  writeFileSync(file, 'x'.repeat(128));
+  assert.equal(await canRecover(), false);
+  writeFileSync(file, proof);
+  assert.equal(await canRecover(), true);
+  renameSync(file, file + '.missing');
+  assert.equal((await recover()).ok, false);
+  assert.deepEqual(calls, []);
+  renameSync(file + '.missing', file);
+  let observed;
+  env.tasks.submit = async (tool, input, options) => {
+    observed = { input, options };
+    return { id: randomUUID(), accountId: input.accountId, tool, input, status: 'queued' };
+  };
+  assert.ok((await recover()).ok);
+  assert.deepEqual(observed.options, { requireRevisionReceipt: true, expectedKind: 'slides' });
+  assert.equal(observed.input.artifactId, row.result.artifactId);
+  assert.equal(observed.input.operation, 'get');
+  assert.ok(!('requireRevisionReceipt' in observed.input || 'expectedKind' in observed.input));
+  const strict = task('notebook.studio', { operation: 'get', artifactId: row.result.artifactId }, row.result);
+  strict.revisionGet = true;
+  env.store.save(strict);
+  const again = () => manage({ action: 'recover', taskId: strict.id });
+  observed = undefined;
+  assert.ok((await again()).ok);
+  assert.deepEqual(observed.options, { requireRevisionReceipt: true, expectedKind: 'slides' });
+  assert.equal(observed.input.artifactId, strict.input.artifactId);
+  observed = undefined;
+  env.store.save({ ...strict, result: { ...strict.result, artifactId: row.input.artifactId } });
+  assert.equal((await again()).ok, false);
+  env.store.save({ ...row, result: { ...row.result, artifactId: row.input.artifactId } });
+  assert.equal((await recover()).ok, false);
+  env.store.save(strict);
+  renameSync(file, file + '.missing');
+  assert.equal((await again()).ok, false);
+  assert.equal(observed, undefined);
 });
 
 test('turn, project, media, version and account remain scoped to the original receipt', async t => {
