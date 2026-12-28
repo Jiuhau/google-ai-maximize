@@ -249,6 +249,89 @@ test('Notebook requires a supported tier, a live unique price, and room in each 
   }
 });
 
+test('Notebook web research prices both modes from one snapshot and honors the selected mode', async t => {
+  const { env, row, recommend, assistant } = fixture(t);
+  row.estimates = [
+    { operation: 'researchFast', percent: 1.25, sufficient: true },
+    { operation: 'researchDeep', percent: 8, sufficient: true },
+  ];
+  let reads = 0;
+  for (const tool of env.store.listTools().filter(t => t.pool === 'notebook')) {
+    tool.poolQuota = async (_signal, id, noBrowser) => {
+      assert.equal(noBrowser, true);
+      reads++;
+      return [{ ...row, id: row.accountId }];
+    };
+  }
+  env.readQuota = env.queries.readQuota;
+  const input = { intent: 'research', pool: 'notebook', maxCredits: 0 };
+  const plan = (await recommend(input)).recommendation;
+  assert.equal(plan.tool, 'notebook.sources');
+  assert.equal(plan.example.operation, 'researchStart');
+  assert.equal(plan.example.mode, 'fast');
+  assert.match(plan.prerequisite, /私有/);
+  assert.deepEqual(plan.researchModes.map(r => [r.mode, r.estimatedPercent, r.eligible]),
+    [['fast', 1.25, true], ['deep', 8, true]]);
+  const deep = (await recommend({ ...input, accountId: '示例甲', mode: 'deep' })).recommendation;
+  assert.equal(deep.example.mode, 'deep');
+  assert.equal(deep.estimatedPercent, 8);
+  row.windows[1].remainingPercent = 5;
+  assert.equal((await recommend({ ...input, mode: 'deep' })).recommendation, null);
+  assert.equal((await recommend(input)).recommendation.researchModes[1].eligible, false);
+  row.estimates[0].sufficient = false;
+  row.windows[1].remainingPercent = 85;
+  assert.equal((await recommend({ ...input, mode: 'fast' })).recommendation, null);
+  assert.equal((await recommend(input)).recommendation.example.mode, 'deep');
+  assert.equal(reads, 6);
+  row.estimates = [];
+  assert.equal((await recommend(input)).recommendation, null);
+  assert.equal((await assistant.call({ action: 'recommend', intent: 'research', mode: 'fast', pool: 'gemini' })).isError, true);
+  assert.deepEqual(env.store.list(), []);
+});
+
+test('analysis routes separate local file uploads from an existing notebook', async t => {
+  const { recommend, capability, env, assistant } = fixture(t);
+  const input = { intent: 'analyze', source: 'file', maxCredits: 0 };
+  capability.supportedOperations['gemini.analyze'] = ['analyze'];
+  const direct = (await recommend(input)).recommendation;
+  assert.equal(direct.tool, 'gemini.analyze');
+  assert.equal(direct.example.inputRefs.length, 1);
+  delete capability.supportedOperations['gemini.analyze'];
+  const studio = (await recommend(input)).recommendation;
+  assert.equal(studio.tool, 'aistudio.generate');
+  assert.equal(studio.example.webSearch, false);
+  assert.match(studio.why, /Drive/);
+  const book = (await recommend({ intent: 'analyze', source: 'notebook' })).recommendation;
+  assert.equal(book.tool, 'notebook.ask');
+  assert.equal(book.estimatedPercent, 2);
+  assert.equal((await assistant.call({ action: 'recommend', ...input, pool: 'notebook' })).isError, true);
+  env.store.setEnabled('pool', 'notebook', false);
+  assert.equal((await recommend({ intent: 'analyze', source: 'notebook' })).recommendation, null);
+  assert.deepEqual(env.store.list(), []);
+});
+
+test('recovery distinguishes uncertain writes, import receipts and completed CSV failures', async t => {
+  const { call } = fixture(t);
+  for (const [tool, errorCode, remoteState, next] of [
+    ['aistudio.generate', 'WORKER_TIMEOUT', 'unknown', /无远端回读/],
+    ['notebook.sources', 'IMPORT_UNCONFIRMED', 'unknown', /list.*不重复导入/],
+    ['notebook.sources', 'RESEARCH_NOT_READY', 'notStarted', /researchStatus/],
+    ['notebook.ask', 'INVALID_CSV', 'completed', /progress.answer/],
+    ['notebook.ask', 'UNVERIFIED_CSV', 'completed', /progress.citations/],
+    ['notebook.ask', 'SAVE_FAILED', 'completed', /磁盘空间/],
+    ['notebook.studio', 'DOWNLOAD_FAILED', 'completed', /取件/],
+  ]) {
+    const result = await call({ action: 'guide', tool, errorCode, remoteState });
+    assert.ok(result.reason && result.owner);
+    assert.match(result.retry, /不重发/);
+    assert.match(result.next, next);
+    assert.equal(result.examples, undefined);
+  }
+  const denied = await call({ action: 'guide', errorCode: 'CONSENT_REQUIRED', remoteState: 'notStarted' });
+  assert.equal(denied.owner, '本人');
+  assert.match(denied.retry, /修正原因/);
+});
+
 test('Flow fits three and four point budgets only when duration is unspecified', async t => {
   const { recommend, row } = fixture(t);
   for (const maxCredits of [3, 4]) {
