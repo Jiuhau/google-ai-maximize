@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { z } from 'zod/v4';
-import { exportArtifacts } from '../src/artifact-library.js';
+import { assertExportDirectory, exportArtifacts } from '../src/artifact-library.js';
 import { makeHistory } from '../src/history.js';
 import { createStore } from '../src/store.js';
 import { acceptanceBinding } from '../src/gemini/access/accounts.js';
@@ -126,6 +126,80 @@ test('a restart keeps original identity, never stamps old or rebound tasks durin
   }
 });
 
+test('no continuation identifiers without execution-time proof, including search and preview selection', async t => {
+  const { task, env, search, manage, calls } = fixture(t);
+  const refs = [{ artifactId: 'hidden-artifact', versionId: 'hidden-version', mediaId: 'hidden-media' },
+    { artifactId: 'hidden-other' }];
+  const cases = [
+    ['notebook.manage', { operation: 'create' }, {}],
+    ['notebook.sources', { operation: 'researchStart' }, { researchId: 'hidden-research' }],
+    ['notebook.sources', { operation: 'researchImport' }, { sourceIds: ['hidden-source'] }],
+    ['notebook.sources', { operation: 'addText' }, { sourceId: 'hidden-source' }],
+    ['notebook.ask', {}, { conversationId: 'hidden-chat' }],
+    ['notebook.studio', { operation: 'downloadAll' }, { artifacts: refs }],
+    ['flow.video', {}, { projectId: 'hidden-project', artifacts: refs }],
+    ['flowmusic.song', {}, { clipId: 'hidden-clip' }],
+    ['aimode.search', {}, { conversationId: 'hidden-search' }],
+    ['gemini.chat', {}, { conversationId: 'hidden-chat', turnId: 'hidden-turn' }],
+    ['gemini.analyze', {}, { conversationId: 'hidden-analysis', turnId: 'hidden-turn' }],
+    ['gemini.image', {}, { imageId: 'hidden-image', artifacts: refs }],
+  ];
+  const rows = cases.map(args => task(...args));
+  const config = join(env.home, 'accounts.json');
+  const original = readFileSync(config);
+  const find = async id => (await search({ taskId: id })).items[0];
+  const withheld = async id => {
+    const summary = await find(id);
+    assert.equal(summary.taskId, id);
+    assert.deepEqual(summary.resume, {});
+    assert.equal(summary.recoverable, false);
+    assert.doesNotMatch(JSON.stringify(summary), /hidden-|example-book|fake-account/);
+    if (summary.artifacts.length) {
+      const selection = await manage({ action: 'preview', taskId: id });
+      assert.equal(selection.code, 'SELECT_INDEX');
+      assert.doesNotMatch(JSON.stringify(selection), /hidden-/);
+    }
+    assert.equal((await manage({ action: 'recover', taskId: id })).ok, false);
+  };
+  for (const row of rows) {
+    assert.match(JSON.stringify((await find(row.id)).resume), /hidden-|example-book/);
+    const old = { ...row, id: randomUUID() };
+    env.store.save(old);
+    await withheld(old.id);
+  }
+  assert.deepEqual(readFileSync(config), original);
+  writeFileSync(config, JSON.stringify({ accounts: [
+    { id: rows[0].accountId, identity: 'b'.repeat(64), enabled: true, transport: 'gemini-webapi' },
+  ] }));
+  for (const row of rows) await withheld(row.id);
+  assert.deepEqual(calls, []);
+});
+
+test('legacy Gemini ownership requires the actual object or conversation turn, never the alias alone', async t => {
+  const { env, search, task } = fixture(t);
+  const chat = { ...task('gemini.chat', {}, { conversationId: 'example-chat', turnId: 'example-turn' }), id: randomUUID() };
+  const image = { ...task('gemini.image', {}, { imageId: 'example-image' }), id: randomUUID() };
+  env.store.save(chat);
+  env.store.save(image);
+  const db = new DatabaseSync(join(env.home, 'gemini.sqlite'));
+  try {
+    db.exec('CREATE TABLE owners(accountId TEXT,fingerprint TEXT); CREATE TABLE objects(accountId TEXT,tool TEXT,id TEXT);'
+      + ' CREATE TABLE conversations(accountId TEXT,id TEXT,turnId TEXT)');
+    db.prepare('INSERT INTO owners VALUES (?,?)').run(chat.accountId, createHash('sha256').update('a'.repeat(64)).digest('hex'));
+    const query = async row => (await search({ taskId: row.id })).items[0].resume;
+    assert.deepEqual(await query(image), {});
+    db.prepare('INSERT INTO conversations VALUES (?,?,?)').run(chat.accountId, 'example-chat', 'other-turn');
+    assert.deepEqual(await query(chat), {});
+    db.prepare('UPDATE conversations SET turnId=?').run('example-turn');
+    db.prepare('INSERT INTO objects VALUES (?,?,?)').run(image.accountId, image.tool, 'example-image');
+    assert.equal((await query(chat)).expectedTurnId, 'example-turn');
+    assert.equal((await query(image)).imageId, 'example-image');
+    db.exec('DELETE FROM owners');
+    assert.deepEqual(await query(image), {});
+    assert.deepEqual(await query(chat), {});
+  } finally { db.close(); }
+});
+
 test('get requires verified operation, object, revision and original owner', async t => {
   const { task, env, search, manage, calls } = fixture(t);
   const canvasId = randomUUID(), versionId = 'example-revision';
@@ -200,6 +274,37 @@ test('bounded preview, explicit selection, exclusive filenames, mixed batch, res
     assert.equal((await copy([row.id], dir)).ok, false);
   }
   assert.equal((await copy([row.id, row.id])).ok, false);
+});
+
+test('synchronous workflow preflight rejects restricted ancestors without writing and export rechecks', async t => {
+  const { task, file, env, out, root, copy } = fixture(t);
+  const row = task();
+  file(row);
+  const check = dir => assertExportDirectory(env.home, dir);
+  assert.equal(check(out), out);
+  assert.deepEqual(readdirSync(out), []);
+  const via = join(root, 'shortcut');
+  const child = join(out, 'sub');
+  mkdirSync(child);
+  symlinkSync(out, via, 'junction');
+  const blocked = [env.home, join(env.home, 'artifacts'), join(root, 'missing'), join(via, 'sub'),
+    join(env.home, 'tasks.sqlite'), 'relative', 'https://example.invalid/', out + '/..', out + ':stream'];
+  for (const segment of ['.ssh', '.git', '.codex', 'Startup', 'User Data', 'Windows']) {
+    const dir = join(root, segment, 'nested');
+    mkdirSync(dir, { recursive: true });
+    blocked.push(dir);
+  }
+  for (const dir of blocked) {
+    assert.throws(() => check(dir), { code: 'INVALID_EXPORT_DIRECTORY' });
+    assert.equal((await copy([row.id], dir)).ok, false);
+  }
+  assert.equal(existsSync(join(root, 'missing')), false);
+  assert.equal(check(child), child);
+  const moved = join(root, 'original');
+  renameSync(out, moved);
+  symlinkSync(moved, out, 'junction');
+  assert.equal((await copy([row.id], child)).ok, false);
+  assert.deepEqual(readdirSync(join(moved, 'sub')), []);
 });
 
 test('reject swapped task, hard link, junction, size, unsafe content and false formats', async t => {

@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
+import { accessSync, constants, lstatSync, realpathSync } from 'node:fs';
 import { lstat, open, realpath, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod/v4';
-import { boundedRead, directory, identify } from './gemini/assets.js';
+import { boundedRead, identify } from './gemini/assets.js';
 import { inspectMp3, wav } from './gemini/features/media-bytes.js';
 import { secretContent, sensitivePath } from './gemini/sensitive.js';
 import { verifiedImage } from './task-images.js';
@@ -22,13 +23,15 @@ const version = v => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,256}$/.test(v) ?
 const invalid = () => { throw Error(); };
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 
-export function artifactSummary(task) {
+export function artifactSummary(task, verified = false) {
   if (task.status !== 'succeeded' || !Array.isArray(task.result?.artifacts)) return [];
   return task.result.artifacts.slice(0, 100).map((f, index) => ({
     index, sizeBytes: Number.isSafeInteger(f?.sizeBytes) ? f.sizeBytes : undefined,
     mimeType: typeof f?.mimeType === 'string' && /^[a-z]+\/[a-z0-9.+-]{1,90}$/.test(f.mimeType) ? f.mimeType : undefined,
-    artifactId: version(f?.artifactId), expectedVersionId: version(f?.versionId),
-    mediaId: task.tool.startsWith('flow.') ? version(f?.mediaId) : undefined,
+    ...(verified && {
+      artifactId: version(f?.artifactId), expectedVersionId: version(f?.versionId),
+      mediaId: task.tool.startsWith('flow.') ? version(f?.mediaId) : undefined,
+    }),
   }));
 }
 
@@ -141,8 +144,14 @@ export async function previewArtifact(env, { taskId: id, index }, signal) {
   }
 }
 
-async function target(home, dir) {
-  if (!home || !path.isAbsolute(dir) || /^[\\/]{2}/.test(dir)
+// Workflow preflight and actual writes must use the same policy. No probe file.
+export function assertExportDirectory(home, directory) {
+  try { return target(home, exportSchema.shape.directory.parse(directory)); }
+  catch { throw Object.assign(Error('请选择已有、可写且不受限的本机绝对目录。'), { code: 'INVALID_EXPORT_DIRECTORY' }); }
+}
+
+function target(home, dir) {
+  if (!home || !path.isAbsolute(home) || !path.isAbsolute(dir) || /^[\\/]{2}/.test(dir)
       || process.platform === 'win32' && !/^[a-z]:[\\/]/i.test(dir)) invalid();
   const root = path.parse(dir).root;
   const segments = dir.slice(root.length).split(/[\\/]/).filter(Boolean);
@@ -151,22 +160,27 @@ async function target(home, dir) {
   const relative = path.relative(path.resolve(home), dest);
   if (!relative || !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)
       || sensitivePath(path.join(dest, 'artifact.txt')) || sensitivePath(dest)) invalid();
-  await directory(dest);
-  if (path.relative(dest, await realpath(dest))) invalid();
+  let current = root;
+  for (const part of segments) {
+    current = path.join(current, part);
+    const info = lstatSync(current);
+    if (!info.isDirectory() || info.isSymbolicLink() || path.relative(current, realpathSync.native(current))) invalid();
+  }
+  accessSync(dest, constants.W_OK | constants.X_OK);
   return dest;
 }
 
 async function write(home, dir, stem, { bytes, ext }, signal) {
   for (let i = 0; i < 100; i++) {
     const file = path.join(dir, stem + (i ? '-' + i : '') + ext);
-    await target(home, dir);
+    assertExportDirectory(home, dir);
     signal?.throwIfAborted();
     let handle;
     try { handle = await open(file, 'wx', 0o600); }
     catch (e) { if (e.code === 'EEXIST') continue; throw e; }
     try {
       const check = async () => {
-        await target(home, dir);
+        assertExportDirectory(home, dir);
         const stat = await lstat(file, { bigint: true });
         const held = await handle.stat({ bigint: true });
         if (!stat.isFile() || stat.nlink !== 1n || stat.dev !== held.dev || stat.ino !== held.ino) invalid();
@@ -177,7 +191,7 @@ async function write(home, dir, stem, { bytes, ext }, signal) {
       return file;
     } catch (error) {
       try {
-        await target(home, dir);
+        assertExportDirectory(home, dir);
         const stat = await lstat(file, { bigint: true });
         const held = await handle.stat({ bigint: true });
         if (stat.isFile() && stat.dev === held.dev && stat.ino === held.ino) await unlink(file);
@@ -193,7 +207,7 @@ export async function exportArtifacts(env, input, signal) {
   let dir, q;
   try {
     q = exportSchema.parse(input);
-    dir = await target(env.home, q.directory);
+    dir = assertExportDirectory(env.home, q.directory);
   } catch {
     return { ok: false, items, code: 'INVALID_DESTINATION_OR_TASKS', next: '请指定已存在、非受限的本机绝对目录和 1 到 20 个不同任务号。' };
   }

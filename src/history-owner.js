@@ -37,7 +37,7 @@ export function historyOwners({ home, store, access, gemini }) {
   // A progress update, a restart or a later alias change cannot replace a stamp.
   const save = store.save;
   function observe(task) {
-    if (task.status === 'running' && task.accountId && ['notebook.studio', 'flowmusic.song', 'aimode.search'].includes(task.tool)) {
+    if (task.status === 'running' && task.accountId) {
       try {
         const prior = store.get(task.id);
         if (prior?.status === 'queued') {
@@ -51,23 +51,30 @@ export function historyOwners({ home, store, access, gemini }) {
   }
   if (save) store.save = observe;
 
-  function changed(task) {
-    if (!task.accountId) return false;
+  function verified(task, ids, key) {
+    if (!ids.accountId || ids.accountId !== task.accountId) return false;
     try {
-      if (task.tool.startsWith('gemini.')) {
-        if (!lstatSync(path.join(home, 'gemini.sqlite'), { throwIfNoEntry: false })) return false;
-        const db = localDatabase(home, 'gemini.sqlite', true);
-        try {
-          const row = db.prepare('SELECT fingerprint FROM owners WHERE accountId=?').get(task.accountId);
-          const a = account(task);
-          return !!row && (!a || row.fingerprint !== digest(a.identity));
-        } finally { db.close(); }
-      }
-      const row = receipts(false)?.prepare('SELECT stamp FROM bindings WHERE task=? AND account=?').get(task.id, task.accountId);
-      if (!row) return false;
       const a = account(task);
-      return !a || row.stamp !== binding(task, a);
-    } catch { return true; }
+      if (!a) return false;
+      const row = receipts(false)?.prepare('SELECT stamp FROM bindings WHERE task=? AND account=?').get(task.id, task.accountId);
+      if (row && row.stamp !== binding(task, a)) return false;
+      if (!task.tool.startsWith('gemini.')) return !!row;
+      // Older Gemini records can still prove identity through a locally owned
+      // conversation or object. An alias or an owner row alone is insufficient.
+      if (!lstatSync(path.join(home, 'gemini.sqlite'), { throwIfNoEntry: false })) return !!row;
+      const db = localDatabase(home, 'gemini.sqlite', true);
+      try {
+        const owner = db.prepare('SELECT fingerprint FROM owners WHERE accountId=?').get(a.id);
+        if (owner?.fingerprint !== digest(a.identity)) return false;
+        if (row) return true;
+        if (ids.conversationId && ['gemini.chat', 'gemini.analyze'].includes(task.tool)) {
+          return !!db.prepare('SELECT 1 FROM conversations WHERE accountId=? AND id=? AND turnId=?')
+            .get(a.id, ids.conversationId, ids.expectedTurnId);
+        }
+        return !!ids[key] && !!db.prepare('SELECT 1 FROM objects WHERE accountId=? AND tool=? AND id=?')
+          .get(a.id, task.tool, ids[key]);
+      } finally { db.close(); }
+    } catch { return false; }
   }
 
   function allows(task, input, key) {
@@ -90,7 +97,7 @@ export function historyOwners({ home, store, access, gemini }) {
       } finally { db.close(); }
     } catch { return false; }
   }
-  return { allows, changed, close() {
+  return { allows, verified, close() {
     if (store.save === observe) store.save = save;
     db?.close();
     db = undefined;
