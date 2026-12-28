@@ -1,6 +1,6 @@
 import { createInterface } from 'node:readline/promises';
 import { loginStatus } from './login-status.js';
-import { loginSelection } from './login-tool.js';
+import { acceptLoginHandoff, loginSelection, withLoginLock } from './login-tool.js';
 import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -30,6 +30,15 @@ export async function runLogin(args) {
     throw Error('用法为 gmax login 或 gmax login 本机账号名。密码和验证码只填在 Google 页面上。');
   }
   const home = dataHome();
+  return withLoginLock(home, async () => {
+    if (process.env.GAM_LOGIN_HANDOFF) {
+      await acceptLoginHandoff(process.env.GAM_LOGIN_HANDOFF);
+    }
+    return runLocked(home, args, interactive);
+  });
+}
+
+async function runLocked(home, args, interactive) {
   let selection = loginSelection(home, { accountId: args[0] });
   if (selection.menu) {
     if (!interactive || process.env.GAM_LOGIN_WINDOW) throw Error(selection.menu);
@@ -44,9 +53,10 @@ export async function runLogin(args) {
   }
   const { id: accountId, name } = selection;
   if (interactive) {
-    const env = { ...process.env, GAM_LOGIN_NAME: name, PYTHONUTF8: '1' };
+    const env = { ...process.env, GAM_HOME: home, GAM_LOGIN_NAME: name, PYTHONUTF8: '1' };
+    delete env.GAM_LOGIN_HANDOFF;
     for (const key of Object.keys(env)) if (/^(https?_proxy|all_proxy)$/i.test(key)) delete env[key];
-    if (existsSync(join(dataHome(), 'legacy-proxy'))) env.GAM_PROXY ||= 'http://127.0.0.1:7897';
+    if (existsSync(join(home, 'legacy-proxy'))) env.GAM_PROXY ||= 'http://127.0.0.1:7897';
     const result = spawnSync(join(root, 'direct', '.venv', 'Scripts', 'python.exe'),
       ['-I', join(root, 'direct', 'login.py'), '--', accountId], { cwd: root, env, stdio: 'inherit' });
     if (result.error) throw Error('登录组件未安装，请在项目目录运行 .\\install.cmd。');
@@ -61,7 +71,7 @@ export async function runLogin(args) {
   // Ask the limited, interactive logon task to create the console even if the caller is elevated.
   let reply;
   try {
-    const connection = await readConnection(join(dataHome(), 'connection.json'));
+    const connection = await readConnection(join(home, 'connection.json'));
     reply = await forward(connection, { jsonrpc: '2.0', id: 1, method: 'tools/call',
       params: { name: 'account.login', arguments: { accountId } } });
   } catch { /* handled below */ }
