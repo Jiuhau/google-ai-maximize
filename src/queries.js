@@ -9,6 +9,7 @@ import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { describeIssues } from './refusals.js';
 import { unfinished } from './task-state.js';
+import { notebookPrices, quotaDetails } from './quota-status.js';
 
 const maxWaitSeconds = 60; // Under the bridge's 75 s for one call and Codex's 90 s.
 // How long the pools that read a real figure are given, all told, inside one allowance query.
@@ -118,6 +119,7 @@ export function createQueries({ home, getTask, store, gemini, logins }, { pollMs
     } catch (error) { throw new McpError(ErrorCode.InvalidParams, error.message); }
     const catalog = store.describe();
     const pools = {};
+    const needsLogin = new Set();
     const notices = logins?.list(accountId) ?? [];
     for (const id of pool ? [pool] : poolIds) {
       const on = catalog.pools.find(item => item.id === id)?.enabled === true;
@@ -126,7 +128,10 @@ export function createQueries({ home, getTask, store, gemini, logins }, { pollMs
       for (const account of shown) {
         const alert = notices.find(row => row.pool === id && row.accountId === account.accountId);
         if (on && alert && account.enabled) account.loginNotice = names.show(alert);
-        if (account.reason?.startsWith('LOGIN_REQUIRED: ')) account.reason = account.reason.slice('LOGIN_REQUIRED: '.length);
+        if (account.reason?.startsWith('LOGIN_REQUIRED: ')) {
+          needsLogin.add(id + '/' + account.accountId);
+          account.reason = account.reason.slice('LOGIN_REQUIRED: '.length);
+        }
       }
       const missing = notices.filter(row => row.pool === id && row.state === 'loginRequired'
         && !shown.some(account => account.accountId === row.accountId));
@@ -139,7 +144,23 @@ export function createQueries({ home, getTask, store, gemini, logins }, { pollMs
         ...((note || !shown.length) && { note: note ?? empty }),
       };
     }
-    return content({ readAt: new Date().toISOString(), pools });
+    const now = Date.now();
+    for (const row of pools.notebook?.accounts ?? []) {
+      if (row.estimates === undefined) continue;
+      const prices = pools.notebook.enabled && row.enabled && !row.reason && !pools.notebook.note
+        && notebookPrices(row, now);
+      if (prices?.length) row.estimates = prices;
+      else delete row.estimates;
+    }
+    return { readAt: new Date(now).toISOString(), pools, insights: quotaDetails(pools, catalog, needsLogin, now) };
+  }
+
+  async function readQuota(input = {}, signal) {
+    const parsed = quotaSchema.safeParse(input);
+    if (!parsed.success) throw new McpError(ErrorCode.InvalidParams, '请核对池、账号和 noBrowser。');
+    const combined = AbortSignal.any([lifetime.signal, ...(signal ? [signal] : [])]);
+    combined.throwIfAborted();
+    return quota(parsed.data, combined);
   }
 
   const tool = (name, description, inputSchema, answer) => ({
@@ -157,6 +178,7 @@ export function createQueries({ home, getTask, store, gemini, logins }, { pollMs
   });
 
   return {
+    readQuota,
     // Added to the description of every tool that answers with a task.
     resultHint: '返回任务编号后，用查任务的工具 task.get 取结果。',
     tools: [
@@ -164,8 +186,9 @@ export function createQueries({ home, getTask, store, gemini, logins }, { pollMs
         + '可以用 waitSeconds 等任务结束；只读，不会发送、重发或取消。', taskSchema, task),
       tool('quota.status', '看剩余额度，只读，不发生成请求。Gemini 网页版和 Notebook 分别给出每个账号 5 小时和每周的剩余百分比、重置时间、观测时间和能不能用；'
         + 'Flow Music 给出每个账号现在剩多少积分、档位和最近几次发放；'
-        + 'Flow 给出每个账号剩余点数、档位和月度刷新时间（实时读取）；'
-        + 'AI Studio 和 AI Mode 没有剩余数字，只列账号是否启用、是否在歇、歇到什么时候。', quotaSchema, quota),
+        + 'Flow 给出每个账号剩余点数、档位和月度刷新时间；'
+        + 'AI Studio 和 AI Mode 没有剩余数字。insights 给出单位、来源、恢复倒计时和登录指引。',
+      quotaSchema, async (input, signal) => content(await quota(input, signal))),
     ],
     // Ends the waits, so that the service can stop.
     close() {
