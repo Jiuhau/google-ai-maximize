@@ -112,6 +112,10 @@ def validate(request):
                                       ("audio", "slides", "report", "video", "mindMap", "infographic",
                                        "dataTable", "quiz", "flashcards")):
         raise invalid()
+    if "requireRevisionReceipt" in request and (
+            action != "studioGet" or request["requireRevisionReceipt"] is not True
+            or request.get("expectedKind") != "slides"):
+        raise invalid()
     if action == "studioGet":
         identifier(request.get("artifactId"))
     if "sourceIds" in request:
