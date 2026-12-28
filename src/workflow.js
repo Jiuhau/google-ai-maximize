@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
@@ -31,6 +31,16 @@ const hints = {
   READ_FAILED: '请核对账号、开关和授权，resume 可只读重查后继续。',
   TASK_FAILED: '请查原任务详情。授权和条款由本人处理，结果不明禁止重发。',
   STORAGE: '请核对本地数据目录和权限，先按原名称查状态。',
+};
+const failures = {
+  CONSENT_REQUIRED: '条款和授权请账号本人处理，不自动重新提交。',
+  LOGIN_REQUIRED: '请本人登录原账号，先核对原任务，不自动重新提交。',
+  QUOTA_UNKNOWN: '无法核实用量，请查询原账号额度。',
+  QUOTA_EXHAUSTED: '可用额度不足，请查询重置时间。',
+  BINDING_CHANGED: hints.CHECK_ACCOUNT,
+  ACCOUNT_DISABLED: hints.CHECK_ACCOUNT,
+  ACCOUNT_BUSY: '原账号正忙，请先核对任务状态。',
+  SESSION_EXPIRED: '原账号会话过期，请本人核对登录状态。',
 };
 const response = (data, isError = false) => ({ content: [{ type: 'text', text: JSON.stringify(data) }], isError });
 const reason = err => err instanceof WorkflowError ? err.message : 'STORAGE';
@@ -98,12 +108,14 @@ export function makeWorkflow(env, { exporter } = {}) {
   function view(row) {
     const active = running.has(row.workflowId);
     const status = !active && row.status === 'running' ? 'paused' : row.status;
-    const code = row.code ?? (status === 'paused' ? 'INTERRUPTED' : undefined);
+    const interrupted = row.steps[row.index]?.exporting ? 'EXPORT_UNCERTAIN' : 'INTERRUPTED';
+    const code = row.code ?? (status === 'paused' ? interrupted : undefined);
     const steps = row.steps.map((step, i) => {
       const { operation, approval, taskId, added, skipped, artifactId, sourceCount, path } = step;
       const summary = { operation, approval, taskId, added, skipped, artifactId: artifactId ?? step.fetchId,
         original: step.original, sourceCount, path,
         status: i < row.index ? 'done' : 'pending' };
+      if (i === row.index && step.exporting) summary.status = active ? 'exporting' : 'unknown';
       if (i === row.index && step.requestId) {
         const task = store.findRequest(step.requestId);
         summary.status = 'unknown';
@@ -112,6 +124,8 @@ export function makeWorkflow(env, { exporter } = {}) {
           summary.taskId = task.id;
           summary.status = task.status;
           summary.remoteState = task.remoteState;
+          const failure = /^([A-Z_]+):/.exec(task.error)?.[1];
+          if (Object.hasOwn(failures, failure)) summary.reason = failure;
           const id = task.progress?.artifactId ?? task.result?.artifactId;
           if (typeof id === 'string' && /^[\w-]{1,256}$/.test(id)) summary.artifactId = id;
         }
@@ -120,7 +134,7 @@ export function makeWorkflow(env, { exporter } = {}) {
     });
     return { workflowId: row.workflowId, name: row.spec.name, status, code, notebookId: row.notebookId,
       researchId: row.researchId, completed: row.index, total: steps.length, steps, updatedAt: row.updatedAt,
-      next: code ? hints[code] ?? hints.TASK_FAILED : status === 'running' ? '按名称或编号查 status，不重复提交。'
+      next: code ? failures[steps[row.index]?.reason] ?? hints[code] ?? hints.TASK_FAILED : status === 'running' ? '按名称或编号查 status，不重复提交。'
         : status === 'cancelled' ? '已停止后续步骤，已提交任务仍可能完成。' : '按 taskId 查看成品。' };
   }
 
@@ -137,7 +151,12 @@ export function makeWorkflow(env, { exporter } = {}) {
         step.exporting = true;
         save(row);
         const taskId = row.steps[row.index - 1].taskId;
-        const result = await exportArtifacts(env, { taskIds: [taskId], directory: row.spec.outputDir }, signal);
+        let result;
+        try {
+          result = await exportArtifacts(env, { taskIds: [taskId], directory: row.spec.outputDir }, signal);
+        } catch {
+          throw new WorkflowError('EXPORT_UNCERTAIN');
+        }
         signal.throwIfAborted();
         const item = result.items?.[0];
         check(result.ok && result.items.length === 1 && item.ok && item.taskId === taskId && item.path, 'EXPORT_UNCERTAIN');
@@ -200,7 +219,7 @@ export function makeWorkflow(env, { exporter } = {}) {
     entry.done = execute(row, controller.signal).catch(error => {
       if (controller.signal.aborted) return;
       row.status = 'paused';
-      row.code = reason(error);
+      row.code = row.steps[row.index]?.exporting ? 'EXPORT_UNCERTAIN' : reason(error);
       save(row);
     }).finally(() => {
       running.delete(id);

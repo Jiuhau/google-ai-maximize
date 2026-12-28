@@ -62,14 +62,14 @@ function setup(t, sdk = false) {
   const tasks = createTasks(store, home, gemini, onboarding(home, store));
   const env = { home, tasks, store, gemini };
   const services = [];
-  function client() {
-    const instance = makeWorkflow(env, { exporter: existsSync(join(import.meta.dirname, '../src/artifact-library.js'))
+  function client(exporter) {
+    const instance = makeWorkflow(env, { exporter: exporter ?? (existsSync(join(import.meta.dirname, '../src/artifact-library.js'))
       ? undefined : (_, { taskIds: [taskId], directory }) => {
         const [artifact] = store.get(taskId).result.artifacts;
         const path = join(directory, artifact.filename);
         copyFileSync(artifact.path, path);
         return { ok: true, items: [{ taskId, ok: true, path }] };
-      } });
+      }) });
     services.push(instance);
     const [tool] = instance.tools;
     assert.equal(z.toJSONSchema(tool.inputSchema, { io: 'input' }).type, 'object');
@@ -210,6 +210,43 @@ for (const operation of ['list', 'researchStatus', 'report']) {
     }
   });
 }
+
+test('unknown generation cannot be repeated or converted into a download', { timeout: 8000 }, async t => {
+  const { client, store } = setup(t);
+  const tool = store.getTool('notebook.studio');
+  let calls = 0;
+  tool.execute = (input, context) => {
+    calls++;
+    context.onProgress({ accountId: input.accountId, notebookId: input.notebookId, artifactId: 'example' });
+    throw Object.assign(Error('CONSENT_REQUIRED: PRIVATE'), { statusCode: 503, remoteState: 'unknown' });
+  };
+  const { call } = client();
+  await call(start);
+  assert.equal((await finish(call)).status, 'paused');
+  await call(resume);
+  const row = await finish(call);
+  assert.equal(row.steps.at(-1).remoteState, 'unknown');
+  assert.equal(row.steps.at(-1).reason, 'CONSENT_REQUIRED');
+  assert.doesNotMatch(JSON.stringify(row), /PRIVATE/);
+  assert.equal(calls, 1);
+});
+
+test('uncertain local export blocks another copy and every later generation', { timeout: 8000 }, async t => {
+  const { client, outputDir, requests } = setup(t);
+  let exports = 0;
+  const exporter = async () => { exports++; throw Error('PRIVATE'); };
+  const { call, close } = client(exporter);
+  await call({ ...start, outputs: ['report', 'video'], outputDir });
+  assert.equal((await finish(call)).code, 'EXPORT_UNCERTAIN');
+  await close();
+  const other = client(exporter);
+  await other.call(resume);
+  const result = await finish(other.call);
+  assert.equal(result.code, 'EXPORT_UNCERTAIN');
+  assert.equal(exports, 1);
+  assert.equal(result.steps[2].status, 'unknown');
+  assert.deepEqual(requests.map(req => req.operation), ['list', 'report']);
+});
 
 test('new book, duplicate sources, research receipts, real scheduler, SDK and simulated HTTP, three exports',
   { timeout: 180000, skip: !existsSync(python) && 'Set GAM_DIRECT_PYTHON' }, async t => {
