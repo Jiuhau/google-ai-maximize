@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import { once } from 'node:events';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { makeHistory } from '../src/history.js';
+import { createMcpHandler } from '../src/mcp.js';
+import { onboarding } from '../src/login-tool.js';
+import { createNotebookTools } from '../src/notebook.js';
+import { createStore } from '../src/store.js';
+import { createTasks } from '../src/tasks.js';
+
+const python = process.env.GAM_DIRECT_PYTHON || join(import.meta.dirname, '../direct/.venv/Scripts/python.exe');
+
+test('MCP history → same Notebook get → SDK with simulated HTTP → preview and export',
+  { skip: !existsSync(python), timeout: 60000 }, async t => {
+    const root = mkdtempSync(join(tmpdir(), 'history-test-'));
+    const home = mkdtempSync(join(root, 'home-'));
+    const accountId = 'fake-b';
+    writeFileSync(join(home, 'accounts.json'), JSON.stringify({ accounts: [
+      { id: accountId, displayName: '示例乙', identity: 'b'.repeat(64), enabled: true, transport: 'gemini-webapi' },
+    ] }));
+    const gemini = { dedicated: () => true, occupy: (_, run) => run() };
+    const calls = [];
+    const tools = createNotebookTools(home, gemini, { spawnProcess(exe, args, opts) {
+      assert.deepEqual(args.slice(0, 2), ['-I', '-B']);
+      assert.match(args[2], /notebook_worker\.py$/);
+      const child = spawn(exe, ['-I', '-B', args[2].replace(/worker\.py$/, 'e2e.py'), 'normal'], opts);
+      const end = child.stdin.end.bind(child.stdin);
+      child.stdin.end = (line, ...rest) => {
+        calls.push(JSON.parse(line));
+        return end(line, ...rest);
+      };
+      return child;
+    } });
+    const store = createStore(join(home, 'test.sqlite'), tools);
+    const tasks = createTasks(store, home, gemini, onboarding(home, store));
+    const queries = makeHistory({ home, store, tasks });
+    const handler = createMcpHandler({ ...tasks, listTools: async () => [], queries });
+    const server = http.createServer(async (req, res) => {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      await handler(req, res, JSON.parse(body));
+    });
+    t.after(() => {
+      server.close();
+      server.closeAllConnections();
+      queries.close();
+      tasks.close();
+      store.close();
+      rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    async function rpc(method, params) {
+      const response = await fetch('http://127.0.0.1:' + server.address().port, { method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+      const { result, error } = await response.json();
+      assert.equal(error, undefined);
+      return result;
+    }
+    async function call(name, input) {
+      const r = await rpc('tools/call', { name, arguments: input });
+      assert.ok(!r.isError, r.content[0].text);
+      return JSON.parse(r.content[0].text);
+    }
+    const names = (await rpc('tools/list', {})).tools.map(t => t.name);
+    assert.ok(names.includes('task.search') && names.includes('artifact.manage'));
+    const id = randomUUID();
+    const notebookId = 'test-book';
+    const artifactId = 'deck';
+    const createdAt = new Date().toISOString();
+    const record = { id, tool: 'notebook.studio', accountId, status: 'failed', remoteState: 'completed', createdAt,
+      input: { accountId, operation: 'slides', notebookId, instructions: '示例秘密' },
+      progress: { accountId, notebookId, artifactId, ready: true } };
+    store.save({ ...record, status: 'queued' });
+    store.save({ ...record, status: 'running' });
+    store.save(record);
+    const found = await call('task.search', { keyword: '示例', type: '幻灯片', account: '示例乙', status: 'completed' });
+    assert.equal(found.total, 1);
+    assert.equal(found.items[0].recoverable, true);
+    assert.doesNotMatch(JSON.stringify(found), /秘密/);
+    assert.deepEqual(found.items[0].resume, { accountId, notebookId, artifactId });
+    const get = { action: 'recover', taskId: id, requestId: 'example-fetch' };
+    const { taskId } = await call('artifact.manage', get);
+    assert.equal((await call('artifact.manage', get)).taskId, taskId);
+    let row;
+    do {
+      await delay(30);
+      row = tasks.getTask(taskId);
+    } while (['queued', 'running'].includes(row.status));
+    assert.equal(row.status, 'succeeded', row.error);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].action, 'studioGet');
+    assert.equal(calls[0].accountId, accountId);
+    assert.equal(calls[0].notebookId, notebookId);
+    assert.equal(calls[0].artifactId, artifactId);
+    const preview = await call('artifact.manage', { action: 'preview', taskId });
+    assert.equal(preview.mimeType, 'application/pdf');
+    assert.equal(preview.metadataOnly, true);
+    const result = await call('artifact.manage', { action: 'export', taskIds: [taskId], directory: root });
+    assert.ok(existsSync(result.items[0].path));
+    writeFileSync(join(home, 'accounts.json'), JSON.stringify({ accounts: [
+      { id: accountId, identity: 'c'.repeat(64), enabled: true, transport: 'gemini-webapi' },
+    ] }));
+    assert.equal((await call('task.search', { taskId: id })).items[0].recoverable, false);
+    const denied = await rpc('tools/call', { name: 'artifact.manage', arguments: { ...get, requestId: 'other' } });
+    assert.equal(denied.isError, true);
+    assert.equal(calls.length, 1);
+  });
