@@ -1,79 +1,108 @@
-**简体中文** | [English](README.en.md)
+<div align="center">
 
 # Google AI Maximize
 
-在 Windows 上，让 AI 客户端通过 MCP 使用你自己的 Google 订阅。可以聊天、搜索、分析文件、做调研，也能生成图片、视频和音乐。仅供本机个人使用。Gemini 网页直连依赖单独安装的 Gemini-API（AGPL-3.0），网页变动可能影响可用性。
+通过 Windows 本地服务，让 AI 客户端和命令行使用个人 Google AI Pro 或 Ultra 订阅。
 
-## 第一次用，照着说
+[![MIT License](https://img.shields.io/badge/license-MIT-blue)](LICENSE) ![Windows](https://img.shields.io/badge/platform-Windows-0078D4) ![MCP](https://img.shields.io/badge/protocol-MCP-555555)
 
-在能操作本机的 AI 客户端里依次说下面的话。使用指南已内置，无需另装，也不用记工具名。
+<strong>简体中文</strong> · <a href="README.en.md">English</a> · <a href="README.ja.md">日本語</a>
 
-| 步骤 | 可以直接对 AI 说 | 怎么知道完成了 |
+</div>
+
+## 核心能力
+
+每个服务池独立管理账号和额度。AI 客户端通过模型上下文协议（MCP）调用工具，终端使用 `gmax`。
+
+| 服务池 | 支持能力 | 额度与限制 |
 | --- | --- | --- |
-| 1. 安装 | 帮我安装 GitHub 上 Jiuhau/google-ai-maximize 的 MCP，接到我现在用的客户端。缺软件先告诉我。 | 安装器报告服务启动和客户端登记结果。完全退出并重新打开客户端。 |
-| 2. 确认连通 | 用 Google AI Maximize 在本机回显“已连通”，先不登录。 | AI 通过工具取回“已连通”。这一步不消耗订阅额度。 |
-| 3. 明确登录 | 帮我登录 Google AI Maximize。 | 多个账号先选一个。按登录窗口提示操作，密码和验证码只填在 Google 页面，条款由你本人决定。 |
-| 4. 看六个池 | 用 Google AI Maximize 查登录状态和六个额度池。哪些现在能用，哪些还需授权？查不到的标明未知。 | 逐项看 Gemini、AI Studio、AI Mode、Flow Music、Flow、Notebook。只需处理这次要用的池。 |
-| 5. 第一单 | 用 Google AI Maximize 的 Gemini 用一句话介绍月球，等到回答后再告诉我。 | 这次会用订阅额度。看到实际回答才算取到结果。 |
-| 6. 换个会话找回 | 用 Google AI Maximize 从本机历史找回上次介绍月球的回答。有多条先让我选，不要重新生成。 | 在同一台电脑、同一服务的新对话里取回原任务。找图片也可以说“找上周做的海报，先给我预览”。 |
+| [Gemini](docs/direct-sdk.md) | 对话、搜索、文件分析、深度调研、媒体生成、画布、学习材料、多步任务和提醒 | 可查 5 小时和每周剩余比例及重置时间。工具另有每日上限。 |
+| [AI Studio](docs/aistudio.md) | 文本、图片、视频、语音合成、音乐和转写 | 网页每日额度，剩余量未知 |
+| [AI Mode](docs/aimode.md) | Google 搜索问答、来源链接、读取已有对话 | 网页限制，剩余次数未知 |
+| [Flow Music](docs/flowmusic.md) | 生成、改编、延长、局部替换、分轨和取回 | 可查音乐积分、订阅档位和近期发放记录 |
+| [Flow](docs/flow.md) | 图片生成、视频生成、编辑、延长和放大 | 可查点数、档位和月度刷新时间。图片另有每日额度。 |
+| [Notebook](docs/notebook.md) | 笔记本和来源管理、研究、引用问答和学习材料 | 独立的 5 小时和每周额度，可查剩余比例及重置时间 |
 
-已安装的新会话可以直接说 **「请用 Google AI Maximize 看看我能做什么。我要做一份带图的报告，推荐合适的方式，先说清要用哪些额度，等我确认再做。」**
+实际可用性取决于账号、工具开关、授权和额度。各操作的验证记录和已知限制见[功能覆盖表](docs/coverage.md)。
 
-## 安装
+<a name="第一次用照着说"></a>
 
-也可以在普通 PowerShell 里运行下面一行。它会执行公开仓库的安装脚本，请先确认来源可信。更新前先等任务和后台取件结束，按[更新说明](docs/release-direct.md)操作。
+## 快速开始
+
+### 1. 安装
+
+需要 Windows、Node.js 24.14 或更高版本、Python 3.13、uv 和 Google Chrome。安装器检查依赖，经本人确认后通过 winget 安装缺失项。
+
+缺少依赖时，核对清单后输入大写 `YES` 确认安装。没有 winget 时手动补齐依赖，重新打开终端并执行原命令。
+
+核对[安装脚本](install.ps1)的来源和内容后，在普通权限的 PowerShell 中执行以下命令。
 
 ```powershell
 irm https://raw.githubusercontent.com/Jiuhau/google-ai-maximize/main/install.ps1 | iex
 ```
 
-安装器检查 Node.js 24.14+、Python 3.13、uv 和 Chrome。缺软件时会列出清单，本人确认后才用 winget 安装。默认安装目录为 `%LOCALAPPDATA%\Programs\GoogleAI-Maximize`，可先设置 `GAM_INSTALL_DIR`。已有源码可在项目根目录运行 `.\install.cmd`。
+已有源码时，在项目根目录运行 `.\install.cmd`。默认安装位置为`%LOCALAPPDATA%\Programs\GoogleAI-Maximize`，可在安装前设置 `GAM_INSTALL_DIR`。更新前等待任务和后台取件结束，参阅[更新说明](docs/release-direct.md)。
 
-安装器设置 Windows 登录自启、启动本机服务，为检测到的 Claude Code、Codex、Cursor 补上缺失的 MCP 登记，并将 `gmax` 加入用户 PATH。重开客户端，在 MCP 清单里找 `google_ai_maximize`。工具以本次连接返回的清单为准。播客默认关闭。工具出现在清单里时，实际调用仍要核对登录、权限、订阅和额度。
+安装器启动本地服务，设置 Windows 登录自启，将 `gmax` 加入用户 PATH，并为检测到的 Claude Code、Codex 和 Cursor 补充缺失的 MCP 登记。其他客户端见[客户端接入](docs/stdio.md)。
 
-**连不上时**，在新开的普通终端运行 `gmax doctor`，它只检查。按提示一次只修一项。例如服务已停止用 `gmax doctor --fix service`，修复 Codex 连接用 `gmax doctor --fix codex`。改过连接后重开客户端，再试本机回显。其他客户端和手动配置见[接入说明](docs/stdio.md)。
+### 2. 验证连接
+
+完全退出并重新打开客户端，确认 MCP 列表中有 `google_ai_maximize`。通过 `test_echo` 发送 `hello`，收到相同文本即表示连通。回显在本机完成，无需登录或消耗额度。
+
+在新开的 PowerShell 中也可验证本地服务。
+
+```powershell
+gmax status
+'{"text":"hello"}' | gmax run test.echo - --wait
+```
 
 ## 登录和开通
 
-| 方式 | 在哪里输入 | 输入内容 |
-| --- | --- | --- |
-| 跟 AI 说 | Claude Code、Codex 等客户端的对话框 | 登录 |
-| 斜杠命令 | Claude Code 对话框 | `/mcp__google_ai_maximize__login` 或 `/google_ai_maximize:login` |
-| 终端命令 | 新开的 PowerShell 或 CMD | `gmax login` |
+在新开的 PowerShell 或 CMD 中运行 `gmax login`，或在客户端明确要求通过 Google AI Maximize 登录。非交互环境下，本地服务会另开普通权限的终端。
 
-Claude Code 对话框还可输入 `! gmax login`。命令遇到非交互环境会请本机服务另开普通权限的终端。Codex 请直接输入「登录」，或开终端执行 `gmax login`。Codex 的 `/mcp login` 用于服务器授权，不能代替这里的 Google 网页登录。[各客户端说明](docs/stdio.md)
+| 客户端 | 登录入口 |
+| --- | --- |
+| Claude Code | `/mcp__google_ai_maximize__login` · `/google_ai_maximize:login` · `! gmax login` |
+| Codex | 在对话框请求登录或运行 `gmax login`。`/mcp login` 仅用于服务器认证。 |
+| VS Code (Local) | `/mcp.google_ai_maximize.login` |
 
-1. 看标题为「Google AI Maximize 登录」的终端。第一行显示本机账号名和已知邮箱。完整邮箱只在本机终端显示，MCP 返回部分遮挡的邮箱提示。程序先自动检查登录，同一个账号仍然有效就直接显示结果，无需操作。
-2. 只差 Flow Music 时只打开它的页面。点「用 Google 登录」，选择上面这个号，亲自确认条款和授权。领取订阅积分需要同意查看 Google One 会员及福利状态。若终端提示暂时读不到 Google 邮箱，先检查网络，再运行 `gmax login`，无需重复输入密码。
-3. 第一次使用或 Google 登录过期时，在专用 Chrome 的 Gemini 标签页登录有 Google AI Pro 或 Ultra 订阅的 Google 账号。密码和验证码只填在 Google 页面上。要用 Flow Music 再切到对应标签页，选择同一个账号授权。
-4. **这个窗口别关，关掉 Chrome 后会自动继续。** 若中途关掉登录终端，本次启动的专用浏览器会一起退出，重新运行 `gmax login` 即可。首次默认的本机账号名是 personal。新增账号可用 `gmax login work`。
-5. 若出现 AI Studio 条款，阅读原文后本人同意才输入 `yes`，直接回车跳过。登录结束看各池状态和下一步。新直连账号无需逐项登记验收。已有旧账号沿用原有范围，见[旧配置说明](docs/direct-accounts.md)。
+1. 多账号时按序号选择。非交互调用只列出账号，须明确指定。登录终端显示本机账号名和已知邮箱，MCP 仅返回遮挡后的邮箱。有效会话会自动复用。
 
-多账号时，运行 `gmax login` 可按序号选择。列表显示本机名、打码邮箱（没有时显示未登记）和上次登录检查结果。非交互调用只列清单，不替你选。用 `gmax accounts` 查看原 ID，再用 `gmax alias Example_A 示例甲` 设置或更换中文名（把 Example_A 换成清单里的原 ID）。名称须含汉字，最多 32 字，可搭配英文字母、数字、下划线和非开头的短横线。不要使用个人信息。中文名仅保存在本机账号配置，登录后保留，原 ID、浏览器、凭据和历史任务不变。登录命令 `gmax login 示例甲`、MCP 登录提示词和工具的 `accountId` 均可使用中文名或原 ID。客户端可能保存展示的名字。
+2. 首次使用或登录过期时，在专用 Chrome 的 Gemini 标签页登录订阅账号。密码和验证码只在 Google 页面输入。
 
-没有登录就调用时会看到「还没登录 Google：跟我说「登录」，或在本机运行 gmax login」。有多个账号时命令会带上本机账号名，例如 `gmax login personal`。只有明确要求登录才打开登录窗口。可用 `gmax status` 检查服务。关闭工具用 `gmax tool gemini.chat off`，关闭整个池用 `gmax pool flow off`，换成 `on` 恢复。
+3. 使用 Flow Music 时，选择“用 Google 登录”，用同一账号确认条款和授权。领取积分需要允许查看 Google One 会员和福利状态。仅缺这项授权时只打开 Flow Music 页面。
 
-Gemini 需确认额外扣费关闭、订阅额度有效才发送。Flow 检查点数和报价，Flow Music 检查积分。AI Studio 和 AI Mode 不提供剩余额度数字，各按原网页限制执行，AI Studio 不使用付费密钥。Agent、计划任务、Google Tasks 和首次上传等仍需相应的本人授权。
+4. 保持登录终端打开，关闭专用 Chrome 窗口后程序自动继续。提前关闭终端会同时退出本次启动的浏览器，此时重新运行 `gmax login`。
 
-[安装、更新和自启](docs/release-direct.md) · [账号与旧命令参考](docs/direct-accounts.md) · [登录和会话说明](docs/direct-sdk.md)
+5. 如出现 AI Studio 条款，阅读原文并同意后输入 `yes`，直接按 Enter 跳过。检查各池状态和下一步提示。新直连账号自动开通符合条件的服务，旧账号沿用原有范围。
 
-## 用 MCP
+### 多账号管理
 
-安装器登记的 stdio 连接使用下划线工具名。直连 HTTP 的工具名使用点号，例如 `assistant.guide`。服务名是 `google_ai_maximize`。下表供想核对 AI 操作的人查看。
+首次默认本机名为 `personal`。用 `gmax login work` 添加账号，用 `gmax accounts` 查看原 ID。将示例中的 `Example_A` 替换为原 ID，即可设置或更新中文别名。
 
-| 场景 | stdio 工具 | 怎么用 |
-| --- | --- | --- |
-| 连通、登录 | `test_echo`、`account_login` | 本机回显不耗额度。用户明确要求登录后才打开登录窗口。 |
-| 指南和选池 | `assistant_guide` | `status` 看状态，`guide` 查示例和报错，`recommend` 只推荐。 |
-| 查额度 | `quota_status`、`quota_estimate`、`quota_usage` | 分别看剩余、预估和本机用量记录。未知消耗不能当成零。 |
-| 提交和取件 | `gemini_chat`、`task_get` | 生成类工具返回任务 `id`，用它等待结果。也可读资源 `tasks:///<id>`。 |
-| 跨会话找回 | `task_search`、`artifact_manage` | 按主题、日期等找任务，再预览、按原记录取件或导出到你指定的已有目录。 |
-| 组合工作流 | `workflow_run` | 先看计划，明确批准写入和用量后才启动。中断后按名称查进度。 |
+```powershell
+gmax alias Example_A 示例甲
+gmax login 示例甲
+```
 
-<details>
-<summary>仅限手动接入时查看的 Codex 配置示例</summary>
+别名最多 32 个字符，须含汉字，可用英文字母、数字、下划线和非开头的短横线。登录提示和工具参数 `accountId` 均接受别名或原 ID。别名保存在本机配置中，客户端也可能记录显示名。避免使用个人信息。
 
-已有登记无需重复添加。将示例路径换成安装目录下的实际路径，自定义数据目录见[客户端接入](docs/stdio.md)。
+## 常用操作
+
+### 用 MCP
+
+安装器使用 stdio 连接，工具名用下划线。HTTP 和命令行使用点号，如 `assistant.guide`。
+
+| stdio 工具 | 用途 |
+| --- | --- |
+| `test_echo` · `account_login` | 本机回显。仅在本人明确要求时启动登录。 |
+| `assistant_guide` | 用 `status` 查状态，`guide` 查示例和错误，`recommend` 获取选池建议。 |
+| `quota_status` · `quota_estimate` · `quota_usage` | 查询余额、估算消耗和查看本机用量记录。消耗未知时不要按零计算。 |
+| `gemini_chat` · `task_get` | 提交对话后用任务 `id` 查询结果。六个池均可查，`waitSeconds` 最多 60 秒。也可读 `tasks:///<id>`。 |
+| `task_search` · `artifact_manage` | 在同一台电脑上按主题或日期找回历史任务，预览、按原记录取回或导出到指定的已有目录。 |
+| `workflow_run` | 先查看计划，明确批准写入和用量后启动。按名称或编号查进度。 |
+
+手动接入 Codex 时，可在配置中添加以下条目。已有登记时跳过。将示例路径替换为安装目录下的实际路径。
 
 ```toml
 [mcp_servers.google_ai_maximize]
@@ -81,113 +110,153 @@ command = "node"
 args = ["C:/path/to/google-ai-maximize/src/stdio.js"]
 ```
 
-</details>
+### 命令行
 
-## 用命令行
-
-安装后在任意目录新开终端，运行 `gmax` 或 `gmax --help` 看步骤。PowerShell 示例见下方，最后一行只在本机回显。
+在任意目录运行 `gmax` 或 `gmax --help` 查看帮助。以下命令分别列出可用工具、查询视频参数、查看任务和等待指定结果。将 `TASK_ID` 替换为实际任务编号。
 
 ```powershell
 gmax tools --available
 gmax help gemini.video
 gmax list
-'{"text":"hello"}' | gmax run test.echo - --wait
+gmax get TASK_ID --wait
 ```
 
-用 `gmax get <任务号> --wait` 等结果。每个新请求换一个 `requestId`，同一请求沿用原编号。编码、参数文件、等待和常见报错见[命令行上手](docs/cli-quickstart.md)，全部字段见[字段表](docs/cli-tools.md)。
+每个新请求使用新的 `requestId`，同一请求沿用原编号。首次调用可使用 `gemini_chat` 的 `new` 操作提交简短问题，确认实际回答。该操作消耗订阅额度。
 
-## 能力
+关闭工具或服务池时使用以下命令，将 `off` 改为 `on` 可恢复。
 
-以下能力表使用 HTTP 和命令行名称。Gemini 工具名前缀 `gemini.`，用 `operation` 字段选操作。下表是订阅直连账号实现的部分，当前能调什么以 `gmax tools --available` 为准。每个操作最后一次真实验证的日期、账号档位和已知缺口见[功能覆盖表](docs/coverage.md)。
+```powershell
+gmax tool gemini.chat off
+gmax pool flow off
+```
 
-| 工具 | 直连操作 | 交付物和限制 |
+## 排障与恢复
+
+先运行 `gmax doctor` 进行只读检查。根据结果逐项修复，修改连接后重启客户端并重新测试回显。
+
+| 现象 | 处理 |
+| --- | --- |
+| 服务停止 | `gmax doctor --fix service` |
+| 客户端登记缺失或路径失效 | `gmax doctor --fix claude` · `gmax doctor --fix codex` · `gmax doctor --fix cursor` |
+| `LOGIN_REQUIRED` | 运行 `gmax login`，多账号时指定本机名，如 `gmax login personal`。 |
+| `GOOGLE_EMAIL_UNAVAILABLE` | 检查网络后重新运行 `gmax login`，无需重复输入密码。 |
+| `failed` | 读取 `error` 中的错误码和服务消息。 [错误码](docs/runtime.md#失败错误码) |
+| `interrupted` · `remoteState: unknown` | 用 `gmax pending` 查看后台只读核对和取回进度。避免更换 `requestId` 重发。 [未决提交](docs/accounts.md#未决提交) |
+
+Gemini 换号重试默认关闭。启用后，仅在 Google 明确结束本轮且未提供成品时，新建请求可换号重试一次。 [重试规则](docs/accounts.md#没生成出来就换号重做)
+
+Gemini 对话可能保留在网页历史中。`gmax cleanup` 默认只列出本服务创建的对话。指定范围并加 `--apply` 才会删除。自动清理默认关闭，启用后在任务完成、成品取回后延时删除，默认延时 24 小时。 [清理规则](docs/cleanup.md#自动清理)
+
+在源码根目录查看两项设置的状态。
+
+```powershell
+node src/accounts-cli.js failover-status
+node src/accounts-cli.js autoclean-status
+```
+
+## 服务与操作限制
+
+### Gemini
+
+以下工具使用 `gemini.` 前缀，通过 `operation` 选择操作。发送前检查订阅额度和额外扣费设置，仅在额度有效且额外扣费关闭时发送。
+
+| 工具 | 操作 | 结果与限制 |
 | --- | --- | --- |
-| 对话 `chat` | `new`、`continue` | 文本，保存会话和轮次；可[选模型](docs/direct-sdk.md#选模型) |
-| 联网查询 `search` | `search` | 回答和来源链接；域名、日期、数量只写进提示词，不保证。[说明](docs/direct-find.md) |
-| 文件分析 `analyze` | `analyze`、`followUp` | 最多 10 个文件：TXT、PDF、图片、DOCX、PPTX、代码和文本、音视频。[说明](docs/direct-find.md) |
-| 深度调研 `research` | `run`、`followUp`、`status`、`get` | 报告正文和来源；分步审阅计划、取消、导出不支持。[说明](docs/direct-research.md) |
-| 图片 `image` | `generate`、`edit`、`blend`、`get` | 每次一张，可选宽高比和 1K / 2K；`edit`、`blend` 的素材要先导入。[说明](docs/direct-media.md) |
-| 画布 `canvas` | `create`、`get` | 源码或文档；编辑和版本列表不支持。[说明](docs/direct-media.md) |
-| 幻灯片 `slides` | `create`、`get` | 画布源码，不是 PPTX 或 PDF。[说明](docs/direct-media.md) |
-| 视频 `video` | `generate`、`get` | MP4，10 或 15 秒，可附参考图；编辑和 GIF 不支持。[说明](docs/direct-av.md) |
-| 音乐 `music` | `song`、`instrumental`、`get` | MP3，可选短版或标准。[说明](docs/direct-av.md) |
-| 学习 `learning` | `storybook`、`quiz`、`flashcards`、`get` | 故事页、题目、卡片。[说明](docs/direct-learning.md) |
-| 播客 `podcast` | `generate`、`get` | **暂时关闭**（Google 端持续失败），[原因和重开命令](docs/direct-tasks.md#播客) |
-| 多步任务 `agent` | `start`、`status`、`get` | 只查询和整理信息；`start` 需[本地授权](docs/consent.md)。[说明](docs/direct-tasks.md) |
-| 云端计划 `schedule` | `create`、`list`、`get`、`update`、`pause`、`resume`、`delete` | 只做提醒，单次或按小时/天/周/月/年重复；写操作需[本地授权](docs/consent.md)。[说明](docs/direct-tasks.md) |
+| chat | new, continue | 文本，保留会话和轮次。 [模型选择](docs/direct-sdk.md#选模型) |
+| search | search | 回答和来源链接。域名、日期和数量仅作为提示。 |
+| analyze | analyze, followUp | 最多 10 个文件，支持 TXT、PDF、图片、DOCX、PPTX、代码、音视频。 |
+| research | run, followUp, status, get | 报告和来源。暂不支持分步审阅计划、取消和导出。 |
+| image | generate, edit, blend, get | 每次一张，可选比例和 1K / 2K。编辑和融合前先导入素材。 |
+| canvas | create, get | 源码或文档。暂不支持编辑和版本列表。 |
+| slides | create, get | 输出画布源码，暂不支持 PPTX 和 PDF。 |
+| video | generate, get | 10 或 15 秒 MP4，可附参考图。暂不支持编辑和 GIF。 |
+| music | song, instrumental, get | 短版或标准版 MP3。 |
+| learning | storybook, quiz, flashcards, get | 故事页、测验和学习卡片。 |
+| podcast | generate, get | 因 Google 端持续失败暂时关闭。 [说明](docs/direct-tasks.md#播客) |
+| agent | start, status, get | 仅查询和整理信息。启动需本地授权。 |
+| schedule | create, list, get, update, pause, resume, delete | 仅提醒，单次或按小时、天、周、月、年重复。写入需本地授权。 |
 
-第二个池是 AI Studio。
+### AI Studio
 
-| 工具 | 交付物和限制 |
+使用网页订阅额度，无需付费密钥。首次上传声明须由本人在单独的开通命令中确认。
+
+| 工具 | 结果与限制 |
 | --- | --- |
-| AI Studio 文字生成 `aistudio.generate` | Markdown 文本，可选模型（Carbon 要 Ultra 账号）、思考档位和联网搜索；可附本机文件、可按 JSON schema 回答 |
-| AI Studio 视频 `aistudio.video` | 10 秒带声音的 MP4，可附参考图，可选比例和分辨率；本人要先开启“保存到 Google Drive” |
-| AI Studio 语音合成 `aistudio.speech` | WAV 音频，单人或两人对话，可选声音和风格，一次最多约 11 分钟 |
-| AI Studio 音乐 `aistudio.music` | MP3 歌曲或纯音乐，时长和歌词写在描述里，旧模型可以分段编曲 |
-| AI Studio 长音频转写 `aistudio.transcribe` | 文字，可区分说话人，10 分钟以内默认带时间戳；一次最长 8 小时，区分说话人时 15 分钟 |
-| AI Studio 图片 `aistudio.image` | 图片文件；按文字生成，或附本机图片来改图、融合，可选模型、比例和分辨率 |
+| `aistudio.generate` | Markdown 文本，支持模型、思考档位、联网搜索、文件和 JSON schema。Carbon 需要 Ultra。 |
+| `aistudio.video` | 10 秒带声音的 MP4，可选参考图、比例和分辨率。须先开启保存到 Google Drive。 |
+| `aistudio.speech` | 单人或双人 WAV，可选声音和风格，最长约 11 分钟。 |
+| `aistudio.music` | MP3 歌曲或纯音乐。描述中指定时长和歌词，旧模型支持分段编曲。 |
+| `aistudio.transcribe` | 最长 8 小时，区分说话人时最长 15 分钟。10 分钟以内默认带时间戳。 |
+| `aistudio.image` | 文字生成、编辑和融合本地图片，可选模型、比例和分辨率。 |
 
-这些工具用订阅在 AI Studio 网页的每日额度，查不到剩余；靠程序操作网页，有账号被限制的风险。条款在登录末尾可选，上传声明由本人在单独的开通命令中确认。[说明和开通](docs/aistudio.md)
+### AI Mode 与 Flow Music
 
-第三个池是 Google 搜索的 AI Mode（`aimode.search`）：提问并返回回答和来源链接，可选模型，也能按对话标识只读取回已有对话。提问靠程序操作网页，查不到剩余次数。[说明和开通](docs/aimode.md)
+`aimode.search` 支持选择模型，返回回答和来源链接。按对话标识可只读获取已有对话。
 
-第四个池是 Flow Music（`flowmusic.song`）：用订阅送的音乐积分生成歌曲或纯音乐，存成无损 WAV，也能按编号只读取回已经生成好的，或用原曲编号和改编要求生成新版本，还能把一首已有的歌拆成人声、鼓、贝斯和其余乐器四条音轨（M4A，不扣积分）。不开网页，走普通接口；剩余积分能读到实数，一首 5 个积分，不够时发送前拒绝。本人要先在专用浏览器里用 Google 登录一次 Flow Music。[说明和开通](docs/flowmusic.md)
+`flowmusic.song` 通过 HTTP 使用独立音乐积分。生成 `create`、整曲改编 `remix`、延长 `extend` 和局部替换 `replace` 实测各需 5 积分，余额不足时拒绝发送。支持 WAV 和 M4A。按编号取回 `get` 和分轨 `stems` 不扣积分，分轨输出人声、鼓、贝斯和其他乐器四条 M4A 音轨。
 
-| 工具 | 交付物和限制 |
+### Flow
+
+视频操作提交前读取报价，超过调用方设置的点数上限时拒绝执行。
+
+| 工具 | 结果与限制 |
 | --- | --- |
-| Flow Music 音乐 `flowmusic.song` | `create` 生成、`remix` 改编本账号的整首歌、`extend` 延长、`replace` 局部替换（实测各 5 积分，WAV 或 M4A），`get` 取回、`stems` 拆音轨（均免费） |
+| `flow.video` | 3–15 秒 MP4，360p / 720p，可选模型、比例和段数。11 秒起需 Ultra。可提供参考图或指定首尾帧，无法保证锁帧。 |
+| `flow.image` | 每次一张，支持参考图、模型、14 种比例、1K / 2K 和思考等级。只用每日图片额度。 |
+| `flow.upscale` | 另存高清副本，分辨率取决于原片和订阅。1080p 通常为 0 点，4K 需 Ultra 和 50 点，以菜单报价为准。 |
+| `flow.edit` · `flow.extend` | 按文字编辑或延长本账号视频 3–10 秒，保留旧版本。 |
 
-第五个池是 Google Flow：
+### Notebook
 
-| 工具 | 交付物和限制 |
+复用已启用的直连账号。
+
+| 工具 | 操作 |
 | --- | --- |
-| Flow 视频 `flow.video` | MP4，可选模型、3–15 秒、360p / 720p、比例和段数（11 秒起要 Ultra 账号），可附参考图或指示智能体使用首帧和尾帧（不保证锁帧）；**花点数**，每次生成前读出 Flow 要收多少点，超过调用方给的上限就不批准 |
-| Flow 作图 `flow.image` | 图片文件，可附参考图，可选模型、14 种比例、1K / 2K 和思考等级；**不花点数**，走 Flow 单独的每日图片额度，一次一张 |
-| Flow 放大 `flow.upscale` | 把这个账号已经做好的视频高清重塑到更大的分辨率（1080p、4K 等，看原片大小和账号档位），另存一份不改原作品；点数由 Flow 自己在菜单里写明，到 1080p 通常 0 点，4K 是 50 点且只有 Ultra 有 |
-| Flow 改视频 `flow.edit` | 按文字说明改这个账号已经做好的一段视频；**花点数**，发送前读出 Flow 要收多少点，超过上限就不批准。Flow 给这件作品加一个新版本，老版本留在它自己的历史记录里 |
-| Flow 延长 `flow.extend` | 把这个账号已经做好的一段视频往后延长 3 到 10 秒（Flow 自己给的档）；花点和保护同上，同样是加一个新版本 |
+| `notebook.manage` | 搜索、收藏和管理笔记本。 |
+| `notebook.sources` | 快速或深度研究、批量去重导入来源、检查和同步 Drive 资料。 |
+| `notebook.ask` | 带引用问答。 |
+| `notebook.studio` | 生成和取回音频、PDF 或 PowerPoint 幻灯片、报告、视频概览、思维导图、测验、学习卡片和信息图。符合条件的中断任务可凭成品编号在后台只读续取。 |
 
-Flow 的剩余点数、订阅档和每月刷新时间能直接读到实数，stdio 的 `quota_status` 里有。生成靠程序操作网页，有账号被限制的风险。[说明和开通](docs/flow.md)
+## 安全与隐私
 
-第六个池是 [Notebook](docs/notebook.md)，复用已启用的直连账号。可搜索、收藏和管理笔记本（`notebook.manage`）、快速或深度研究、批量去重导入来源或检查和同步 Drive 资料（`notebook.sources`）、带引用问答（`notebook.ask`），以及生成和取回音频、PDF 或 PowerPoint 幻灯片、报告、视频概览、思维导图、测验、学习卡片和信息图（`notebook.studio`）。生成中断后，有成品编号的合格任务可在后台只读续取。
+仅供个人在自己的 Windows 电脑上使用。只向可信的本机客户端开放访问。
 
-另有一套网页账号（BrowserSkill 操作网页）实现，尚未通过真实账号验收，见[号池接入](docs/pool-connect.md)。
+- 项目不收集遥测数据，不向项目服务器上传凭据或 Cookie。Google 会收到请求和主动提交的文件，可能保留对话。
 
-下面列出常用的只读查询，名称按 stdio 连接书写（[说明](docs/runtime.md#在-mcp-里查任务和额度)）：
+- 直连账号使用独立 Chrome 配置，凭据由当前 Windows 用户的 DPAPI 加密。移动目录或更换用户可能影响解密。
 
-| 工具 | 作用 |
+- AI Studio、AI Mode 和 Flow 使用网页自动化，存在账号受限风险。Gemini 网页直连依赖单独安装的 Gemini-API（AGPL-3.0），网页变更可能影响可用性。
+
+- 本人须确认条款、首次上传、Agent 启动和计划任务写入等授权。创建提醒还需关联 Google Tasks。
+
+### 数据目录
+
+服务、命令行、登录、账号管理、stdio 和自启脚本共用一个数据目录，按以下顺序确定。
+
+1. 设置了 `GAM_HOME` 时使用指定目录。自定义或隔离试用时，服务、终端和客户端须使用相同值。
+
+2. 默认使用 `%LOCALAPPDATA%\Google AI Maximize Direct`。两个目录均有账号时优先使用此目录。
+
+3. 默认目录中既无 `accounts.json` 也无 `direct` 文件夹，且旧目录 `%LOCALAPPDATA%\Google AI Maximize` 有账号时，继续使用旧目录。
+
+服务不会合并或搬移目录。账号绑定、连接令牌、任务、授权记录、素材、成品和回执保存在仓库外。请保护整个目录、浏览器配置和客户端配置备份，避免分享或提交。
+
+## 文档索引
+
+以下文档以中文为主。
+
+| 主题 | 文档 |
 | --- | --- |
-| 查任务 `task_get` | 按任务编号查状态、结果、错误和产物，六个池都能查；可以最多等 60 秒 |
-| 看额度 `quota_status` | Gemini 网页版和 Notebook 各自每个账号的 5 小时和每周剩余百分比、重置时间；Flow Music 每个账号现在剩多少积分、档位和最近几次发放；Flow 每个账号的剩余点数、档位和刷新时间（当场读实数）；AI Studio 和 AI Mode 没有数字，只列账号是否在歇 |
+| 安装与接入 | [安装与更新](docs/release-direct.md) · [客户端接入](docs/stdio.md) · [命令行入门](docs/cli-quickstart.md) · [参数表](docs/cli-tools.md) |
+| 账号与任务 | [直连与旧配置](docs/direct-accounts.md) · [账号管理](docs/accounts.md) · [额度](docs/direct-quota.md) · [任务与错误](docs/runtime.md) · [历史](docs/history.md) · [工作流](docs/workflow.md) · [授权](docs/consent.md) · [素材导入](docs/assets.md) · [清理](docs/cleanup.md) |
+| Gemini | [登录与会话](docs/direct-sdk.md) · [进程适配](docs/direct-transport.md) · [搜索与分析](docs/direct-find.md) · [调研](docs/direct-research.md) · [图片与画布](docs/direct-media.md) · [音视频](docs/direct-av.md) · [学习](docs/direct-learning.md) · [任务与提醒](docs/direct-tasks.md) |
+| 其他服务 | [AI Studio](docs/aistudio.md) · [AI Mode](docs/aimode.md) · [Flow Music](docs/flowmusic.md) · [Flow](docs/flow.md) · [Notebook](docs/notebook.md) |
+| 网页账号 | [登记](docs/onboard.md) · [浏览器适配](docs/browser.md) · [号池接入](docs/pool-connect.md) · [调度与对象](docs/pool-access.md) · [对话排障](docs/chat-troubleshooting.md) · [回执核对](docs/reconcile.md) · [调研](docs/research.md) · [搜索与分析](docs/find.md) · [媒体](docs/media.md) · [画布](docs/studio.md) · [任务与计划](docs/automation.md) · [文件传输](docs/transfer.md) · [本地接口](docs/local-provider.md) |
 
-## 出错和收尾
+BrowserSkill 网页账号实现尚未通过真实账号验收。开发验证使用 `npm test`。缺少 `direct/.venv` 时跳过离线端到端脚本 `direct/e2e.mjs`，可设置 `GAM_DIRECT_PYTHON` 指向已有环境的 `python.exe`。模拟测试与真实账号验证记录分别见测试结果和功能覆盖表。
 
-- 失败的任务在 `error` 里带错误码和 Gemini 的原话，含义见[错误码](docs/runtime.md#失败错误码)。
-- Gemini 网页版池可以打开「没生成出来就换号重做」：Google 明确这一轮结束又没给成品时，新建类请求自动换个账号再做一次。默认关，`node src/accounts-cli.js failover-status` 看状态，开关和换不换的清单见[说明](docs/accounts.md#没生成出来就换号重做)。
-- 结果不明（`interrupted`、`remoteState: unknown`）时不要换 `requestId` 重发。直连账号由服务在后台只读核对、取回丢失的回复，`gmax pending` 看进展，见[未决提交](docs/accounts.md#未决提交)。
-- 调用会在 Gemini 网页历史里留下对话。`gmax cleanup` 默认只列出本服务建的对话，加 `--apply` 和范围才删除，见[清理](docs/cleanup.md)。
-- 也可以打开「自动清理网页对话」：对话上的事都办完、成品也取回本机，再过一段延时（默认 24 小时），服务自己把它从网页上删掉。默认关，`node src/accounts-cli.js autoclean-status` 看状态，开关、延时和删不删的规则见[自动清理](docs/cleanup.md#自动清理)。
+## 许可
 
-## 数据目录
-
-服务、命令行、账号管理、登录、stdio 转接器和自启守护脚本用同一条规则，只取一个目录，不合并、不搬移数据：
-
-1. 设了 `GAM_HOME`：就用它。
-2. 没设：`%LOCALAPPDATA%\Google AI Maximize Direct`（正式服务目录，新用户也用它）。
-3. 例外：正式目录里还没有账号（没有 `accounts.json`，也没有 `direct` 文件夹），而旧默认目录 `%LOCALAPPDATA%\Google AI Maximize` 里有，就继续用旧目录。
-
-两个目录都有账号时用正式目录，服务启动时会提示旧目录没有读取；要查看旧目录，把 `GAM_HOME` 指过去。想隔离试用就设一个新的 `GAM_HOME`，起服务和敲命令的窗口都要设成同一个。
-
-目录里的账号绑定、连接令牌、任务内容、授权记录、素材、成品和回执放在仓库外，不要提交或分享。无需填写密码或 Cookie。
-
-## 更多文档
-
-- [功能覆盖表](docs/coverage.md)：六个池每个工具每个操作的实现与真实验证情况
-- 直连：[账号](docs/direct-accounts.md)、[登录与进程](docs/direct-sdk.md)、[额度读取](docs/direct-quota.md)、[进程适配层](docs/direct-transport.md)
-- [AI Studio 网页额度池](docs/aistudio.md)、[AI Mode 池](docs/aimode.md)、[Flow Music 池](docs/flowmusic.md)、[Flow 池](docs/flow.md)
-- 通用：[账号与未决提交](docs/accounts.md)、[任务与错误码](docs/runtime.md)、[一次性授权](docs/consent.md)、[素材导入](docs/assets.md)
-- 网页账号：[登记](docs/onboard.md)、[浏览器适配](docs/browser.md)、[号池接入](docs/pool-connect.md)、[调度与对象](docs/pool-access.md)、[对话排障](docs/chat-troubleshooting.md)、[回执核对](docs/reconcile.md)、[调研](docs/research.md)、[搜索与分析](docs/find.md)、[媒体](docs/media.md)、[画布等](docs/studio.md)、[任务与计划](docs/automation.md)、[文件传输](docs/transfer.md)、[本地接口](docs/local-provider.md)
-
-开发验证用 `npm test`（含离线端到端脚本 `direct/e2e.mjs`，没有 `direct/.venv` 时跳过，可用 `GAM_DIRECT_PYTHON` 指向已有环境的 `python.exe`）。测试里的模拟数据不能当真实账号验收依据。项目采用 [MIT 许可证](LICENSE)。
+本项目采用 [MIT 许可证](LICENSE)。
 
 [安全与漏洞报告](SECURITY.md) · [贡献指南](CONTRIBUTING.md) · [更新日志](CHANGELOG.md)
