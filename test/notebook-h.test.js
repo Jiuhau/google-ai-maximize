@@ -1,19 +1,25 @@
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
-import { randomUUID } from 'node:crypto';
-import { createHandler } from '../src/http.js';
-import { listenLoopback } from '../src/listen.js';
 import { spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { runInNewContext } from 'node:vm';
+import { exampleInput } from '../src/cli-help.js';
+import { createHandler } from '../src/http.js';
+import { listenLoopback } from '../src/listen.js';
+import { onboarding } from '../src/login-tool.js';
+import { createMcpHandler } from '../src/mcp.js';
+import { mapPage } from '../src/notebook-map.js';
+import { attachTable } from '../src/notebook-table.js';
 import { createNotebookTools } from '../src/notebook.js';
 import { createStore } from '../src/store.js';
 import { createTasks } from '../src/tasks.js';
-import { createMcpHandler } from '../src/mcp.js';
-import { onboarding } from '../src/login-tool.js';
 
 const python = process.env.GAM_DIRECT_PYTHON || join(import.meta.dirname, '../direct/.venv/Scripts/python.exe');
 const book = { accountId: 'example', notebookId: 'test-book' };
@@ -60,7 +66,7 @@ test('Notebook MCP tasks through SDK 0.8.7 to simulated HTTP, including read-onl
     await new Promise(resolve => server.close(resolve));
   });
   async function run(name, params) {
-    const input = { ...book, ...params, requestId: 'example-' + (params.operation ?? 'ask') };
+    const input = { ...book, ...params, requestId: params.requestId ?? 'example-' + (params.operation ?? 'ask') };
     const tool = 'notebook.' + name;
     const response = await fetch('http://127.0.0.1:' + server.address().port + '/mcp', {
       method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json',
@@ -85,6 +91,12 @@ test('Notebook MCP tasks through SDK 0.8.7 to simulated HTTP, including read-onl
   assert.equal(status.status, 'completed');
   const imported = await run('sources', { operation: 'researchImport', researchId, resultIds: [status.results[0].resultId] });
   assert.deepEqual(imported.sourceIds, ['example-added']);
+  const deep = await run('sources', { operation: 'researchStart', query: 'example topic', mode: 'deep',
+    requestId: 'example-deep' });
+  const report = await run('sources', { operation: 'researchStatus', researchId: deep.researchId,
+    requestId: 'example-deep-status' });
+  assert.equal(report.report, 'example report');
+  assert.equal(report.untrusted, true);
   const revised = await run('studio', { operation: 'reviseSlide', page: 2, instructions: 'Example',
     artifactId: 'deck', format: 'pptx', waitSeconds: 3 });
   assert.equal(revised.artifactId, 'revised');
@@ -96,6 +108,254 @@ test('Notebook MCP tasks through SDK 0.8.7 to simulated HTTP, including read-onl
   const batch = await run('studio', { operation: 'downloadAll', limit: 3 });
   assert.equal(batch.downloaded, 3, JSON.stringify(batch.items));
   assert.equal(readFileSync(batch.artifacts[2].path, 'utf8'), '\ufeff"name","value"\r\n"a,b","\'=1+2"\r\n');
-  assert.deepEqual(calls, ['ask', 'researchStart', 'researchStatus', 'researchImport', 'studioReviseSlide',
+  assert.deepEqual(calls, ['ask', 'researchStart', 'researchStatus', 'researchImport',
+    'researchStart', 'researchStatus', 'studioReviseSlide',
     'studioQuiz', 'studioFlashcards', 'studioList', 'studioGet', 'studioGet', 'studioGet']);
+});
+
+function fixture(t, reply) {
+  const requests = [];
+  const api = service(t, () => {
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough() });
+    child.kill = () => child.stdout.end(() => setImmediate(() => child.emit('close')));
+    child.stdin.once('data', data => {
+      const request = JSON.parse(data);
+      requests.push(request);
+      const send = message => child.stdout.write(JSON.stringify(message) + '\n');
+      const result = reply(request, send);
+      if (result !== undefined) send({ ok: true, result });
+      child.kill();
+    });
+    return child;
+  });
+  async function finish(tool, input) {
+    const { id } = await api.tasks.submit('notebook.' + tool, input);
+    let row;
+    do { await delay(5); row = api.tasks.getTask(id); } while (['queued', 'running'].includes(row.status));
+    return row;
+  }
+  return { ...api, requests, finish };
+}
+
+test('contracts expose only supported combinations and all Notebook CLI examples validate', t => {
+  const { tools } = fixture(t, () => assert.fail());
+  for (const tool of tools) for (const name of tool.operations) {
+    tool.inputSchema.parse(exampleInput(tool.name, name));
+  }
+  const studio = tools.find(tool => tool.name === 'notebook.studio').inputSchema;
+  for (const bad of [{ operation: 'dataTable' }, { operation: 'report', reportType: 'custom' },
+    { operation: 'quiz', format: 'pdf' }, { operation: 'downloadAll', limit: 21 },
+    { operation: 'reviseSlide', artifactId: 'example', page: 0, instructions: '修改' },
+    { operation: 'get', artifactId: 'example', format: 'pdf', interactive: false }]) {
+    assert.equal(studio.safeParse({ ...book, requestId: 'example', ...bad }).success, false);
+  }
+  for (const reportType of ['briefingDoc', 'studyGuide', 'blogPost', 'conceptExplanation', 'custom']) {
+    studio.parse({ ...book, operation: 'report', requestId: 'example', reportType, instructions: '示例' });
+  }
+});
+
+test('quota projects only unique valid Google estimates without SDK internals', async t => {
+  const stamp = new Date().toISOString();
+  const item = { operation: 'ask', percent: 0.2, sufficient: false, extra: 'hidden' };
+  const f = fixture(t, () => ({ observedAt: stamp, windows: ['5h', 'week'].map(kind =>
+    ({ kind, remainingPercent: 80, resetAt: stamp })), estimates: [item, null, { ...item, operation: 'unknown' },
+    { ...item, operation: 'quiz' }, { ...item, operation: 'quiz', percent: 0 },
+    { ...item, operation: 'video', percent: 101 }, { ...item, operation: 'report', sufficient: 1 }] }));
+  const [result] = await f.tools[0].poolQuota();
+  assert.deepEqual(result.estimates, [{ operation: 'ask', percent: 0.2, sufficient: false }]);
+  assert.doesNotMatch(JSON.stringify(result), /hidden/);
+});
+
+test('title matches never resolve by guessing and local favorites do not survive account replacement', async t => {
+  const entry = { notebookId: book.notebookId, title: 'Example' };
+  const f = fixture(t, req => req.action === 'notebookList' ? { total: 2, notebooks: [entry] } : { ...entry, sources: [] });
+  const { accountId } = book;
+  const list = async () => (await f.finish('manage', { accountId, operation: 'favorites' })).result.notebooks;
+  const search = await f.finish('manage', { accountId, operation: 'search', query: 'Example', limit: 1 });
+  assert.equal(search.result.ambiguous, true);
+  assert.equal(f.requests[0].query, 'Example');
+  assert.equal((await f.finish('manage', { ...book, operation: 'favorite', requestId: 'add' })).result.favorite, true);
+  assert.deepEqual(await list(), [entry]);
+  f.bind('b');
+  assert.deepEqual(await list(), []);
+  f.bind('a');
+  assert.deepEqual(await list(), [entry]);
+  await f.finish('manage', { ...book, operation: 'unfavorite', requestId: 'remove' });
+  assert.deepEqual(await list(), []);
+});
+
+test('QNA preserves original answers and receipts when the CSV cannot be verified, never resubmits', async t => {
+  const answer = '地区,数值,引用\nEast,10,[1]';
+  const f = fixture(t, (req, send) => {
+    send({ event: 'submitted', notebookId: req.notebookId, conversationId: 'example-chat' });
+    return { notebookId: req.notebookId, conversationId: 'example-chat', answer,
+      citations: [{ sourceId: sourceIds[0], number: 1, text: 'East 100' }] };
+  });
+  const input = { ...book, question: '地区和数值', sourceIds, requestId: 'csv', outputFormat: 'csv' };
+  const task = await f.finish('ask', input);
+  assert.equal(task.status, 'failed');
+  assert.equal(task.remoteState, 'completed');
+  assert.equal(task.progress.answer, answer);
+  assert.equal(task.progress.table.ok, false);
+  assert.equal(task.progress.conversationId, 'example-chat');
+  assert.equal((await f.finish('ask', input)).id, task.id);
+  assert.equal(f.requests.length, 1);
+  assert.ok(!('outputFormat' in f.requests[0]));
+  const plain = await f.finish('ask', { ...book, requestId: 'plain', question: input.question });
+  assert.equal(plain.result.answer, answer);
+  assert.equal(f.requests[1].question, input.question);
+  assert.ok(!plain.result.table);
+});
+
+test('CSV handles quotes, multiline cells and neutralizes formula prefixes; rejects HTML and malformed rows', () => {
+  const answer = '对象,属性,引用\r\n"图""一,\n甲",\u200b＝1+2,[1]';
+  const data = { conversationId: 'example', answer, citations: [{ number: 1, text: '图"一,\n甲 \u200b＝1+2' }] };
+  let file;
+  attachTable(data, (name, bytes) => { file = bytes.toString(); return name; });
+  assert.equal(file, '\ufeff"对象","属性","引用"\r\n"图""一,\n甲","\'\u200b＝1+2","[1]"\r\n');
+  for (const bad of ['<script>alert(1)</script>', 'a,b,引用\n甲,乙', 'a,b,引用\n"甲,乙,[1]', 'a,b,引用\n甲,乙,[5]',
+    'a,b,引用\n甲,乙,[1]\n', 'a,b,引用\n"甲"乙,乙,[1]', 'a,b,引用']) {
+    const result = { answer: bad, citations: data.citations, conversationId: 'example' };
+    attachTable(result, () => assert.fail());
+    assert.equal(result.table.ok, false);
+    assert.ok(!result.artifacts);
+  }
+});
+
+test('batch skips unready entries, keeps successful files and stops on permission errors', async t => {
+  const items = ['pending', 'first', 'broken', 'next', 'denied', 'skipped'].map(artifactId => ({
+    artifactId, kind: 'report', status: artifactId === 'pending' ? 'in_progress' : 'ready',
+  }));
+  const f = fixture(t, (req, send) => {
+    if (req.action === 'studioList') return { ...book, items };
+    assert.equal(req.expectedKind, 'report');
+    if (req.artifactId === 'denied') {
+      send({ ok: false, error: { code: 'PERMISSION_DENIED', remoteState: 'notStarted' } });
+      return;
+    }
+    writeFileSync(join(req.stagingDir, 'report.md'), 'ok');
+    return { ...book, artifactId: req.artifactId, kind: 'report', status: 'ready',
+      file: { name: req.artifactId === 'broken' ? '../report.md' : 'report.md', sizeBytes: 2, mimeType: 'text/markdown' } };
+  });
+  const { result } = await f.finish('studio', { ...book, operation: 'downloadAll' });
+  assert.deepEqual(result.items.map(item => item.status), ['downloaded', 'failed', 'downloaded', 'failed', 'skipped']);
+  assert.deepEqual(result.artifacts.map(file => file.filename), ['1-report.md', '3-report.md']);
+  assert.equal(result.ok, false);
+  assert.equal(result.sizeBytes, 4);
+  assert.equal(f.requests.length, 5);
+});
+
+test('map JSON stays byte-identical; only fixed offline code can render text, fold and export all lines', async t => {
+  const hostile = '</main><script>alert("example")</script>';
+  const long = '中英文混排Example🧭'.repeat(750);
+  const bytes = Buffer.from(JSON.stringify({ name: 'Root', children: [{ name: hostile, children: [{ name: long }] }] }));
+  const f = fixture(t, req => {
+    writeFileSync(join(req.stagingDir, 'mind-map.json'), bytes);
+    return { ...book, artifactId: 'example-map', kind: 'mindMap', status: 'ready',
+      file: { name: 'mind-map.json', sizeBytes: bytes.length, mimeType: 'application/json' } };
+  });
+  const input = { ...book, operation: 'get', artifactId: 'example-map' };
+  const json = await f.finish('studio', { ...input, interactive: false });
+  assert.equal(json.result.artifacts.length, 1);
+  assert.deepEqual(readFileSync(json.result.artifacts[0].path), bytes);
+  const task = await f.finish('studio', input);
+  const html = readFileSync(task.result.artifacts[1].path, 'utf8');
+  assert.equal(html, mapPage(bytes).toString());
+  assert.ok(!html.includes(hostile));
+  assert.doesNotMatch(html, /innerHTML|https?:|<script src|eval\(/);
+  const script = html.match(/<script>([^]*?)<\/script>/)[1];
+  const hash = createHash('sha256').update(script).digest('base64');
+  assert.ok(html.includes("script-src 'sha256-" + hash + "'"));
+  const draws = [], downloads = [], details = [];
+  const ctx = { fillRect() {}, measureText: text => ({ width: text.length * 20 }), fillText: text => draws.push(text) };
+  const element = tag => {
+    const box = {
+      children: [], append(child) { this.children.push(child); }, get firstChild() { return this.children[0]; },
+      addEventListener() {}, querySelectorAll: () => details, getContext: () => ctx,
+      toBlob(callback, type) { assert.equal(type, 'image/png'); callback({}); },
+      click() { downloads.push(this.download); },
+    };
+    if (tag === 'details') details.push(box);
+    return box;
+  };
+  const main = element('main');
+  main.textContent = html.match(/<main hidden>([^<]*)<\/main>/)[1];
+  const elements = { main, '#save': {}, '#expand': {}, '#fold': {}, '#page': { value: 1 }, output: {} };
+  runInNewContext(script, { document: { createElement: element, querySelector: selector => elements[selector] },
+    atob, TextDecoder, URL: { createObjectURL: () => 'blob:example' }, setTimeout() {} });
+  elements['#fold'].onclick();
+  elements['#save'].onclick();
+  assert.deepEqual(draws, ['Root']);
+  draws.length = 0;
+  elements['#expand'].onclick();
+  elements['#save'].onclick();
+  elements['#save'].onclick();
+  assert.deepEqual(downloads, ['mind-map.png', 'mind-map-1.png', 'mind-map-2.png']);
+  assert.equal(draws.join(''), 'Root' + hostile + long);
+});
+
+for (const operation of ['quiz', 'flashcards', 'reviseSlide']) {
+  test(operation + ' resumes on the original binding with only a read of the new artifact', async t => {
+    const kind = operation === 'reviseSlide' ? 'slides' : operation;
+    const ids = { notebookId: book.notebookId, artifactId: 'example-new' };
+    const f = fixture(t, (req, send) => {
+      if (req.action === 'studioGet') return { ...ids, kind, status: 'ready' };
+      send({ event: 'submitted', ...ids });
+      send({ ok: false, error: { ...ids, code: 'NOT_READY', remoteState: 'unknown' } });
+    });
+    const input = { ...book, operation, requestId: 'example-' + operation, waitSeconds: 0, download: false,
+      ...(kind === 'slides' ? { page: 2, artifactId: 'example-old', instructions: '修订', format: 'pptx' } : { sourceIds }) };
+    const task = await f.finish('studio', input);
+    assert.equal(task.status, 'interrupted');
+    assert.equal(task.progress.artifactId, ids.artifactId);
+    f.tasks.watchPending({ everyMs: 20, delayFor: () => 0 });
+    for (let i = 0; i < 150 && f.tasks.getTask(task.id).status === 'interrupted'; i++) await delay(10);
+    const final = await f.tasks.submit('notebook.studio', input);
+    assert.equal(final.id, task.id);
+    assert.equal(final.status, 'succeeded', final.error);
+    assert.equal(f.requests.length, 2);
+    assert.deepEqual(f.requests[1], { ...book, ...ids, action: 'studioGet', waitSeconds: 0, download: false,
+      noBrowser: true, expectedKind: kind, expectedIdentity: 'a'.repeat(64),
+      ...(kind === 'slides' ? { format: 'pptx' } : { expectedSourceIds: sourceIds }) });
+  });
+}
+
+test('a fabricated row cannot borrow its number from a different record in the same cited passage', () => {
+  const row = { answer: '区域,数量,引用\nA,22,[1]', conversationId: 'example-chat',
+    citations: [{ number: 1, text: 'A 11；B 22' }] };
+  attachTable(row, () => assert.fail());
+  assert.equal(row.table.code, 'UNVERIFIED_CSV');
+});
+
+test('no partial map publication when aggregate size overflows and an empty quiz is refused', async t => {
+  const written = [];
+  const f = fixture(t, req => {
+    const quiz = req.artifactId === 'example-quiz';
+    const name = quiz ? 'quiz.json' : 'mind-map.json';
+    const bytes = Buffer.from(quiz ? '{"questions":[]}' : '{"name":"Main","children":[{"name":"Child"}]}');
+    writeFileSync(join(req.stagingDir, name), bytes);
+    return { ...book, artifactId: req.artifactId, kind: quiz ? 'quiz' : 'mindMap', status: 'ready',
+      file: { name, mimeType: 'application/json', sizeBytes: bytes.length } };
+  });
+  const studio = f.tools.find(tool => tool.name === 'notebook.studio');
+  for (const [artifactId, code] of [['example-quiz', 'DOWNLOAD_FAILED'], ['example-map', 'SIZE_LIMIT']]) {
+    await assert.rejects(studio.execute({ ...book, operation: 'get', artifactId }, {
+      accountId: book.accountId, remainingBytes: 100, writeArtifact: name => written.push(name),
+    }), { code, remoteState: 'completed' });
+  }
+  assert.deepEqual(written, []);
+});
+
+test('a batch stops if the owner changes after listing and reports every attempt', async t => {
+  const f = fixture(t, (req, send) => {
+    if (req.action === 'studioList') return { ...book, items: ['one', 'two'].map(artifactId => ({
+      artifactId, kind: 'report', status: 'ready',
+    })) };
+    f.bind('b');
+    send({ ok: false, error: { code: 'BINDING_CHANGED', remoteState: 'notStarted' } });
+  });
+  const task = await f.finish('studio', { ...book, operation: 'downloadAll' });
+  assert.equal(task.status, 'failed');
+  assert.deepEqual(task.progress.items.map(row => row.status), ['failed', 'skipped']);
+  assert.deepEqual(f.requests.map(req => req.action), ['studioList', 'studioGet']);
 });

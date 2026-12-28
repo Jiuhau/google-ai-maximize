@@ -123,7 +123,10 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
         params.download ??= true;
         if (context.noBrowser === true) params.noBrowser = true;
         if (context.expectedKind) params.expectedKind = context.expectedKind;
-        if (interactive !== undefined) params.expectedKind = 'mindMap';
+        if (interactive !== undefined) {
+          if (context.expectedKind && context.expectedKind !== 'mindMap') throw failure('INVALID_REQUEST', 'notStarted');
+          params.expectedKind = 'mindMap';
+        }
         if (context.expectedSourceIds) params.expectedSourceIds = context.expectedSourceIds;
       } else if (action !== 'studioReviseSlide') params.language = languageCode(params.language ?? 'zh_Hans');
     }
@@ -163,7 +166,12 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
       const request = { ...params, accountId, action, ...stage, expectedIdentity };
       started = true;
       const raw = await logins.track(accountId, runWorker(home, request, { signal, spawnProcess, progress, writing: writing(input) }));
-      guard();
+      try { guard(); }
+      catch (error) {
+        // A late account change cannot turn an accepted write into an unsent request.
+        if (writing(input)) throw failure('BINDING_CHANGED', 'unknown', '提交后账号或工具状态已变，请用原账号核对。', ids);
+        throw error;
+      }
       const parsed = schema.safeParse(raw);
       if (!parsed.success) throw failure('INVALID_RESPONSE', 'unknown', undefined, ids);
       const result = parsed.data;
@@ -182,11 +190,20 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
           || action === 'ask' && params.sourceIds && result.citations.some(c => !params.sourceIds.includes(c.sourceId))) {
         throw failure('INVALID_RESPONSE', 'unknown', undefined, ids);
       }
-      if (outputFormat === 'csv') attachTable(result, writeArtifact);
+      if (outputFormat === 'csv') {
+        attachTable(result, writeArtifact);
+        if (!result.table.ok) {
+          onProgress?.({ ...result, accountId, ...(submittedAt && { submittedAt }), next: result.table.message });
+          throw failure(result.table.code, 'completed', result.table.message);
+        }
+      }
       if (downloads.has(action)) {
         progress(knownIds.parse(result), { ready: result.status === 'ready' });
         if (result.status !== 'ready') throw failure('NOT_READY', 'unknown', undefined, ids);
-        if (params.download !== false) result.artifacts = await collect(stage.stagingDir, result, writeArtifact, params.format, interactive);
+        if (params.download !== false) result.artifacts = await collect(stage.stagingDir, result, (name, bytes) => {
+          guard();
+          return writeArtifact(name, bytes);
+        }, params.format, interactive, context.remainingBytes);
         delete result.file;
       }
       return { ...result, accountId };

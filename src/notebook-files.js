@@ -108,7 +108,7 @@ function checkTree(bytes) {
   visit(root, 0);
 }
 
-export async function collect(stage, result, writeArtifact, format = 'pdf', interactive = true) {
+export async function collect(stage, result, writeArtifact, format = 'pdf', interactive = true, remainingBytes = Infinity) {
   try {
     const { name, sizeBytes, mimeType, sha256 } = result.file;
     const allowed = result.kind === 'slides' ? slides[format] : products[result.kind];
@@ -125,8 +125,14 @@ export async function collect(stage, result, writeArtifact, format = 'pdf', inte
     if (name === 'overview.wav') wav(bytes);
     const files = [{ filename: name, mimeType, bytes }];
     if (interactive && result.kind === 'mindMap') files.push({ filename: 'mind-map.html', mimeType: 'text/html', bytes: mapPage(bytes) });
+    if (files.reduce((total, file) => total + file.bytes.length, 0) > remainingBytes) {
+      throw failure('SIZE_LIMIT', 'completed', '本批剩余空间不足，请按编号单独取件。', result);
+    }
     return files.map(({ filename, mimeType, bytes }) => ({
       path: writeArtifact(filename, bytes), filename, mimeType, sizeBytes: bytes.length,
     }));
-  } catch { throw failure('DOWNLOAD_FAILED', 'completed', undefined, result); }
+  } catch (error) {
+    if (['SIZE_LIMIT', 'BINDING_CHANGED', 'ACCOUNT_DISABLED'].includes(error.code)) throw error;
+    throw failure('DOWNLOAD_FAILED', 'completed', undefined, result);
+  }
 }
