@@ -278,6 +278,9 @@ export function makeWorkflow(env, { exporter } = {}) {
         return response({ code, next: hints[code] ?? hints.TASK_FAILED }, true);
       }
     } }],
+    // Maintenance must wait for the runner's finally, even after cancel/close.
+    // Paused checkpoints from an earlier process have no live runner here.
+    isBusy() { return owned.size > 0; },
     async close() {
       closed = true;
       for (const entry of owned) entry.controller.abort();
