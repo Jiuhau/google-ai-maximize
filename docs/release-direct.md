@@ -22,60 +22,39 @@ irm https://raw.githubusercontent.com/Jiuhau/google-ai-maximize/main/install.ps1
 | 日志 | 数据目录 `logs\serve.log`，超过 5 MB 时在下次启动服务前轮换到 `serve.previous.log` |
 | 端口 | 每次随机，地址和令牌写在数据目录 `connection.json` |
 
-## 安装器做了什么
+## 安装与连接
 
-1. 在线入口优先用 Git 克隆 main 或按快进方式更新，缺 Git 时用 main 的 ZIP。默认位置 `%LOCALAPPDATA%\Programs\GoogleAI-Maximize`，可通过 `GAM_INSTALL_DIR` 指定。下载后和本地安装一样调用 `.\install.cmd`。
-2. 检查前置软件。缺哪项就按提示执行相应命令，然后打开新终端重试。安装器不替用户批准其他软件的安装。
+1. 在线入口默认安装在 `%LOCALAPPDATA%\Programs\GoogleAI-Maximize`，也可用 `GAM_INSTALL_DIR` 指定独立目录。Git 安装只接受来源匹配、干净且能快进的 main，缺 Git 的新安装自动用 ZIP。两种方式都先下载到旁边的临时目录。有私有改动的开发检出请自行维护源码，再从主目录运行 `.\install.cmd`。
+2. 检查 Node.js 24.14 以上（含 npm）、Python 3.13、uv、Chrome。缺项会一起列出，输入一次大写 `YES` 后才调用 winget 逐项安装，再刷新当前 PATH、复查并继续。软件自己的许可和系统授权请本人处理。拒绝、输入重定向、无交互、下载失败或复查失败都停下，不会猜测同意。没有 winget 时按列出的软件名手动安装，重开终端重跑原命令。
+3. 取得服务使用的同一把独占锁后更新程序和锁定依赖。账号升级会在数据目录备份 `accounts.before-login-<时间>.json`。保留登录、权限、历史任务和偏好。数据目录须在程序目录之外。
+4. 加入用户 PATH，登记或复用普通权限的登录自启任务，确认本机服务有响应。安装器通过命令、用户目录或默认安装位置探测客户端，即使客户端命令暂时不可用也能检查已有配置。
+5. 向检测到的 Claude Code、Codex、Cursor 用户配置补充 `google_ai_maximize`。已有文件先备份到旁边的 `*.gam-*.bak`，仅编辑这一项。已有同名配置不自动替换。重复键、格式不明、自定义命令或指向其他有效安装时保留原样。备份可能含有其他工具的凭据，请勿分享。未检测到客户端时，可用安装器输出的 JSON 手动登记。
 
-   ```powershell
-   winget install -e --id OpenJS.NodeJS.LTS
-   winget install -e --id Python.Python.3.13
-   winget install -e --id astral-sh.uv
-   winget install -e --id Google.Chrome
-   ```
+## 只修一项
 
-3. 更新前检查排队和运行中的任务，有任务就等结束后再更新。安装器调用 `npm ci` 和 `uv sync --frozen --project direct --python 3.13`。升级旧直连账号时先在数据目录备份 `accounts.before-login-<时间>.json`，只改账号清单，保留原登记、停用状态、池和工具偏好。不会重登或搬走浏览器资料。
-4. 注册普通权限的登录自启任务 `GoogleAIMaximize`，已存在且指向本目录就沿用。启动后检查 `gmax status` 对应的本机服务。给 Claude Code 和 Codex 执行下列登记（实际传入绝对路径）。已有同名项就跳过，其他客户端按安装器打印的 JSON 配置。
+`gmax doctor` 只读检查，先给一个优先操作。已登记只说明配置存在。路径有效时才会在本机用项目自带的桥接程序发送 MCP 初始化请求，不调用工具。握手成功也无法确认已经打开的客户端加载了新配置，登记后请重开客户端或重连 MCP。
 
-   ```powershell
-   claude mcp add --scope user google_ai_maximize -- node "<仓库>\src\stdio.js"
-   codex mcp add google_ai_maximize -- node "<仓库>\src\stdio.js"
-   ```
+| 情况 | 操作 |
+| --- | --- |
+| 服务未连接 | `gmax doctor --fix service`，仅登记或启动已停的服务。已运行但无响应时查看服务日志 |
+| 环境或命令缺失 | `gmax doctor --fix environment`。找不到 gmax 或 Node.js 时在安装目录运行 `.\install.cmd -Fix environment`，再新开终端 |
+| 客户端未登记或原路径失效 | 按需运行 `gmax doctor --fix claude`、`gmax doctor --fix codex` 或 `gmax doctor --fix cursor`。只修复缺项和能识别的旧路径 |
 
-5. 把项目 `bin` 目录加入当前用户的 PATH。重开终端后可在任意目录运行 `gmax status`、`gmax login`。用原始命令手动维护时，`node src/main.js status` 和 `gmax login` 仍然可用。
+还可在安装目录运行 `.\install.cmd -Fix service` 或把目标换成客户端名。配置无法识别时请在对应客户端检查同名登记，不要将完整配置或连接文件发给 AI。
 
 ## 第一次使用
 
-重新打开 AI 客户端，在 `/mcp` 检查工具。全新安装有 29 项，包括 12 个 Gemini、6 个 AI Studio、5 个 Flow、AI Mode、Flow Music、登录、两个查询和本地回显。播客关闭。在 Claude Code 输入 `/mcp__google_ai_maximize__login`，或在 Codex、Claude Code 说「登录」。先无头核对现有登录，同号且各池已就绪时无需操作。只差 Flow Music 时只打开该页。需要登录时，密码和验证码只在 Google 页面输入，关掉专用浏览器后自动登记和启用。Flow Music 的首次同意由本人操作，AI Studio 展示条款原文后输入 yes 才同意，直接回车跳过。建提醒另需本人关联 Google Tasks。见[登录步骤](../README.md#登录和开通)和[手动命令参考](direct-accounts.md)。
+重新打开 AI 客户端，在 `/mcp` 检查工具。可用工具取决于账号和开关。播客关闭。在 Claude Code 输入 `/mcp__google_ai_maximize__login`，或在 Cursor、Codex、Claude Code 说「登录」。先无头核对现有登录，同号且各池已就绪时无需操作。只差 Flow Music 时只打开该页。需要登录时，密码和验证码只在 Google 页面输入，关掉专用浏览器后自动登记和启用。Flow Music 的首次同意由本人操作，AI Studio 展示条款原文后输入 yes 才同意，直接回车跳过。建提醒另需本人关联 Google Tasks。见[登录步骤](../README.md#登录和开通)和[手动命令参考](direct-accounts.md)。
 
 ## 只读核对
 
 用 `gmax status` 核对服务。用 `quota_status` 查看额度，传 `accountId` 可限定账号，加 `noBrowser: true` 只读现有会话、强制查新读数且不打开专用浏览器。会话过期时可能无法获得新读数。需要验证任务回读时可调用 `test_echo` 再用 `task_get` 读取，不消耗生成额度。重新登录和管理开关无需重启服务。
 
-## 手动重启
+## 更新与回退
 
-先确认没有正在运行的任务（停服务会把进行中的生成记成结果不明）。
+重跑开头的一行命令即可更新。已有服务空闲时，安装器会自动停旧、切换、启动并检查新服务，不需要注销 Windows。已手动禁用的计划任务保持禁用，服务离线时不会声称已验证连接。旧终端找不到新装的 Node 时会先刷新 PATH 再判断是否缺软件。
 
-正式服务已经在跑、换了代码要重启时：守护进程（`scripts\autostart\supervise.mjs`）和它起的服务进程是两个 `node.exe`，两个都要结束，只停计划任务的话旧进程还在。重启后核对两个新进程的启动时间都晚于重启时刻，否则跑的还是旧代码：
-
-```powershell
-cd <仓库>
-$since = Get-Date
-$ours = { Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object {
-    $_.CommandLine -like "*$PWD\scripts\autostart\supervise.mjs*" -or $_.CommandLine -like "*$PWD\src\main.js*--supervised*" } }
-Stop-ScheduledTask -TaskName GoogleAIMaximize
-& $ours | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-Start-ScheduledTask -TaskName GoogleAIMaximize
-Start-Sleep 5
-$since; & $ours | Select-Object ProcessId,CreationDate
-```
-
-## 回退
-
-```powershell
-cd <仓库>
-.\scripts\autostart\rollback.ps1                  # 可先加 -WhatIf
-.\scripts\autostart\rollback.ps1 -StartOldService  # 同时按旧方式启动旧服务
-```
-
-它删除计划任务、停掉守护脚本和它起的服务，数据目录不动。多个客户端共用一个中转脚本的，加 `-Bridge <脚本路径>`，它会用同目录的 `<脚本名>.before-release` 备份还原该脚本（备份要在开通前自己留好）；不传就不动任何客户端脚本。不再使用时，按各客户端的配置方式撤掉 MCP 登记；已开着的会话要重连 MCP。
+- 登录、排队、执行、后台取件、未决提交或工作流还在进行时，先等它们结束再更新。安装器会锁定当前数据目录的登录入口，核对自启任务、账号、进程和端口。新版服务先拒接新单并检查是否空闲。已识别的旧版会独占连接文件、阻止新任务入库，再查一次任务和恢复状态。旧版自动清理开启时需先关闭并等本轮清理结束。身份、版本或状态无法确认时停止更新，不要手动强停。
+- Git 更新保留已有工作树和本地文件，健康检查完成后才推进主分支。ZIP 更新将原目录改名保存在旁边。数据目录内的登录、账号与任务历史不随程序回退。请勿删除维护锁、数据库或历史文件。
+- 下载失败时原目录不动。切换、项目依赖或启动验证失败时会尝试还原原版本和运行状态，撤销本次新登记的任务。启动验证后才出现的客户端问题可用上面的单项修复。若已有新任务或无法确认服务状态，自动回退会停止，保留备份。
+- 如需手动还原，先确认服务已离线且无未决工作。保留异常目录并改名，将安装器提示的 ZIP 备份改回原目录名。源码安装请核对 Git 分支和工作区后再恢复，依赖备份分别对应原来的 `node_modules` 和 `direct\.venv`。如需恢复自启，在任务计划程序中启用原任务后再启动。程序回退不撤销系统软件安装。
