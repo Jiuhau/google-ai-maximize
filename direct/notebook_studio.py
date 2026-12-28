@@ -9,12 +9,15 @@ from notebooklm._app.language import SUPPORTED_LANGUAGES
 from notebooklm._web.rows.artifacts import ArtifactRow, decode_artifact
 from notebooklm.types import Artifact
 
+from notebook_learning import FILES, report_options, revision_context, study_options
 from notebook_studio_files import download, stage_for
 from vault import Failure, valid
 
 _VISUAL = {"video": "video", "mind_map": "mindMap", "infographic": "infographic"}
-_KINDS = {"audio": "audio", "slide_deck": "slides", "report": "report", **_VISUAL}
-_CREATE = {"studioAudio": "audio", "studioSlides": "slides", "studioReport": "report",
+_KINDS = {"quiz": "quiz", "flashcards": "flashcards", "data_table": "dataTable",
+          "audio": "audio", "slide_deck": "slides", "report": "report", **_VISUAL}
+_CREATE = {"studioQuiz": "quiz", "studioFlashcards": "flashcards", "studioReviseSlide": "slides",
+           "studioAudio": "audio", "studioSlides": "slides", "studioReport": "report",
            "studioVideo": "video", "studioMindMap": "mindMap", "studioInfographic": "infographic"}
 _LANGUAGES = {code.casefold(): code for code in SUPPORTED_LANGUAGES}
 _LANGUAGES.update(zh_cn="zh_Hans", zh_tw="zh_Hant")
@@ -64,7 +67,11 @@ def _classified(exc, ids, state, *, downloading=False):
     # The SDK may wrap HTTP errors. Never put URLs or raw SDK messages in a task.
     timed_out = False
     seen = set()
-    while exc is not None and id(exc) not in seen:
+    pending = [exc]
+    while pending:
+        exc = pending.pop()
+        if not isinstance(exc, BaseException) or id(exc) in seen:
+            continue
         seen.add(id(exc))
         if isinstance(exc, Failure):
             return _error(ids, exc.error["code"], exc.error["message"], state)
@@ -76,7 +83,8 @@ def _classified(exc, ids, state, *, downloading=False):
         if isinstance(exc, RateLimitError) or status == 429:
             return _error(ids, "RATE_LIMITED", "Notebook 限流，请稍后只读核对。", state)
         timed_out |= isinstance(exc, (TimeoutError, httpx.TimeoutException, RPCTimeoutError))
-        exc = exc.__cause__
+        pending.extend((exc.__context__, getattr(exc, "original_error", None),
+                        getattr(exc, "cause", None), exc.__cause__))
     if downloading and timed_out:
         return _error(ids, "DOWNLOAD_TIMEOUT", "作品已完成，取件超时。" + _GET, state)
 
@@ -87,7 +95,7 @@ async def _items(api, notebook, kind=None, pptx=False, target=None, sources=None
     seen = set()
     for raw in await api._list_raw(notebook):
         entry = ArtifactRow(raw)
-        if entry.type_code not in (1, 2, 3, 4, 7, 8):
+        if entry.type_code not in (1, 2, 3, 4, 7, 8, 9):
             continue
         if type(entry.type_code) is not int or len(raw) < 5 or type(raw[4]) is not int:
             raise Failure("INVALID_RESPONSE", "作品类型或状态异常，请在原笔记本核对作品。")
@@ -96,7 +104,9 @@ async def _items(api, notebook, kind=None, pptx=False, target=None, sources=None
             raise Failure("INVALID_RESPONSE", "作品编号异常，请在原笔记本核对作品。")
         seen.add(row.id)
         if entry.type_code == 4 and not row.is_interactive_mind_map:
-            continue
+            # Do not expose incomplete variants or conflicting map content as a quiz.
+            if not (row.is_quiz or row.is_flashcards) or (len(raw[9]) > 3 and raw[9][3]):
+                continue
         actual = _KINDS.get(row.kind)
         if not actual or (kind and kind != actual):
             continue
@@ -105,7 +115,7 @@ async def _items(api, notebook, kind=None, pptx=False, target=None, sources=None
             raise Failure("SOURCE_MISMATCH", "作品来源与所选来源不符，请在原笔记本核对，勿重复生成。",
                           "completed" if status in ("completed", "failed") else "unknown")
         if status == "completed":
-            available = actual in ("report", "mindMap") or row.url
+            available = actual in ("report", "mindMap", *FILES) or row.url
             if actual == "slides" and pptx:
                 if row.id == target and row.url and not entry.slide_deck_pptx_url:
                     raise Failure("FORMAT_UNAVAILABLE", "幻灯片已完成，暂无 PowerPoint 地址。" + _GET, "completed")
@@ -136,21 +146,34 @@ async def _wait(api, ids, kind, seconds, expected, pptx, sources):
 async def _submit(client, request, ids, kind, announce):
     options = _options(request)
     notebook = ids["notebookId"]
-    sources = await _sources(client, notebook, request)
     api = client.artifacts
+    revision = request["action"] == "studioReviseSlide"
+    if revision:
+        sources, existing = await revision_context(api, request)
+        if sources != request.get("sourceIds"):
+            raise Failure("SOURCE_MISMATCH", "原幻灯片的来源已变化，请核对后再修改。")
+    else:
+        sources = await _sources(client, notebook, request)
     announce(**ids)
     try:
-        if kind in _VISUAL.values():
+        if revision:
+            receipt = await api.revise_slide(notebook, request["parentArtifactId"], request["page"] - 1,
+                                             request["instructions"])
+        elif kind in _VISUAL.values():
             import notebook_visual
             receipt = await notebook_visual.generate(client, notebook, kind, sources, options)
         else:
             if kind == "report":
                 generate = api.generate_report
-                options["extra_instructions"] = options.pop("instructions")
+                options.pop("instructions")
+                options.update(report_options(request))
+            elif kind in ("quiz", "flashcards"):
+                generate = api.generate_quiz if kind == "quiz" else api.generate_flashcards
+                options.update(study_options(kind))
             else:
                 generate = api.generate_audio if kind == "audio" else api.generate_slide_deck
             receipt = await generate(notebook, source_ids=sources, **options)
-        if not _id(receipt.task_id):
+        if not _id(receipt.task_id) or (revision and receipt.task_id in existing):
             raise ValueError
         ids["artifactId"] = receipt.task_id
         announce(**ids)
@@ -173,7 +196,7 @@ async def execute(client, request, announce):
     fetch = request.get("download", True)
     expected = request.get("expectedKind")
     if "format" in request:
-        if (action not in ("studioSlides", "studioGet") or request["format"] not in ("pdf", "pptx")
+        if (action not in ("studioSlides", "studioGet", "studioReviseSlide") or request["format"] not in ("pdf", "pptx")
                 or expected not in (None, "slides")):
             raise Failure("INVALID_REQUEST", "仅幻灯片支持 pdf 或 pptx。")
         expected = "slides"
@@ -223,6 +246,8 @@ async def execute(client, request, announce):
             if item["kind"] in _VISUAL.values():
                 import notebook_visual
                 item["file"] = await notebook_visual.download(*args)
+            elif item["kind"] in FILES:
+                item["file"] = await download(*args, sources=sources)
             else:
                 item["file"] = await download(*args, request.get("format", "pdf"))
         except Exception as exc:

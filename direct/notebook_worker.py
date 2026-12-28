@@ -22,7 +22,7 @@ from notebooklm._web.rows import chat_stream
 from notebooklm.exceptions import AuthError, NotFoundError, RateLimitError
 from notebooklm.types import SharePermission, SourceStatus
 
-from notebook_checks import (DRIVE, GENERATIONS, TIERS, bind_sources, identifier, invalid, public_url,
+from notebook_checks import (DRIVE, GENERATIONS, RESEARCH, TIERS, bind_sources, identifier, invalid, public_url,
                              quota, require_owner, select_sources, staged_file, unknown_quota, validate)
 from notebook_session import client_for, credentials, environment, missing
 from notebook_transport import Boundary, WRITES, blocked
@@ -43,14 +43,14 @@ class Progress:
         self.send = send
         self.submitted = False
         self.ready = False
-        self.ids = {key: identifier(request[key]) for key in ("notebookId", "conversationId", "artifactId")
+        self.ids = {key: identifier(request[key]) for key in ("notebookId", "conversationId", "artifactId", "researchId")
                     if key in request}
 
     def announce(self, *, ready=False, **ids):
         if ready and not (ids.get("notebookId") and ids.get("artifactId")):
             raise invalid()
         for key, value in ids.items():
-            if key not in ("notebookId", "sourceId", "conversationId", "artifactId"):
+            if key not in ("notebookId", "sourceId", "conversationId", "artifactId", "researchId"):
                 raise invalid()
             if key in self.ids and self.ids[key] != value:
                 raise blocked()
@@ -146,7 +146,12 @@ async def execute(client, request, progress, boundary):
     if action == "notebookList":
         books = await client.notebooks.list()
         owned = [book_info(b) for b in books if b.role == SharePermission.OWNER]
+        if "query" in request:
+            query = request["query"].strip().casefold()
+            owned = [row for row in owned if query in row["title"].casefold()]
+            return dict(notebooks=owned[:request.get("limit", 20)], total=len(owned))
         return dict(notebooks=owned[:request.get("limit", 20)])
+    tier = None
     if action == "quota" or action in WRITES:
         limits = await client.settings.get_account_limits()
         tier = TIERS.get(limits.tier)
@@ -163,10 +168,19 @@ async def execute(client, request, progress, boundary):
     book_id = request["notebookId"]
     book = await client.notebooks.get(book_id)
     require_owner(book, book_id)
+    if action in RESEARCH:
+        import notebook_research
+        return await notebook_research.execute(client, request, progress, boundary, tier)
     if action in DRIVE:
         import notebook_drive
         return await notebook_drive.execute(client, request, progress, boundary)
-    if action in ("notebookGet", "sourceList") or action in GENERATIONS:
+    if action == "studioReviseSlide":
+        from notebook_learning import revision_context
+        ids, _ = await revision_context(client.artifacts, request)
+        select_sources(await client.sources.list(book_id, strict=True), ids)
+        request = dict(request, sourceIds=ids)
+        await quota(client, action, tier)
+    elif action in ("notebookGet", "sourceList") or action in GENERATIONS:
         sources = await client.sources.list(book_id, strict=True)
         if action in ("notebookGet", "sourceList"):
             result = book_info(book) if action == "notebookGet" else dict(notebookId=book_id)
@@ -212,7 +226,7 @@ def sanitize(value):
     if isinstance(value, list):
         return [sanitize(x) for x in value]
     if isinstance(value, dict):
-        return {k: sanitize(v) for k, v in value.items()}
+        return {k: sanitize(v) for k, v in value.items() if k != "expectedIdentity"}
     return value
 
 
@@ -221,7 +235,9 @@ async def run(request, send=emit):
     try:
         action = validate(request)
         request = request.copy()
-        expected_identity = request.pop("expectedIdentity", None)
+        expected_identity = request.get("expectedIdentity")
+        if action not in RESEARCH:
+            request.pop("expectedIdentity", None)
         vault = Vault(request.get("accountId"))
         progress = Progress(request, send)
         if action == "sourceUrl":
@@ -238,6 +254,8 @@ async def run(request, send=emit):
                     raise boundary.failure
                 skipped = (action == "driveSync" and not boundary.submitted and result.get("synced") is False
                            and result.get("driveState") == "fresh" and result.get("sourceId") == request["sourceId"])
+                if action == "researchImport" and not boundary.submitted:
+                    skipped = result.get("added") == 0 and result.get("skipped", 0) > 0
                 if action in WRITES and not skipped and (not boundary.submitted or boundary.permits):
                     raise blocked()
                 response = dict(ok=True, result=sanitize(result))

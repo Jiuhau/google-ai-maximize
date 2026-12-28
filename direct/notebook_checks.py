@@ -21,7 +21,10 @@ from notebooklm.types import Notebook, SharePermission, UsageActionKind, UsageWi
 import attachments
 from vault import Failure, data_root
 
-GENERATIONS = {"ask": UsageActionKind.QNA, "studioAudio": UsageActionKind.AUDIO_OVERVIEW,
+RESEARCH = {"researchStart", "researchStatus", "researchImport"}
+GENERATIONS = {"studioQuiz": UsageActionKind.QUIZ, "studioFlashcards": UsageActionKind.FLASHCARDS,
+               "studioReviseSlide": UsageActionKind.SLIDES_EDITING,
+               "ask": UsageActionKind.QNA, "studioAudio": UsageActionKind.AUDIO_OVERVIEW,
                "studioSlides": UsageActionKind.SLIDES, "studioReport": UsageActionKind.REPORTS,
                "studioVideo": UsageActionKind.VIDEO_OVERVIEW, "studioMindMap": UsageActionKind.MINDMAP,
                "studioInfographic": UsageActionKind.INFOGRAPHIC}
@@ -55,7 +58,7 @@ def validate(request):
     if "fileSha256" in request and action != "sourceFile":
         raise invalid()
     if action not in {"quota", "notebookList", "notebookCreate", "notebookGet", "sourceList",
-                      "sourceText", "sourceUrl", "sourceFile", "studioGet", "studioList", *DRIVE, *GENERATIONS}:
+                      "sourceText", "sourceUrl", "sourceFile", "studioGet", "studioList", *DRIVE, *RESEARCH, *GENERATIONS}:
         raise invalid()
     if action not in ("quota", "notebookList", "notebookCreate"):
         identifier(request.get("notebookId"))
@@ -70,14 +73,33 @@ def validate(request):
         field(request.get("question"), 10000)
         if "conversationId" in request:
             identifier(request["conversationId"])
+    if action == "notebookList" and "query" in request:
+        field(request["query"], 500)
+    if action in RESEARCH:
+        import notebook_research
+        notebook_research.validate(request)
+    if action == "studioReviseSlide":
+        identifier(request.get("parentArtifactId"))
+        field(request.get("instructions"), 10000)
+        if (type(request.get("page")) is not int or request["page"] < 1
+                or any(key in request for key in ("artifactId", "sourceIds", "language"))):
+            raise invalid()
+    elif "parentArtifactId" in request or "page" in request:
+        raise invalid()
+    if "reportType" in request:
+        from notebook_learning import report_options
+        if action != "studioReport":
+            raise invalid()
+        report_options(request)
     if action in DRIVE:
         import notebook_drive
         notebook_drive.validate(request)
-    if "format" in request and (action not in ("studioGet", "studioSlides")
+    if "format" in request and (action not in ("studioGet", "studioSlides", "studioReviseSlide")
                                 or request["format"] not in ("pdf", "pptx")):
         raise invalid()
     if "expectedKind" in request and (action != "studioGet" or request["expectedKind"] not in
-                                      ("audio", "slides", "report", "video", "mindMap", "infographic")):
+                                      ("audio", "slides", "report", "video", "mindMap", "infographic",
+                                       "dataTable", "quiz", "flashcards")):
         raise invalid()
     if action == "studioGet":
         identifier(request.get("artifactId"))
@@ -88,7 +110,7 @@ def validate(request):
     wait = request.get("waitSeconds", 0)
     if type(wait) is not int or not 0 <= wait <= 900 or type(request.get("noBrowser", False)) is not bool:
         raise invalid()
-    if request.get("noBrowser") and action not in ("quota", "studioGet", "driveCheck"):
+    if request.get("noBrowser") and action not in ("quota", "studioGet", "driveCheck", "researchStatus"):
         raise invalid()
     return action
 
