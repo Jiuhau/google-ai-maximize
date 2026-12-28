@@ -33,7 +33,13 @@ GAM_HOME = "C:/path/to/local-data"
 | 指定 6 秒视频，最多 6 点 | `assistant_guide` | `assistant.guide` | `{"action":"recommend","intent":"video","durationSeconds":6,"maxCredits":6}` |
 | 查续取示例 | `assistant_guide` | `assistant.guide` | stdio 传 `{"action":"guide","tool":"task_get"}`，HTTP 传 `{"action":"guide","tool":"task.get"}` |
 | 查未决任务的处理办法 | `assistant_guide` | `assistant.guide` | `{"action":"guide","remoteState":"unknown"}` |
-| 按原任务号续取 | `task_get` | `task.get` | `{"id":"example-task","waitSeconds":30}` |
+| 按原任务号续取 | `task_get` | `task.get` | `{"id":"00000000-0000-4000-8000-000000000003","waitSeconds":30}` |
+
+### 研究、资料分析与失败处理
+
+- 笔记本公开网页研究可传 `{"action":"recommend","intent":"research","pool":"notebook","mode":"fast"}`。已有笔记本另传原账号 accountId。fast 快速，deep 深度，researchModes 给出同一额度快照下两项的预估和可用性。省略模式时优先快速，明确指定的模式不会替换。仅限本人私有本，研究不要求已有来源。
+- 分析资料用 `intent="analyze"`。本机文件传 `source="file"`，仅在获准后上传。AI Studio 会存入 Google Drive。已有笔记本来源传 `source="notebook"`，按问答计量。不要把文件、路径或内容传给指南。
+- 失败可传 `{"action":"guide","errorCode":"IMPORT_UNCONFIRMED","remoteState":"unknown"}`。按 reason、owner、retry 和 next 核对原因、处理人、重试限制和下一步。未确认的导入只在原账号、原本列来源核对，不重复导入。错误查询不附写入示例。
 
 指南只读。客户端把需求整理成 intent，有指定池就传 pool。已有笔记本或指定账号时传 accountId，只按原账号核对权限和预估。推荐按现有开关、登录状态、操作权限、真实参数和可读额度筛选。AI Studio 和 AI Mode 只有本机限制记录。定时登录检查不会主动探测 AI Studio 和 Notebook，缺少观察记录时仅显示已配置。提交 AI Studio 任务前要确认条款和未选付费密钥。Notebook 需有受支持的档位、有效单项预估和充足标志，5 小时及每周余量均须覆盖预估。免点仍可能消耗每日额度或订阅窗口。Flow 视频未指定时长时，按预算和余额在 3 至 5 秒内选取可行时长，指定时长则严格照用。未指定积分预算时，看到花点建议先向本人核对预算。示例编号要替换，禁止直接照发。
 
