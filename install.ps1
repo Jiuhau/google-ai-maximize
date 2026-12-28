@@ -1,48 +1,65 @@
-# PowerShell bootstrap, also runs when piped to Invoke-Expression.
+﻿# PowerShell bootstrap, also runs when piped to Invoke-Expression.
 & {
     $ErrorActionPreference = 'Stop'
     $repo = 'https://github.com/Jiuhau/google-ai-maximize'
     $dir = if ($env:GAM_INSTALL_DIR) { [IO.Path]::GetFullPath($env:GAM_INSTALL_DIR) } else {
         Join-Path $env:LOCALAPPDATA 'Programs\GoogleAI-Maximize'
     }
-    Write-Host "Google AI Maximize 正在准备安装目录 $dir"
+    $dir = $dir.TrimEnd('\')
+    if (!$dir -or $dir -match '^[A-Za-z]:$|[\\/]\.worktrees([\\/]|$)') { throw '请选择独立安装目录。' }
     $git = Get-Command git.exe -ErrorAction SilentlyContinue
     $marker = Join-Path $dir '.gam-zip'
-    if (Test-Path -LiteralPath (Join-Path $dir '.git')) {
-        if (!$git) { throw '这是 Git 安装，请先运行 winget install -e --id Git.Git，再重试。' }
-        $url = git -C $dir config --get remote.origin.url
-        if ($url -notin @($repo, "$repo.git") -or (git -C $dir branch --show-current) -ne 'main' -or
-            (git -C $dir status --porcelain --untracked-files=no)) {
-            throw '安装目录不是干净的 main 分支，请先保留本地改动并检查仓库地址。'
+    $existing = Test-Path -LiteralPath "$dir\.git"
+    if (Test-Path -LiteralPath $dir) {
+        $item = Get-Item -LiteralPath $dir -Force
+        if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            (Test-Path -LiteralPath "$dir\.worktrees")) { throw '请选择独立的普通安装目录。' }
+        if ($existing) {
+            if (!$git) { throw '更新此安装需要 Git，请先安装 Git。' }
+            $url = git.exe -C $dir config --get remote.origin.url
+            if ($LASTEXITCODE -or $url -notin @($repo, "$repo.git")) { throw '请检查原安装仓库。' }
+            $branch = git.exe -C $dir branch --show-current
+            if ($LASTEXITCODE -or $branch -ne 'main') { throw '请检查原安装分支。' }
+            $changes = git.exe -C $dir status --porcelain
+            if ($LASTEXITCODE -or $changes) { throw '请先保存本地改动。' }
+            $before = git.exe -C $dir rev-parse HEAD
+            if ($LASTEXITCODE -or $before -notmatch '^[a-f0-9]{40}$') { throw '无法核对原版本。' }
+        } elseif ((Get-ChildItem -LiteralPath $dir -Force) -and
+            (!(Test-Path -LiteralPath $marker -PathType Leaf) -or !(Test-Path -LiteralPath "$dir\install.cmd"))) {
+            throw '安装目录已有其他文件，请用 GAM_INSTALL_DIR 指定空目录。'
         }
-        Write-Host '正在更新到 main 的最新版本……'
-        git -C $dir pull --ff-only origin main
-        if ($LASTEXITCODE) { throw '下载更新失败，请检查网络和本地改动后重试。' }
-    } elseif ($git -and !(Test-Path -LiteralPath $marker)) {
-        Write-Host '正在从 GitHub 下载 main……'
-        git clone --branch main --single-branch "$repo.git" $dir
-        if ($LASTEXITCODE) { throw '下载失败，请检查网络和安装目录后重试。' }
-    } else {
-        if ((Test-Path -LiteralPath $dir) -and !(Test-Path -LiteralPath $marker) -and
-            (Get-ChildItem -LiteralPath $dir -Force)) { throw '安装目录已有其他文件，请用 GAM_INSTALL_DIR 指定空目录。' }
-        $stage = Join-Path ([IO.Path]::GetTempPath()) ('gam-' + [guid]::NewGuid())
-        New-Item -ItemType Directory -Path $stage | Out-Null
-        try {
-            Write-Host '正在下载并解压 main 的 ZIP 包……'
-            $zip = Join-Path $stage 'main.zip'
-            Invoke-WebRequest -UseBasicParsing "$repo/archive/refs/heads/main.zip" -OutFile $zip
-            Expand-Archive -LiteralPath $zip -DestinationPath $stage
-            $source = Join-Path $stage 'google-ai-maximize-main'
-            if (!(Test-Path -LiteralPath "$source\install.cmd")) { throw '压缩包不完整，请检查网络后重试。' }
-            New-Item -ItemType Directory -Path $dir -Force | Out-Null
-            New-Item -ItemType File -Path $marker -Force | Out-Null
-            Get-ChildItem -LiteralPath $source -Force | Copy-Item -Destination $dir -Recurse -Force
-        } finally {
-            if ((Resolve-Path -LiteralPath $stage).Path -eq $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+        $old = Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object { $_.TaskName -eq 'GoogleAIMaximize' }
+        if ($old -and $old.State -notin 'Ready','Disabled') {
+            throw '服务仍在运行。请等排队、生成和恢复完成后，在任务计划程序禁用 GoogleAIMaximize 的下次自启，注销并重新登录 Windows 后重跑此命令。'
         }
     }
-    & (Join-Path $dir 'install.cmd')
-    if ($LASTEXITCODE) { throw '安装没有完成，请按上面的说明处理后重新运行。' }
+    $stage = $dir + '.download-' + [guid]::NewGuid()
+    Write-Host '正在独立目录下载 main……'
+    if ($git -and !(Test-Path -LiteralPath $marker)) {
+        git.exe clone --branch main --single-branch "$repo.git" $stage
+        if ($LASTEXITCODE) { throw '下载失败，请检查网络和安装目录。' }
+        if ($existing) {
+            git.exe -C $stage merge-base --is-ancestor $before HEAD
+            if ($LASTEXITCODE) { throw '无法快进更新，原安装未改动。' }
+        }
+        $source = $stage
+    } else {
+        New-Item -ItemType Directory -Path $stage | Out-Null
+        $zip = Join-Path $stage 'main.zip'
+        Invoke-WebRequest -UseBasicParsing "$repo/archive/refs/heads/main.zip" -OutFile $zip
+        Expand-Archive -LiteralPath $zip -DestinationPath $stage
+        $source = Join-Path $stage 'google-ai-maximize-main'
+        New-Item -ItemType File -Path "$source\.gam-zip" | Out-Null
+    }
+    foreach ($file in 'install.cmd','scripts\setup.ps1','src\setup-update.js','src\main.js','package-lock.json','direct\uv.lock') {
+        if (!(Test-Path -LiteralPath "$source\$file" -PathType Leaf)) { throw '下载不完整，原安装未改动。' }
+    }
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$source\scripts\setup.ps1" -Destination $dir
+    if ($LASTEXITCODE) { throw '安装未完成，请按上面的提示处理。' }
     $bin = Join-Path $dir 'bin'
-    if (($env:Path -split ';') -notcontains $bin) { $env:Path = $bin + ';' + $env:Path }
+    $env:Path = "$bin;" + [Environment]::GetEnvironmentVariable('Path','Machine') + ';' +
+        [Environment]::GetEnvironmentVariable('Path','User') + ';' + $env:Path
+    if ((Get-Command gmax.cmd).Source -ne "$bin\gmax.cmd" -or !(Get-Command node.exe -ErrorAction SilentlyContinue)) {
+        throw '命令路径刷新失败，请新开终端，在安装目录运行 .\install.cmd -Fix environment。'
+    }
 }

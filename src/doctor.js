@@ -1,3 +1,6 @@
+import { spawnSync } from 'node:child_process';
+import { clients, findCommand, handshake, root } from './setup-clients.js';
+import { fileURLToPath } from 'node:url';
 import http from 'node:http';
 import { aiModeStatus } from './aimode-accounts.js';
 import { studioStatus } from './aistudio-accounts.js';
@@ -67,16 +70,28 @@ export async function diagnose(home, { ping = heartbeat, env = process.env,
   const [major, minor] = process.versions.node.split('.').map(Number);
   const supported = major > 24 || major === 24 && minor >= 14;
   notes.push('Node.js ' + process.versions.node + (supported ? ' 符合版本要求' : ' 请升级至 24.14 或以上'));
-  const browser = [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA]
-    .some(base => base && (existsSync(join(base, 'Google', 'Chrome', 'Application', 'chrome.exe'))
-      || existsSync(join(base, 'Microsoft', 'Edge', 'Application', 'msedge.exe'))));
-  notes.push(browser ? '已找到 Chrome 或 Edge' : '默认位置未找到浏览器，请检查 Chrome 或 Edge 安装。');
-  notes.push(existsSync(python)
-    ? '登录组件已找到' : '缺少登录组件，请在项目目录运行 .\\install.cmd。');
+  const chrome = [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA]
+    .some(base => base && existsSync(join(base, 'Google', 'Chrome', 'Application', 'chrome.exe')));
+  notes.push(chrome ? '已找到 Chrome' : '默认位置未找到 Chrome。');
+  const exe = python instanceof URL ? fileURLToPath(python) : python;
+  const component = existsSync(exe) && spawnSync(exe, ['-I', '-B', '-c',
+    'import sys,tomllib;sys.exit(sys.version_info[:2] != (3,13))'],
+  { env, windowsHide: true, timeout: 4000 }).status === 0;
+  notes.push(component ? '登录组件已找到' : '缺少登录组件。');
+  const command = findCommand(env, ['gmax.exe', 'gmax.bat', 'gmax.cmd']);
+  const onPath = command?.toLowerCase() === join(root, 'bin', 'gmax.cmd').toLowerCase();
+  if (!onPath) notes.push(command ? 'gmax 指向其他程序。' : '当前 PATH 未找到 gmax。');
+  let online = false;
   try {
-    const online = await ping(await readConnection(join(home, 'connection.json')));
-    notes.push(online ? '本机服务已连接' : '本机服务未响应，请检查服务是否启动。');
-  } catch { notes.push('服务连接配置缺失或无效，请在项目目录运行 .\\install.cmd。'); }
+    online = await ping(await readConnection(join(home, 'connection.json')));
+    notes.push(online ? '本机服务已连接' : '本机服务未响应。');
+  } catch { notes.push('服务连接配置缺失或无效。'); }
+  const rows = clients({ env, python: exe });
+  notes.push(...rows.map(row => row.text));
+  const registered = rows.some(row => row.state === 'ready');
+  const connected = registered && online && await handshake(home, env);
+  if (registered) notes.push(connected ? '本机 MCP 桥接能握手，客户端若未显示工具需重启。'
+    : online ? '本机 MCP 桥接握手失败。' : '服务未连接，未验证 MCP 握手。');
 
   const { accounts, reason } = accountReader(home, definitions)();
   const invalid = reason && reason !== 'No accounts configured';
@@ -126,5 +141,29 @@ export async function diagnose(home, { ping = heartbeat, env = process.env,
     } catch { availability = '状态未知，请检查池配置和读取权限'; }
     notes.push(label + ' · ' + toggle + ' · ' + availability);
   }
+  const problem = rows.find(row => ['stale', 'missing'].includes(row.state));
+  const fix = target => onPath ? 'gmax doctor --fix ' + target : '在安装目录运行 .\\install.cmd -Fix ' + target;
+  let next;
+  if (command && !onPath) next = '请先检查 PATH 中冲突的 gmax 命令。';
+  else if (!supported || !chrome || !component || !onPath || rows.some(row => row.state === 'unavailable')) next = fix('environment');
+  else if (!online) next = fix('service');
+  else if (registered && !connected) next = '在安装目录检查桥接版本和服务日志。';
+  else if (!registered && problem) next = fix(problem.id);
+  else if (!registered) next = rows.every(row => row.state === 'absent')
+    ? '安装或打开 Claude Code、Codex 或 Cursor 后重新诊断。'
+    : '检查客户端中 google_ai_maximize 的自定义配置和读取权限。';
+  else if (invalid) next = '检查本机账号清单。';
+  else if (!direct.some(row => row.enabled)) next = accounts.length ? '检查账号启用状态。' : '在 AI 客户端说「登录」。';
+  else next = '在 AI 客户端查看可用工具，若未出现请重连 MCP。';
+  notes.unshift('优先下一步 · ' + next);
   return notes;
+}
+
+export async function repair(home, target, { run = spawnSync } = {}) {
+  if (!['service', 'environment', 'claude', 'codex', 'cursor'].includes(target)) throw Error('未知修复目标。');
+  const result = run(join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(root, 'scripts', 'setup.ps1'), '-Fix', target],
+    { cwd: root, windowsHide: true, stdio: 'inherit', env: { ...process.env, GAM_REPAIR_HOME: home } });
+  if (result.status !== 0) throw Error('修复未完成，请按上方提示处理后重试。');
+  return target === 'environment' ? ['请新开终端运行 gmax doctor。'] : diagnose(home);
 }
