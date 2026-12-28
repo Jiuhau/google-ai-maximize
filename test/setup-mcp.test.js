@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { clients, handshake, root, noUsableRegistration } from '../src/setup-clients.js';
 import { drain } from '../src/setup-drain.js';
 import { prepare } from '../src/setup-update.js';
@@ -252,4 +252,62 @@ test('fresh failure offers to resume and never claims an old version', t => {
   writeFileSync(join(stage, 'install.cmd'), '');
   assert.throws(() => prepare({ home, root, stage, run() { throw Error(); } }), /首次安装.*续装/);
   assert.ok(existsSync(join(root, 'install.cmd')));
+});
+
+test('fast forward keeps the main checkout and linked worktree metadata through health rollback', {
+  skip: process.platform !== 'win32',
+}, t => {
+  const { base, home } = fixture(t);
+  const root = join(base, 'source with spaces'), stage = join(base, 'download');
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: join(base, 'empty'), GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_NAME: 'Example', GIT_AUTHOR_EMAIL: 'example@example.invalid',
+    GIT_COMMITTER_NAME: 'Example', GIT_COMMITTER_EMAIL: 'example@example.invalid' };
+  const git = (cwd, ...args) => execFileSync('git.exe', ['-C', cwd, ...args], {
+    env, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+  mkdirSync(root);
+  git(root, 'init', '-b', 'main');
+  writeFileSync(join(root, 'version'), 'old');
+  writeFileSync(join(root, '.gitignore'), '.worktrees/\n');
+  git(root, 'add', '.');
+  git(root, 'commit', '-m', 'sample before');
+  const old = git(root, 'rev-parse', 'HEAD');
+  git(base, 'clone', '--no-hardlinks', root, stage);
+  writeFileSync(join(stage, 'version'), 'new');
+  git(stage, 'commit', '-am', 'sample after');
+  const linked = join(root, '.worktrees', 'example');
+  git(root, 'worktree', 'add', '-b', 'other', linked);
+  const opts = { root, stage, home, run() {}, note() {} };
+  assert.throws(() => prepare({ ...opts, verify() { throw Error(); } }), /安装失败/);
+  assert.equal(git(root, 'rev-parse', 'HEAD'), old);
+  assert.equal(readFileSync(join(root, 'version'), 'utf8'), 'old');
+  prepare({ ...opts, verify() { assert.equal(readFileSync(join(root, 'version'), 'utf8'), 'new'); } });
+  assert.equal(git(root, 'rev-parse', 'HEAD'), git(stage, 'rev-parse', 'HEAD'));
+  assert.equal(git(root, 'status', '--porcelain'), '');
+  assert.equal(git(linked, 'rev-parse', 'HEAD'), old);
+});
+
+test('staged ZIP can move on Windows and recover even when activation exits nonzero', {
+  skip: process.platform !== 'win32',
+}, t => {
+  const { base, env } = fixture(t);
+  const dir = join(base, 'release');
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'previous'), '');
+  for (const fail of [true, false]) {
+    const stage = dir + '.download-' + crypto.randomUUID();
+    mkdirSync(join(stage, 'src'), { recursive: true });
+    mkdirSync(join(stage, 'scripts'));
+    writeFileSync(join(stage, 'package.json'), '{"type":"module"}');
+    for (const file of ['setup-update.js', 'data-home.js']) {
+      copyFileSync(join(root, 'src', file), join(stage, 'src', file));
+    }
+    writeFileSync(join(stage, 'scripts', 'setup-runtime.ps1'), 'exit 0');
+    writeFileSync(join(stage, 'scripts', 'setup.ps1'),
+      'param($Fix, $Rollback)\nif ($Rollback) { exit 0 }\nexit ' + (fail ? '1' : '0'));
+    const result = spawnSync(process.execPath, [join(stage, 'src', 'setup-update.js'), dir, 'existing'],
+      { cwd: base, env, windowsHide: true, encoding: 'utf8', timeout: 15000 });
+    assert.equal(result.status, fail ? 1 : 0, result.stderr);
+    assert.equal(existsSync(join(dir, 'previous')), fail);
+  }
 });

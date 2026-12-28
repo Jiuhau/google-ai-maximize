@@ -81,6 +81,7 @@ function Get-ScheduledTask {
     if ($global:taskState) {
         return @{
             TaskName = 'GoogleAIMaximize-Rehearsal'
+            TaskPath = '\'
             State = $global:taskState
             Actions = [pscustomobject]@{
                 WorkingDirectory = $mock

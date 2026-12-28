@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, renameSync, unlinkSync } from 'node:fs';
+import { existsSync, readdirSync, lstatSync, mkdirSync, renameSync, unlinkSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -51,7 +51,8 @@ export function prepare({ home, root, stage, checkOnly = false, run = path => po
     try { db.exec('BEGIN EXCLUSIVE'); }
     catch { throw Error('服务仍在运行或数据目录被占用，未替换程序。'); }
     if (checkOnly) return;
-    const fresh = !existsSync(root) || (!existsSync(join(root, 'node_modules')) && !existsSync(join(root, 'direct', '.venv')) && !stage);
+    const fresh = !existsSync(root) || (!existsSync(join(root, 'node_modules'))
+      && !existsSync(join(root, 'direct', '.venv')) && (!stage || readdirSync(root).length === 0));
     const saved = [];
     const id = randomUUID();
     const gitUpdate = stage && existsSync(join(root, '.git'));
@@ -98,8 +99,11 @@ export function prepare({ home, root, stage, checkOnly = false, run = path => po
           if (existsSync(path)) renameSync(path, backup + '.failed');
           renameSync(backup, path);
         }
-      } catch { throw Error('自动回退未完成，请保留备份，关闭占用程序后按文档还原。'); }
-      if (fresh) throw Error('首次安装未完成。请在已下载的程序目录运行 .\\install.cmd 续装。');
+      } catch {
+        throw Object.assign(Error('自动回退未完成，请保留备份，关闭占用程序后按文档还原。'), { unsafeRollback: true });
+      }
+      if (fresh && existsSync(join(root, 'install.cmd'))) throw Error('首次安装未完成。请在已下载的程序目录运行 .\\install.cmd 续装。');
+      if (fresh) throw Error('首次安装未完成，请重新运行原安装命令。');
       throw Error('安装失败，已保留原有版本和数据。');
     }
   } finally { db.close(); }
@@ -136,6 +140,6 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     }
   } catch (error) {
     console.error(error.code ? '检查服务或安装目录失败，未完成安装。' : error.message);
-    process.exitCode = 1;
+    process.exitCode = error.unsafeRollback ? 2 : 1;
   }
 }
