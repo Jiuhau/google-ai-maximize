@@ -79,7 +79,13 @@ function resume(task) {
   return ids;
 }
 
+function verifiedResume(env, task) {
+  const ids = resume(task);
+  return env.owners.verified(task, ids, objects.get(task.tool)) ? ids : {};
+}
+
 function readRequest(env, task, ids, requestId, index) {
+  if (!ids.accountId) return;
   const key = task.tool === 'flowmusic.song' && !ids.clipId ? 'conversationId' : objects.get(task.tool);
   if (index !== undefined) {
     const file = task.result?.artifacts?.[index];
@@ -131,8 +137,8 @@ function find(env, q) {
         || q.taskId && id !== q.taskId || account && accountId !== account
         || q.status && status !== q.status && remoteState !== q.status
         || q.from && date(createdAt) < q.from || q.to && date(createdAt) > q.to) continue;
-    const artifacts = artifactSummary(task);
-    const tags = [tool, ...tool.split('.'), input.operation, result.kind, ...artifacts.map(a => a.mimeType?.split('/')[0])];
+    const files = artifactSummary(task);
+    const tags = [tool, ...tool.split('.'), input.operation, result.kind, ...files.map(a => a.mimeType?.split('/')[0])];
     if (type && !tags.some(t => t?.toLowerCase() === type)) continue;
     if (words) {
       const fields = ['prompt', 'question', 'query', 'topic', 'title', 'instructions', 'text', 'answer',
@@ -141,13 +147,14 @@ function find(env, q) {
       if (!words.every(w => body.includes(w))) continue;
     }
     if (total++ < q.offset || items.length >= q.limit || bytes >= 512 * 1024) continue;
-    const ids = env.owners.changed(task) ? {} : resume(task);
+    const ids = verifiedResume(env, task);
+    const artifacts = ids.accountId ? artifactSummary(task, true) : files;
     const operation = label(input.operation) ? input.operation : undefined;
     const kind = label(result.kind) ? result.kind : undefined;
     if (operation === 'downloadAll') for (const file of artifacts) {
       file.recoverable = Boolean(readRequest(env, task, ids, undefined, file.index));
     }
-    const row = { taskId: id, tool, operation, kind, status, createdAt, remoteState, account: label(accountId) ? accountId : undefined,
+    const row = { taskId: id, tool, operation, kind, status, createdAt, remoteState, account: ids.accountId,
       resume: ids, recoverable: Boolean(readRequest(env, task, ids)), artifacts };
     bytes += Buffer.byteLength(JSON.stringify(row));
     items.push(row);
@@ -159,7 +166,7 @@ function find(env, q) {
 async function recover(env, q, signal) {
   const { store, tasks } = env;
   const task = store.get(q.taskId);
-  const input = task?.id === q.taskId && readRequest(env, task, resume(task), q.requestId, q.index);
+  const input = task?.id === q.taskId && readRequest(env, task, verifiedResume(env, task), q.requestId, q.index);
   if (!input) return { ok: false, code: 'NO_VERIFIED_GET', next: '请核对原账号身份、工具开关、取件回执和后台状态。旧记录缺少身份证明时无法代取，不要重新生成。' };
   signal?.throwIfAborted();
   const receipt = await tasks.submit(task.tool, input);
