@@ -306,3 +306,73 @@ class Learning(unittest.IsolatedAsyncioTestCase):
         output = json.loads((stage / "quiz.json").read_text("utf8"))
         self.assertEqual(output["questions"][0]["questionType"], "MULTIPLE_SELECT")
         self.assertEqual(len(self.writes), 1)
+
+    async def test_unknown_card_faces_are_not_stringified(self):
+        for invalid in (None, 0, True, {}, {"url": "https://example.invalid/"}, ["guess"], "   "):
+            for side in ("f", "b"):
+                card = {"f": "front", "b": "back", side: invalid}
+                row = interactive(1, {"flashcards": [card]})
+                self.responses[RPC.LIST_ARTIFACTS] = [[row]]
+                self.responses[RPC.GET_INTERACTIVE_HTML] = [row]
+                stage = self.stage()
+                result = await self.invoke("studioGet", artifactId="sample", stagingDir=str(stage))
+                self.assertEqual(result["error"]["remoteState"], "completed", result)
+                self.assertEqual(result["error"]["code"], "DOWNLOAD_FAILED")
+                self.assertFalse(list(stage.iterdir()))
+        self.assertFalse(self.writes)
+
+    async def test_structured_card_faces_keep_text_in_order(self):
+        def face(*parts):
+            return {"flashcardContentBlock": [{"type": "text", "content": part} for part in parts]}
+
+        for count in (1, 14):
+            cards = [{"f": face(f"问题 {i}：甲 & 乙？"), "b": face(f"答案 {i}\n保留换行")} for i in range(count)]
+            if count > 1:
+                cards[-1]["b"] = face("第一段", "第二段")
+            row = interactive(1, {"flashcards": cards, "topics": {"covered": [], "followUp": []}})
+            self.responses[RPC.LIST_ARTIFACTS] = [[row]]
+            self.responses[RPC.GET_INTERACTIVE_HTML] = [row]
+            stage = self.stage()
+            result = await self.invoke("studioGet", artifactId="sample", expectedKind="flashcards",
+                                       stagingDir=str(stage), noBrowser=True)
+            self.assertTrue(result["ok"], result)
+            saved = json.loads((stage / "flashcards.json").read_text("utf8"))
+            expected = [dict(front=f"问题 {i}：甲 & 乙？", back=f"答案 {i}\n保留换行") for i in range(count)]
+            if count > 1:
+                expected[-1]["back"] = "第一段\n第二段"
+            self.assertEqual(saved["cards"], expected)
+        self.assertFalse(self.writes)
+
+    def test_invalid_blocks_reject_entire_face(self):
+        from notebook_learning import _card_face
+
+        good = {"type": "text", "content": "first"}
+        for blocks in ([], {}, [good, None], [good, dict(good, type="image")], [dict(good, type="TEXT")],
+                       [dict(good, content=" ")], [dict(good, content=["bad"])],
+                       [dict(good, path="unexpected")], [{"content": "untyped"}]):
+            with self.assertRaises(ValueError):
+                _card_face({"flashcardContentBlock": blocks})
+
+    async def test_revision_requires_provenance_legacy_get_still_works(self):
+        self.responses[RPC.REVISE_SLIDE] = [["new", "Example", 8, [], 1]]
+        result = await self.invoke("studioReviseSlide", parentArtifactId="deck", instructions="x",
+                                   page=1, download=False)
+        self.assertEqual(result["error"]["code"], "NOT_READY")
+        revised = ["new", *self.slides[1:]]
+        revised[3] = []
+        self.responses[RPC.LIST_ARTIFACTS][0].append(revised)
+        get = dict(expectedKind="slides", noBrowser=True, download=False)
+        self.events.clear()
+        for extra in ({}, {"requireRevisionReceipt": True}):
+            result = await self.invoke("studioGet", artifactId="new", **get, **extra)
+            self.assertEqual(result["error"]["code"], "SOURCE_MISMATCH", result)
+            self.assertEqual(result["error"]["remoteState"], "completed")
+        revised[3] = self.slides[3]
+        result = await self.invoke("studioGet", artifactId="new", requireRevisionReceipt=True, **get)
+        self.assertTrue(result["ok"], result)
+        self.slides[3] = []
+        result = await self.invoke("studioGet", artifactId="deck", requireRevisionReceipt=True, **get)
+        self.assertEqual(result["error"]["code"], "RECEIPT_UNAVAILABLE", result)
+        result = await self.invoke("studioGet", artifactId="deck", **get)
+        self.assertTrue(result["ok"], result)
+        self.assertFalse(self.events or self.downloads)

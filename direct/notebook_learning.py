@@ -61,11 +61,15 @@ def bound_output(request, item):
         with path.open("rb") as stream:
             receipt = stream.read(129).decode("ascii")
     except FileNotFoundError:
+        if request.get("requireRevisionReceipt") or request["action"] == "studioReviseSlide":
+            raise Failure("RECEIPT_UNAVAILABLE", "缺少修订回执，请在原本核对，勿重复提交。", state) from None
         return False  # Existing Studio items do not have local receipts.
     except (ValueError, OSError):
         raise Failure("RECEIPT_UNAVAILABLE", "无法核对原作品回执，请在原本检查。", state) from None
     if not re.fullmatch("[a-f0-9]{128}", receipt) or receipt[:64] != owner:
         raise Failure("BINDING_CHANGED", "请使用原账号和原笔记本取件。", state)
+    if kind == "slide_deck" and item.is_completed and not item.source_ids:
+        raise Failure("SOURCE_MISMATCH", "修订作品缺少来源，无法核对原稿，请在原本检查，勿重发。", state)
     if item.source_ids and receipt[64:] != _proof(owner, item.source_ids):
         raise Failure("SOURCE_MISMATCH", "作品来源与提交回执不符，请在原本核对，勿重发。", state)
     return True
@@ -119,6 +123,24 @@ def _text(value):
         raise ValueError
     return re.sub(r'https?://[^\s<>"\']+', lambda m: "[链接已隐藏]" if "?" in m[0]
                   or "googleusercontent.com" in m[0].lower() else m[0], value, flags=re.I)
+
+
+def _card_face(face):
+    # The pinned SDK forwards both legacy strings and structured faces as-is.
+    if isinstance(face, str):
+        return _text(face)
+    if not isinstance(face, dict) or face.keys() != {"flashcardContentBlock"}:
+        raise ValueError
+    blocks = face["flashcardContentBlock"]
+    if not isinstance(blocks, list) or not blocks:
+        raise ValueError
+    parts = []
+    for block in blocks:
+        if (not isinstance(block, dict) or block.keys() != {"type", "content"}
+                or block["type"] != "text"):
+            raise ValueError
+        parts.append(_text(block["content"]))
+    return "\n".join(parts)
 
 
 def _table(entry):
@@ -192,5 +214,5 @@ async def content(api, notebook, artifact, kind, sources, single=False):
     if kind == "quiz":
         result["questions"] = [_question(q, single) for q in data[kind]]
     else:
-        result["cards"] = [dict(front=_text(c["f"]), back=_text(c["b"])) for c in data[kind]]
+        result["cards"] = [dict(front=_card_face(c["f"]), back=_card_face(c["b"])) for c in data[kind]]
     return json.dumps(result, ensure_ascii=False, indent=2).encode("utf-8")
