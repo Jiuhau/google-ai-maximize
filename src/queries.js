@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { describeIssues } from './refusals.js';
 import { unfinished } from './task-state.js';
 import { notebookPrices, quotaDetails } from './quota-status.js';
+import { quotaLogins } from './quota-logins.js';
 
 const maxWaitSeconds = 60; // Under the bridge's 75 s for one call and Codex's 90 s.
 // How long the pools that read a real figure are given, all told, inside one allowance query.
@@ -120,14 +121,26 @@ export function createQueries({ home, getTask, store, gemini, logins }, { pollMs
     const catalog = store.describe();
     const pools = {};
     const needsLogin = new Set();
-    const notices = logins?.list(accountId) ?? [];
+    const reconcile = quotaLogins(home, store);
+    const readings = [];
     for (const id of pool ? [pool] : poolIds) {
       const on = catalog.pools.find(item => item.id === id)?.enabled === true;
       const { accounts, note } = id === 'gemini' ? await geminiAccounts(signal, accountId, noBrowser) : await recordedAccounts(catalog, id, on, signal, accountId, noBrowser);
       const shown = accountId === undefined ? accounts : accounts.filter(account => account.accountId === accountId);
+      readings.push({ id, on, shown, note });
+    }
+    const notices = reconcile(readings, logins?.list(accountId) ?? []);
+    for (const { id, on, shown, note } of readings) {
       for (const account of shown) {
         const alert = notices.find(row => row.pool === id && row.accountId === account.accountId);
-        if (on && alert && account.enabled) account.loginNotice = names.show(alert);
+        if (on && alert && account.enabled) {
+          const { pool, accountId, state, checkedAt, message } = alert;
+          account.loginNotice = names.show({ pool, accountId, state, checkedAt, message });
+          if (state === 'unknown' && (alert.reason || alert.error)) {
+            account.reason ??= '最近检查未通过，请核对原账号、授权和用量。';
+            account.usable = false;
+          }
+        }
         if (account.reason?.startsWith('LOGIN_REQUIRED: ')) {
           needsLogin.add(id + '/' + account.accountId);
           account.reason = account.reason.slice('LOGIN_REQUIRED: '.length);
