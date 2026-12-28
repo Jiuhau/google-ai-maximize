@@ -12,7 +12,7 @@ const usage = [
   'login [account]',
   'accounts',
   'alias <id> <中文名>',
-  'doctor',
+  'doctor [--fix service|environment|claude|codex|cursor]',
   'tools [--available]',
   'pool <id> on|off',
   'tool <id> on|off',
@@ -25,6 +25,16 @@ const usage = [
   'pending [check <id> | release <id> --confirm]',
   'status',
   'help [<tool> [<operation>]]',
+].join('\n');
+
+const firstSteps = [
+  'Google AI Maximize · 第一次使用',
+  '1. 重开 AI 客户端，新建对话，说「用 Google AI Maximize 查登录状态，告诉我下一步」。',
+  '2. 需要登录时说「登录」，也可在普通终端运行 gmax login。密码和验证码只填在 Google 页面。',
+  '3. 登录后说「查六个额度池，告诉我哪些能用」。接着说「请 Gemini 用一句话介绍月球」。',
+  '4. 新会话里说「用 Google AI Maximize 找回上次关于月球的回答，不要重新生成」。',
+  '连接有问题先运行 gmax doctor 检查。确认服务已停止后，可用 gmax doctor --fix service 启动。',
+  '查看示例用 gmax help gemini.chat。以下命令都在前面加 gmax。',
 ].join('\n');
 
 const statuses = ['queued', 'running', 'succeeded', 'failed', 'cancelled', 'interrupted'];
@@ -46,14 +56,17 @@ async function readConnection() {
   try {
     connection = JSON.parse(await readFile(connectionFile, 'utf8'));
   } catch {
-    throw new Error('找不到本机服务，请在项目目录运行 .\\install.cmd。');
+    throw new Error('找不到本机服务，请运行 gmax doctor 检查。服务已停止时用 gmax doctor --fix service 启动。');
   }
 
   const { url, token } = connection ?? {};
   const port = typeof url === 'string' && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(url);
   if (!port || port[0] !== url || Number(port[1]) > 65535 ||
       typeof token !== 'string' || token.match(/^[A-Za-z0-9._~+/-]+=*$/)?.[0] !== token) {
-    throw new Error('连接信息无效，请在项目目录运行 .\\install.cmd 重启服务。');
+    // Preserve the error message for existing runCli integrations.
+    throw Object.assign(new Error('连接信息无效，请在项目目录运行 .\\install.cmd 重启服务。'), {
+      cliHint: '连接信息无效，请运行 gmax doctor 检查服务，按提示修复。',
+    });
   }
   return { url, token, connectionFile };
 }
@@ -137,7 +150,7 @@ async function request(connection, method, endpoint, body) {
       req.end(data);
     });
   } catch {
-    throw new Error('本机服务没有响应，请在项目目录运行 .\\install.cmd。');
+    throw new Error('本机服务没有响应，请运行 gmax doctor 检查。服务已停止时用 gmax doctor --fix service 启动。');
   }
 
   if (response.status >= 300 && response.status < 400) {
@@ -181,7 +194,8 @@ async function printHelp(tool, operation) {
   const name = toolNames.includes(tool) ? tool : suggestTool(tool);
   if (!name) throw new Error(unknownTool(tool));
   const alias = [name, name.slice(name.indexOf('.') + 1), name.replaceAll('.', '_')].includes(tool);
-  const text = (alias ? '' : `没有工具 ${tool}，下面是 ${name}。\n\n`) + helpText(name, operation);
+  const text = (alias ? '' : `没有工具 ${tool}，下面是 ${name}。\n\n`) + helpText(name, operation)
+    .replaceAll('node src/main.js ', 'gmax ').replaceAll('node src/accounts-cli.js list', 'gmax accounts');
   console.log(text);
   return { help: text };
 }
@@ -194,7 +208,7 @@ async function checkToolName(name) {
 function taskError(error, id) {
   if (error.message !== 'Task not found') return error;
   return new Error(`Task not found：没有任务号 ${id}。任务号是 run 返回的 id（不是 requestId，也不是 videoId 等对象 ID）；`
-    + '用 node src/main.js list 查最近的任务（--all 查全部），并确认 GAM_HOME 和服务用的是同一个目录。');
+    + '用 gmax list 查最近的任务（--all 查全部），并确认 GAM_HOME 和服务用的是同一个目录。');
 }
 
 // A local task such as test.echo is done almost at once: show its result without a separate get.
@@ -233,14 +247,14 @@ async function waitFor(connection, task, seconds) {
       failures = 0;
     } catch (error) {
       if (++failures >= 5) {
-        throw new Error(`${error.message} 任务 ${id} 可能还在进行，稍后用 get ${id} 查，不要重发。`);
+        throw new Error(`${error.message} 任务 ${id} 可能还在进行，稍后用 gmax get ${id} 查，不要重发。`);
       }
       // A restarted service has a new port and token.
       try { target = await readConnection(); } catch { /* Keep the last one and retry. */ }
     }
   }
   if (pending(current)) {
-    console.error(`等了 ${seconds} 秒还没出结果，任务没有取消。继续等：node src/main.js get ${id} --wait`);
+    console.error(`等了 ${seconds} 秒还没出结果，任务没有取消。继续等：gmax get ${id} --wait`);
     process.exitCode = 2;
   } else if (current.status !== 'succeeded') {
     console.error(current.status === 'interrupted'
@@ -335,7 +349,7 @@ async function list(args) {
     tasks: shown.map(summary),
     shown: shown.length,
     matched: matched.length,
-    ...(shown.length < matched.length && { hint: `只列最近 ${recent} 条，--all 看全部；get <id> 看详情。` }),
+    ...(shown.length < matched.length && { hint: `只列最近 ${recent} 条，--all 看全部；gmax get <id> 看详情。` }),
   }, connection.token);
   // One task per line, still a single JSON document.
   const { tasks: rows, ...totals } = result;
@@ -350,7 +364,7 @@ export async function runCli(argv) {
     if (argv.length > 3) throw invalidCommand();
     if (argv.length > 1) return printHelp(id, option);
     const result = { usage };
-    console.log(JSON.stringify(result));
+    console.log(process.stdout.isTTY ? firstSteps + '\n\n' + usage : JSON.stringify(result));
     return result;
   }
 
@@ -364,11 +378,14 @@ export async function runCli(argv) {
   let body;
   switch (command) {
     case 'doctor': {
-      if (argv.length !== 1) throw invalidCommand();
-      const { diagnose } = await import('./doctor.js').catch(() => {
-        throw Error('诊断组件加载失败，请检查 Node.js 版本并在项目目录运行 .\\install.cmd。');
+      const fix = argv.length === 3 && id === '--fix'
+        && ['service', 'environment', 'claude', 'codex', 'cursor'].includes(option);
+      if (!fix && argv.length !== 1) throw invalidCommand();
+      const { diagnose, repair } = await import('./doctor.js').catch(() => {
+        throw Error('诊断组件加载失败，请检查 Node.js 版本并重新运行安装命令。');
       });
-      return console.log((await diagnose(dataHome())).join('\n'));
+      const lines = fix ? await repair(dataHome(), option) : await diagnose(dataHome());
+      return console.log(lines.join('\n'));
     }
     case 'accounts':
     case 'alias': {
