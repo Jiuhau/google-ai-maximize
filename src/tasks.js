@@ -59,11 +59,18 @@ function saveArtifact(home, id, name, data) {
   return target;
 }
 
-function checkRetry(previous, name, input) {
+function publicTask(task) {
+  if (!task || !Object.hasOwn(task, 'revisionGet')) return task;
+  const { revisionGet, ...visible } = task;
+  return visible;
+}
+
+// Old tasks have no marker and may only satisfy ordinary get requests.
+function checkRetry(previous, name, input, revisionGet) {
   const { accountId, ...params } = input;
   const { accountId: originalAccount, ...original } = previous.input;
   const bound = previous.accountId ?? originalAccount;
-  if (previous.tool !== name || !isDeepStrictEqual(original, params)
+  if ((previous.revisionGet ?? false) !== revisionGet || previous.tool !== name || !isDeepStrictEqual(original, params)
       || (accountId !== undefined && bound !== undefined && accountId !== bound)) {
     throw requestError('Conflicting request ID', 409);
   }
@@ -214,6 +221,7 @@ export function createTasks(store, home, gemini, access) {
           accountId,
           taskId: id,
           ...(expectedIdentity && { expectedIdentity }),
+          ...(entry.task.revisionGet === true && { requireRevisionReceipt: true, expectedKind: 'slides' }),
           assertEnabled: () => {
             entry.controller.signal.throwIfAborted();
             checkEnabled(entry.tool);
@@ -427,17 +435,17 @@ export function createTasks(store, home, gemini, access) {
     }
   }
 
-  async function admit(tool, input) {
+  async function admit(tool, input, revisionGet) {
     const places = new Map();
     try {
-      return await enter(tool, input, places);
+      return await enter(tool, input, places, revisionGet);
     } catch (error) {
       for (const [accountId, place] of places) leave(accountId, place);
       throw error;
     }
   }
 
-  async function enter(tool, input, places) {
+  async function enter(tool, input, places, revisionGet) {
     checkEnabled(tool);
     const problem = access?.problem(tool, input);
     if (problem) throw requestError(problem, 409);
@@ -502,6 +510,7 @@ export function createTasks(store, home, gemini, access) {
       tool: name,
       status: 'queued',
       ...(requestId !== undefined ? { requestId } : {}),
+      ...(revisionGet && { revisionGet: true }),
       ...(accountId !== undefined ? { accountId } : {}),
       input,
       createdAt: now,
@@ -536,7 +545,7 @@ export function createTasks(store, home, gemini, access) {
     return track(async () => annotate(await accept(name, input, options)));
   }
 
-  async function accept(name, input, { replayOnly = false } = {}) {
+  async function accept(name, input, { replayOnly = false, requireRevisionReceipt, expectedKind } = {}) {
     if (closed) throw requestError('Task scheduler is closed', 503);
     const tool = store.getTool(name);
     if (!tool) throw requestError('Tool unavailable', 404);
@@ -552,27 +561,34 @@ export function createTasks(store, home, gemini, access) {
       throw await invalidInput(tool, input, result.error.issues);
     }
     const parsed = JSON.parse(JSON.stringify(result.data));
+    // Only the internal recovery caller supplies these options. Never merge a caller
+    // object with the execution context or infer a proof requirement from public input.
+    const revisionGet = requireRevisionReceipt !== undefined || expectedKind !== undefined;
+    if (revisionGet && (name !== 'notebook.studio' || parsed.operation !== 'get'
+        || requireRevisionReceipt !== true || expectedKind !== 'slides')) {
+      throw requestError('Invalid revision retrieval options', 400);
+    }
     const { requestId } = parsed;
     if (requestId === undefined) {
       if (replayOnly) throw requestError('Tool unavailable', 404);
-      return admit(tool, parsed);
+      return admit(tool, parsed, revisionGet);
     }
     const previous = store.findRequest(requestId);
-    if (previous) return checkRetry(previous, name, parsed);
+    if (previous) return checkRetry(previous, name, parsed, revisionGet);
 
     // One preparation per key across HTTP, CLI and MCP. Other keys proceed independently.
     const current = pending.get(requestId);
     if (current) {
       // Reject known conflicts immediately. An implicit account is known only after prepare.
-      checkRetry(current, name, parsed);
+      checkRetry(current, name, parsed, revisionGet);
       const original = await current.submission;
-      return structuredClone(checkRetry(original, name, parsed));
+      return structuredClone(checkRetry(original, name, parsed, revisionGet));
     }
     // The tool may have become available since the bridge's last discovery.
     // A lookup must never fall through to a new admission.
     if (replayOnly) throw requestError('Tool unavailable', 404);
-    const submission = admit(tool, parsed);
-    pending.set(requestId, { tool: name, input: parsed, submission });
+    const submission = admit(tool, parsed, revisionGet);
+    pending.set(requestId, { tool: name, input: parsed, revisionGet, submission });
     try {
       return await submission;
     } finally {
@@ -583,6 +599,7 @@ export function createTasks(store, home, gemini, access) {
   // What a queued task is waiting for, or whether an unknown result is still being fetched.
   // Derived when read, never stored.
   function annotate(task, names) {
+    task = publicTask(task);
     if (task?.notebookFetch) task = notebook.visible(task);
     if (task?.accountId) {
       try {
@@ -823,7 +840,7 @@ export function createTasks(store, home, gemini, access) {
     store.interrupt();
   }
 
-  return { describe, setEnabled, listTools, submit, getTask, list: listTasks, cancel,
+  return { describe, setEnabled, listTools, submit, getTask, list: listTasks, cancel: id => publicTask(cancel(id)),
     removeConversations: (...args) => {
       if (paused) throw requestError('服务正在更新，请稍后再试。', 503);
       return track(() => removeConversations(...args));
