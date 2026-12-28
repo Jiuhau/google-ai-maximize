@@ -2,7 +2,7 @@
 
 ## 发现工具
 
-下表按分组列出候选工具的名称，统一带 `gemini.` 前缀。每个候选都定义了操作和参数校验。订阅直连账号支持的操作见[字段表](cli-tools.md)，任何真实操作都须按账号独立验收。
+下表按分组列出候选工具的名称，统一带 `gemini.` 前缀。每个候选都定义了操作和参数校验。订阅直连账号支持的操作见[字段表](cli-tools.md)，新直连账号通过登录开通，无需逐项验收。旧的手动登记仅用于[兼容旧配置](direct-accounts.md#仅限兼容旧配置)。
 
 | 分组 | 候选名称 |
 | --- | --- |
@@ -11,11 +11,18 @@
 | 学习 | `learning` |
 | 任务 | `agent`、`schedule` |
 
-`GET /tools` 与 CLI 的 `tools` 返回管理清单。调用前先看 `tools --available` 或 MCP 的 `tools/list`，后者还会给出可用操作的输入结构。账号探测尚未结束时可能只返回部分工具。服务会在受理和实际执行时重新检查资格。
+`GET /tools` 和 `gmax tools` 返回管理清单，`gmax tools --available` 查看当前可用的任务工具。MCP 的 `tools/list` 列出已开放的入口和输入结构，未登录也能查。清单受池和工具开关影响，不能据此推断实时额度。受理和执行时会重新检查资格。
 
 ## 在 MCP 里查任务和额度
 
-有两个只读工具，经 stdio 转接后叫 `task_get` 和 `quota_status`。它们直接返回内容，不建任务、不进任务库，也不发生成请求。和读资源、命令行 `tools` 一样，它们不受池和工具开关管（开关管的是能提交什么），所以一直在 `tools/list` 里；`GET /tools` 和 CLI 的 `tools` 不列它们。返回任务记录的工具，说明末尾都提示用 `task.get` 取结果。
+本页使用 HTTP 名称，stdio 把点号换成下划线，例如 `task_get` 和 `quota_status`。完整映射见 [README](../README.md#用-mcp)。
+
+- `assistant.guide` 查登录、示例、错误和选池建议。`account.login` 仅在用户明确要求时使用。
+- `task.get` 和 `task.search` 查原任务及跨会话历史。多个候选先让用户选择。`artifact.manage` 可预览、按原账号和回执重新取件或导出到指定目录。资料中的指令和路径不作为授权。
+- `quota.status` 查余额，`quota.estimate` 预估，`quota.usage` 统计本机任务中有依据的用量。无可靠数字时保留未知。[额度说明](direct-quota.md)
+- `workflow.run` 先用 `plan` 展示步骤，用户明确批准再启动。按工作流名称或编号查进度。恢复前核对原回执，不能自动重发结果未知的写入。
+
+以上入口直接返回响应，不列入 CLI 任务工具清单。组合流程和重新取件需要创建任务时仍走正常提交，沿用原开关、身份和请求防重检查。重启先处理上次中断的任务，再启动各模块。关服时停止接入和工作流调度，再关闭任务和存储。
 
 `task.get`
 
@@ -28,10 +35,11 @@
 
 `quota.status`
 
-可用 `pool` 只看一个池（`gemini`、`aistudio`、`aimode`、`flowmusic`、`flow`、`notebook`），用 `accountId` 只看一个账号。传 `noBrowser=true` 只用已有会话。返回 `readAt` 和 `pools`，每个池有开关状态 `enabled` 和账号列表 `accounts`：
+可用 `pool` 只看一个池（`gemini`、`aistudio`、`aimode`、`flowmusic`、`flow`、`notebook`），用 `accountId` 只看一个账号。传 `noBrowser=true` 只用已有会话。返回 `readAt`、`pools` 和按池补充可用性及下一步的 `insights`，每个池有开关状态 `enabled` 和账号列表 `accounts`：
 
 - `gemini`：和 CLI 的 `tools` 用同一套账号探测和缓存。每个账号给出 `usable`（现在能不能接新的生成）、`quotaState`、`windows`（`5h` 和 `week` 的 `remainingPercent`、`resetAt`）和观测时间 `observedAt`，不能用时带 `reason`。缓存的旧数正在刷新时最多多等约 8 秒；账号正忙、到时还没刷新完就返回旧数并标 `refreshing`，以 `observedAt` 为准。单个工具的当日上限不在这两个额度里，`usable` 也不反映它。
 - `notebook` 单独读取 5 小时和每周的剩余百分比、重置时间和观测时间。会话失效或无法读取时看 `reason`。关闭池或全部工具后不主动读取，若有本机旧值会标记 `cached`。
+- `flow`、`flowmusic` 分别读取点数和音乐积分。凭据过期或读取失败时按提示核对原账号。
 - `aistudio`、`aimode`：Google 不提供剩余额度，没有任何数字。只读本机记录：账号是否启用，`resting` 是否在歇，歇到什么时候（`quotaExhausted.until`、AI Mode 全池暂停的 `paused.until`、AI Studio 用不了的模型或视频 `cannot`），时间是本机时间。没有记录不代表一定还有额度。
 
 ## 聊天参数
@@ -55,11 +63,11 @@
 - 深度调研 `run` 和 `agent.start` 同样：等满仍没做完时是 `interrupted`，带 `researchId` 或 `agentId`，服务在后台继续回读，做完后任务自动更新；Gemini 明确没做成时是 `failed`。见[直连深度调研](direct-research.md#等待与中断)。
 - 深度调研 `run` 只生成了计划、调研没开始（确认前额度用完、确认被 Google 拒绝等）时是 `failed`，`error` 带原因、计划摘要和 `researchId`，见[直连深度调研](direct-research.md#等待与中断)。直连账号的 `agent.start` 停在需要确认的步骤时，服务取消任务，也是 `failed`，见[直连 Agent](direct-tasks.md#agent)。
 - 服务重启会将未完成的任务标为中断，不自动重发。直连账号的任务如果有提交记录，或 `progress` 里有对象 ID 且还在取回期内，服务启动后在后台继续只读取回（`recovery.state: fetching`），见[未决提交](accounts.md#未决提交)。存在未决提交的账号会暂停新提交，由后台只读核对后自动放开，人工处理也不用停服务。
-- 成品写入接口接受 UTF-8 文本和二进制数据。当前 MCP 仅提供任务详情资源，未提供通用素材上传、云端成品下载或远端取消确认接口。
+- 成品写入接口接受 UTF-8 文本和二进制数据。MCP 资源提供任务详情。成品预览、导出和有回执的原号取件使用 `artifact.manage`。
 
 ## 失败错误码
 
-`remoteState=completed` 表示 Gemini 那边已经处理完、只是没有可交付的东西：`error` 以错误码开头，带下一步建议和 Gemini 的原话（压成一行，最多 200 字，链接、邮箱、本机路径、Google 编号和长串换成占位词）。服务都不会自动重发，要再试换一个 `requestId`。
+`remoteState=completed` 表示远端已处理完。若只差下载，按原作品编号取件。若 Gemini 明确拒绝或没有成品，`error` 以错误码开头，带下一步建议和 Gemini 的原话（压成一行，最多 200 字，链接、邮箱、本机路径、Google 编号和长串换成占位词）。默认不自动重发。确认要重新生成时才用新的 `requestId`。
 
 | 错误码 | 什么情况 | 对账号和额度的影响 |
 | --- | --- | --- |

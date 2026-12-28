@@ -9,7 +9,7 @@ import { dataHome } from './data-home.js';
 
 const requestLimit = 1024 * 1024;
 const responseLimit = 4 * 1024 * 1024;
-const unavailable = 'Google AI Maximize 服务未连接，请在项目目录运行 .\\install.cmd，再重新连接 MCP。';
+const unavailable = 'Google AI Maximize 服务未连接，请用 gmax doctor 核对服务和客户端接入。缺少命令时在项目目录运行 .\\install.cmd，再重新连接 MCP。';
 const methods = new Set([
   'initialize', 'notifications/initialized', 'ping', 'tools/list', 'tools/call',
   'prompts/list', 'prompts/get', 'resources/list', 'resources/templates/list', 'resources/read',
@@ -94,7 +94,82 @@ function exposedName(name) {
   return 'gam__' + createHash('sha256').update(name).digest('hex').slice(0, 59);
 }
 
-async function fetchTools(connection, version, timeout = 10000) {
+// References in service prose can precede discovery or refer to a disabled
+// tool. This vocabulary only formats text; it never authorizes a tool call.
+const references = new Set([
+  'account.login', 'assistant.guide', 'task.get', 'task.search', 'artifact.manage',
+  'quota.status', 'quota.estimate', 'quota.usage', 'workflow.run', 'test.echo',
+  'gemini.chat', 'gemini.search', 'gemini.research', 'gemini.analyze', 'gemini.image',
+  'gemini.video', 'gemini.music', 'gemini.canvas', 'gemini.slides', 'gemini.learning',
+  'gemini.agent', 'gemini.schedule', 'gemini.podcast', 'aimode.search',
+  'aistudio.generate', 'aistudio.video', 'aistudio.speech', 'aistudio.music',
+  'aistudio.transcribe', 'aistudio.image', 'flowmusic.song', 'flow.video', 'flow.image',
+  'flow.upscale', 'flow.edit', 'flow.extend', 'notebook.manage', 'notebook.sources',
+  'notebook.ask', 'notebook.studio',
+]);
+
+const reference = name => references.has(name) ? exposedName(name) : name;
+
+function guidance(value) {
+  // Match whole tokens. Keep domains, URLs, paths and longer filenames intact.
+  return value.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s，。；、）]+|[\w./\\:@?&#=%+~-]+/gi, reference);
+}
+
+// Only service-authored fields carry guidance. Example payloads, account
+// names, identifiers, and arbitrary strings are never interpreted as prose.
+function guideText(text) {
+  try {
+    const guide = JSON.parse(text);
+    if (!guide || typeof guide !== 'object' || Array.isArray(guide)) return text;
+    formatGuide(guide);
+    return JSON.stringify(guide);
+  } catch {
+    // Preserve unrecognized reply formats from a different service version.
+    return text;
+  }
+}
+
+function formatGuide(guide) {
+  function format(row, fields) {
+    if (!row || typeof row !== 'object') return;
+    for (const key of fields) {
+      if (typeof row[key] === 'string') row[key] = guidance(row[key]);
+    }
+  }
+  format(guide, ['description', 'constraints', 'usage', 'next', 'login', 'check', 'wait', 'table', 'pending', 'recovery']);
+  if (guide.tool) guide.tool = reference(guide.tool);
+  describeSchema(guide.inputSchema);
+  for (const sample of guide.examples ?? []) {
+    if (sample?.tool) sample.tool = reference(sample.tool);
+  }
+  if (guide.recommendation) {
+    const plan = guide.recommendation;
+    plan.tool = reference(plan.tool);
+    format(plan, ['why', 'usage', 'prerequisite']);
+    for (const mode of plan.researchModes ?? []) format(mode, ['reason']);
+  }
+  for (const item of guide.rejected ?? []) {
+    item.tool = reference(item.tool);
+    format(item, ['reason']);
+  }
+  for (const pool of guide.pools ?? []) {
+    format(pool, ['next']);
+    for (const key of ['listed', 'disabled']) {
+      if (Array.isArray(pool[key])) pool[key] = pool[key].map(reference);
+    }
+    for (const account of pool.accounts ?? []) format(account, ['next']);
+  }
+}
+
+function describeSchema(schema) {
+  if (!schema || typeof schema !== 'object') return;
+  for (const [key, value] of Object.entries(schema)) {
+    if (key === 'description' && typeof value === 'string') schema[key] = guidance(value);
+    else describeSchema(value);
+  }
+}
+
+async function fetchTools(connection, version, { timeout = 10000, localOnly = false } = {}) {
   const tools = [];
   const names = new Map();
   const cursors = new Set();
@@ -106,7 +181,10 @@ async function fetchTools(connection, version, timeout = 10000) {
   do {
     const reply = await forward(connection, {
       jsonrpc: '2.0', id: randomUUID(), method: 'tools/list',
-      ...(cursor === undefined ? {} : { params: { cursor } }),
+      ...((localOnly || cursor !== undefined) && { params: {
+        ...(localOnly && { _meta: { 'gam/localList': true } }),
+        ...(cursor !== undefined && { cursor }),
+      } }),
     }, version, signal);
     if (reply.error) return { error: reply.error };
     if (!Array.isArray(reply.result?.tools)) throw Error();
@@ -118,6 +196,8 @@ async function fetchTools(connection, version, timeout = 10000) {
       if (names.has(alias)) throw Error();
       names.set(alias, tool.name);
       const exposed = { ...tool, name: alias };
+      if (typeof exposed.description === 'string') exposed.description = guidance(exposed.description);
+      describeSchema(exposed.inputSchema);
       size += Buffer.byteLength(JSON.stringify(exposed));
       if (size > responseLimit) throw Error();
       tools.push(exposed);
@@ -185,7 +265,7 @@ export async function runBridge({
   }
 
   async function refresh(connection, timeout) {
-    const listing = await fetchTools(connection, version, timeout);
+    const listing = await fetchTools(connection, version, { timeout });
     if (listing.error) return listing;
     if (listing.probePending) {
       pendingUntil ??= performance.now() + pendingWindow;
@@ -271,6 +351,14 @@ export async function runBridge({
         if (!expectsReply && message.method !== 'notifications/initialized') continue;
         try {
           const connection = await readConnection(file);
+          if (message.method === 'tools/list' && message.params?._meta?.['gam/localList'] === true) {
+            // Never seed ordinary polling, pending discovery, replay aliases or
+            // change notifications with a partial diagnostic snapshot.
+            const listing = await fetchTools(connection, version, { localOnly: true });
+            await send({ jsonrpc: '2.0', id: message.id,
+              ...(listing.error ? { error: listing.error } : { result: { tools: listing.tools } }) });
+            continue;
+          }
           if (message.method === 'tools/list' || message.method === 'tools/call') {
             if (pendingUntil !== undefined && performance.now() >= pendingUntil) pendingUntil = undefined;
             const firstList = message.method === 'tools/list' && !listed;
@@ -320,18 +408,38 @@ export async function runBridge({
             // Clients send calls in parallel. The name is settled, so a slow submission must not
             // hold up the lines after it; replies carry their own id and may arrive in any order.
             const call = forward(connection, message, version, AbortSignal.timeout(callTimeout))
-              .then(send, () => fail(-32000, unavailable)).catch(() => {}).then(() => calls.delete(call));
+              .then(reply => {
+                if (message.params.name === 'assistant.guide') {
+                  for (const block of reply.result?.content ?? []) {
+                    if (block.type === 'text') block.text = guideText(block.text);
+                  }
+                }
+                if (reply.error?.message === 'Tool unavailable: ' + message.params.name) {
+                  reply.error.message = 'Tool unavailable: ' + reference(message.params.name);
+                }
+                return send(reply);
+              }, () => fail(-32000, unavailable + ' 若已提交或结果不明，用 task_get 或 task_search 查询，切勿重发。'))
+              .catch(() => {}).then(() => calls.delete(call));
             calls.add(call);
             continue;
           }
           const reply = await forward(connection, message, version, AbortSignal.timeout(10000));
           if (message.method === 'initialize' && reply?.result) {
+            if (reply.result.instructions) reply.result.instructions = guidance(reply.result.instructions);
             version = reply.result.protocolVersion;
             if (typeof version !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(version)) throw Error();
             reply.result.capabilities = {
               ...reply.result.capabilities,
               tools: { ...reply.result.capabilities?.tools, listChanged: true },
             };
+          }
+          if (message.method === 'prompts/get' && message.params?.name === 'login') {
+            for (const item of reply?.result?.messages ?? []) {
+              if (item.content?.type === 'text') {
+                item.content.text = item.content.text.replace('google_ai_maximize 的 account.login 一次',
+                  'google_ai_maximize 的 account_login 一次');
+              }
+            }
           }
           if (message.method === 'notifications/initialized') initialized = true;
           if (expectsReply) await send(reply);

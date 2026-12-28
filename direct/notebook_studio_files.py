@@ -9,6 +9,7 @@ from xml.etree import ElementTree
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from notebook_learning import FILES, content
 from media import staging
 from vault import Failure, data_root
 
@@ -138,23 +139,32 @@ def _format(path, kind, size, output_format="pdf"):
     raise ValueError("Unexpected Studio file format")
 
 
-async def download(api, stage, notebook, artifact, kind, output_format="pdf"):
+async def download(api, stage, notebook, artifact, kind, output_format="pdf", *, sources=None, bound=None):
     stage_for(str(stage))
     with TemporaryDirectory(dir=stage) as scratch:
         path = Path(scratch) / "output"
         async with asyncio.timeout(180):
-            if kind == "audio":
+            if kind in FILES:
+                data = await content(api, notebook, artifact, kind, sources, single=bound is not None)
+                if not 0 < len(data) <= 16 * 1024 * 1024:
+                    raise ValueError
+                with path.open("xb") as stream:
+                    stream.write(data)
+            elif kind == "audio":
                 await api.download_audio(notebook, str(path), artifact_id=artifact)
             elif kind == "report":
                 await api.download_report(notebook, str(path), artifact_id=artifact)
             elif kind == "slides" and output_format in ("pdf", "pptx"):
-                await api.download_slide_deck(notebook, str(path), artifact_id=artifact, output_format=output_format)
+                # Download from the exact list snapshot checked against the revision receipt.
+                extra = {"artifacts_data": [bound]} if bound is not None else {}
+                await api.download_slide_deck(notebook, str(path), artifact_id=artifact,
+                                              output_format=output_format, **extra)
             else:
                 raise ValueError
         if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
             raise ValueError
         size = path.stat().st_size
-        name, mime = _format(path, kind, size, output_format)
+        name, mime = FILES[kind] if kind in FILES else _format(path, kind, size, output_format)
         # Publish exclusively. Never overwrite a file left by another caller.
         os.link(path, stage / name)
         return dict(name=name, mimeType=mime, sizeBytes=size)

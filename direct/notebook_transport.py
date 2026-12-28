@@ -9,7 +9,6 @@ from unittest.mock import patch
 
 import httpx
 from notebooklm._web.params import artifacts as payload
-from notebooklm.types import ReportFormat
 from notebooklm.rpc.types import BATCHEXECUTE_URL, QUERY_URL, UPLOAD_URL, RPCMethod as RPC
 
 from vault import Failure
@@ -30,6 +29,11 @@ WRITES = {
     "ask": ("ask",),
     "studioSlides": (RPC.CREATE_ARTIFACT,),
     "studioAudio": (RPC.CREATE_ARTIFACT,),
+    "researchStart": (RPC.START_FAST_RESEARCH,),
+    "researchImport": (RPC.IMPORT_RESEARCH,),
+    "studioQuiz": (RPC.CREATE_ARTIFACT,),
+    "studioFlashcards": (RPC.CREATE_ARTIFACT,),
+    "studioReviseSlide": (RPC.REVISE_SLIDE,),
     "studioReport": (RPC.CREATE_ARTIFACT,),
     "studioVideo": (RPC.CREATE_ARTIFACT,),
     "studioMindMap": (RPC.CREATE_ARTIFACT,),
@@ -76,6 +80,13 @@ class LimitedStream(httpx.AsyncByteStream):
 
 
 def matches(action, expected, method, params):
+    if action in ("researchStart", "researchImport"):
+        import notebook_research
+        return notebook_research.matches(action, expected, method, params) is True
+    if action == "studioReviseSlide":
+        allowed = payload.build_revise_slide_params(
+            expected["parentArtifactId"], expected["page"] - 1, expected["instructions"])
+        return method == RPC.REVISE_SLIDE and json.dumps(params) == json.dumps(allowed)
     book = expected.get("notebookId")
     sources = [[s] for s in expected.get("sourceIds", [])]
     if action in ("sourceDrive", "driveSync", "driveCheck"):
@@ -99,9 +110,15 @@ def matches(action, expected, method, params):
         args = (book, expected["sourceIds"])
         options = dict(language=expected.get("language", "zh_Hans"), instructions=expected.get("instructions"))
         if action == "studioReport":
+            from notebook_learning import report_options
             allowed = payload.build_report_artifact_params(
-                *args, report_format=ReportFormat.BRIEFING_DOC, language=options["language"],
-                custom_prompt=None, extra_instructions=options["instructions"])
+                *args, language=options["language"], **report_options(expected))
+        elif action in ("studioQuiz", "studioFlashcards"):
+            from notebook_learning import study_options
+            options.update(study_options("quiz" if action == "studioQuiz" else "flashcards"))
+            build = (payload.build_quiz_artifact_params if action == "studioQuiz"
+                     else payload.build_flashcards_artifact_params)
+            allowed = build(*args, **options, quantity=None, difficulty=None)
         elif action == "studioAudio":
             allowed = payload.build_audio_artifact_params(*args, **options, audio_format=None, audio_length=None)
         elif action == "studioSlides":
@@ -151,7 +168,7 @@ class Boundary:
         self.remaining = MAX_DOWNLOAD
         self.download_ready = False
         self.media_ready = False
-        self.map_id = None
+        self.interactive_id = None
         self.media_redirect = None
 
     def studio_progress(self, *, media_kind=None, **event):
@@ -163,13 +180,15 @@ class Boundary:
             self.download_ready = True
             self.media_ready = (media_kind in ("audio", "video", "infographic")
                                 and self.action in ("studioGet", "studioAudio", "studioVideo", "studioInfographic"))
-            if media_kind == "mindMap" and self.action in ("studioGet", "studioMindMap"):
-                self.map_id = event["artifactId"]
+            if (media_kind in ("mindMap", "quiz", "flashcards")
+                    and self.action in ("studioGet", "studioMindMap", "studioQuiz", "studioFlashcards")):
+                self.interactive_id = event["artifactId"]
 
     def authorize(self, request):
         if self.expected is not None or request.get("notebookId") != self.book:
             raise blocked()
         self.expected = dict(request, sourceIds=list(request.get("sourceIds", ())))
+        self.expected.pop("expectedIdentity", None)
 
     def check(self, request):
         redirect, self.media_redirect = self.media_redirect, None
@@ -201,6 +220,7 @@ class Boundary:
                 request.headers["Accept-Encoding"] = "identity"
                 return 0
             if ((self.action in ("studioGet", "studioAudio", "studioSlides")
+                 or (self.download_ready and self.action == "studioReviseSlide")
                  or (self.media_ready and self.action in ("studioVideo", "studioInfographic")))
                     and url.path != "/" and "%" not in host and "\\" not in host and (
                 host in ("notebook.google.com", "notebooklm.google.com", "drive.usercontent.google.com",
@@ -225,12 +245,23 @@ class Boundary:
                 raise blocked()
         if endpoint == BATCHEXECUTE_URL:
             method, params = rpc_method(request)
-            if (method in (RPC.CREATE_ARTIFACT, RPC.GET_INTERACTIVE_HTML, RPC.CHECK_SOURCE_FRESHNESS,
+            if (method in (RPC.START_FAST_RESEARCH, RPC.START_DEEP_RESEARCH, RPC.IMPORT_RESEARCH,
+                           RPC.POLL_RESEARCH, RPC.GET_SHARE_STATUS, RPC.REVISE_SLIDE, RPC.CREATE_ARTIFACT,
+                           RPC.GET_INTERACTIVE_HTML, RPC.CHECK_SOURCE_FRESHNESS,
                            RPC.REFRESH_SOURCE) or (method == RPC.ADD_SOURCE and self.action == "sourceDrive")):
                 if not self.book or url.params.get_list("source-path") != [f"/notebook/{self.book}"]:
                     raise blocked()
+            if method == RPC.GET_SHARE_STATUS:
+                if (self.action not in ("researchStart", "researchStatus", "researchImport")
+                        or params != [self.book, [2]]):
+                    raise blocked()
+                return
+            if method == RPC.POLL_RESEARCH:
+                if self.action not in ("researchStatus", "researchImport") or params != [None, None, self.book]:
+                    raise blocked()
+                return
             if method == RPC.GET_INTERACTIVE_HTML:
-                if not self.map_id or params != [self.map_id]:
+                if not self.interactive_id or params != [self.interactive_id]:
                     raise blocked()
                 return
             if method == RPC.CHECK_SOURCE_FRESHNESS:

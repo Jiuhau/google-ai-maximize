@@ -4,7 +4,9 @@
 
 ## 1. 每开一个 PowerShell 窗口先做
 
-在项目目录里执行：
+安装后新开普通终端，任意目录运行 `gmax` 或 `gmax --help` 查看入门步骤。输出重定向或接管道时仍返回含 `usage` 的 JSON，方便脚本读取。工具名用点号，例如 `gemini.chat`。只想在 AI 客户端里用，直接照 [第一次使用](../README.md#第一次用照着说) 说即可。
+
+在 Windows PowerShell 5.1 里要通过管道发中文时，先执行下面两行。
 
 ```powershell
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -13,14 +15,14 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
 - 不用设 `GAM_HOME`：命令行默认就读正式服务的数据目录（[规则](../README.md#数据目录)）。自己用 `npm start` 起服务时如果设过 `GAM_HOME`，这里要设成同一个。
 - 第一行让管道里的中文不变成 `?`。
-- 第二行只在用变量接住输出（`$r = node ...`）或接 `ConvertFrom-Json` 时需要。
+- 第二行只在用变量接住输出（`$r = gmax ...`）或接 `ConvertFrom-Json` 时需要。
 
 ## 2. 先试通
 
 ```powershell
-node src/main.js status
-node src/main.js tools --available
-'{"text":"你好"}' | node src/main.js run test.echo -
+gmax status
+gmax tools --available
+'{"text":"你好"}' | gmax run test.echo -
 ```
 
 `test.echo` 不耗额度，直接打印结果（`status` 为 `succeeded`，`result.text` 是“你好”）。`tools --available` 列出现在能调的工具和操作。
@@ -28,7 +30,7 @@ node src/main.js tools --available
 然后发一次真实请求（消耗订阅额度）：
 
 ```powershell
-'{"operation":"new","requestId":"chat-001","prompt":"用一句话介绍你自己"}' | node src/main.js run gemini.chat - --wait
+'{"operation":"new","requestId":"chat-001","prompt":"用一句话介绍你自己"}' | gmax run gemini.chat - --wait
 ```
 
 `requestId` 是你自己起的请求号。每个新请求换一个；只有重试同一请求时沿用，这样不会重复发送。
@@ -36,8 +38,8 @@ node src/main.js tools --available
 ## 3. 不知道要填什么
 
 ```powershell
-node src/main.js help gemini.video
-node src/main.js help gemini.research run
+gmax help gemini.video
+gmax help gemini.research run
 ```
 
 列出每个操作的必填和可选字段、取值范围和可以直接复制的示例。`run <工具> --help` 效果相同。
@@ -86,16 +88,16 @@ node src/main.js help gemini.research run
 
 生成的文件路径在 `result.artifacts`。
 
-`failed` 的 `error` 开头是错误码（`REFUSED`、`TOOL_LIMIT` 等），含义和下一步见[错误码](runtime.md#失败错误码)。音乐、视频、播客、深度调研、agent 等满上限没出结果时是 `interrupted`，服务在后台继续取回，也可以用 `progress` 里的 ID 执行 `get`。后台核对结果不明的提交见[未决提交](accounts.md#未决提交)（`node src/main.js pending`），删掉本服务留在网页历史里的对话见[清理](cleanup.md)（`node src/main.js cleanup`）。
+`failed` 的 `error` 开头是错误码（`REFUSED`、`TOOL_LIMIT` 等），含义和下一步见[错误码](runtime.md#失败错误码)。音乐、视频、播客、深度调研、agent 等满上限没出结果时是 `interrupted`，服务在后台继续取回，也可以用 `progress` 里的 ID 执行 `get`。后台核对结果不明的提交见[未决提交](accounts.md#未决提交)（`gmax pending`），删掉本服务留在网页历史里的对话见[清理](cleanup.md)（`gmax cleanup`）。
 
 ## 6. 找以前的任务
 
 ```powershell
-node src/main.js list
-node src/main.js list --status failed --tool gemini.video
-node src/main.js list --all
-node src/main.js get <任务号>
-node src/main.js cancel <任务号>
+gmax list
+gmax list --status failed --tool gemini.video
+gmax list --all
+gmax get <任务号>
+gmax cancel <任务号>
 ```
 
 `list` 默认只列最近 20 条：任务号、工具、操作、账号、状态、时间。完整内容用 `get`。
@@ -107,7 +109,7 @@ node src/main.js cancel <任务号>
 长参数或带引号的内容可以存成文件：
 
 ```powershell
-node src/main.js run gemini.chat --input .\ask.json --wait
+gmax run gemini.chat --input .\ask.json --wait
 ```
 
 文件要是 UTF-8 或 UTF-16（带不带 BOM 都行）。Windows PowerShell 5.1 里用 `Set-Content -Encoding UTF8` 或直接 `>`、`Out-File` 保存；不带 `-Encoding` 的 `Set-Content` 写的是系统本地编码，中文会被拒绝。
@@ -126,10 +128,24 @@ cmd 不认单引号，用 `--input`。
 
 | 报错 | 怎么办 |
 | --- | --- |
-| `Cannot read connection.json` / `Cannot connect` | 服务没在运行，或 `GAM_HOME` 和服务的不一致 |
+| 找不到本机服务、连接信息无效或没有响应 | 先运行 `gmax doctor`，核对数据目录。确认服务已停止时可用 `gmax doctor --fix service` 启动 |
 | `没有工具 …` | 按提示改工具名 |
 | `Invalid JSON input.` | 按提示的行列改；5.1 里别把 JSON 直接写在命令行上 |
 | `Invalid tool input: …` | 按提示补字段或改值，`help <工具>` 看全部字段 |
-| `Tool unavailable` | 工具没开放，`node src/main.js tools` 看 `reason` |
-| `Conflicting request ID` | 这个 `requestId` 用过且内容不同，换一个 |
+| `Tool unavailable` | 工具没开放，`gmax tools` 看 `reason` |
+| `Conflicting request ID` | 先找原任务核对内容。只有确定是新请求才换编号 |
 | `Task not found` | 用 `list` 找任务号 |
+
+### 只修需要的那一项
+
+`gmax doctor` 只检查。根据诊断结果选择一条，每次只修一个目标。修完重开相应的终端或客户端，重新检查。
+
+| 要修什么 | 命令 |
+| --- | --- |
+| 环境和命令路径 | `gmax doctor --fix environment` |
+| 已停止的服务 | `gmax doctor --fix service` |
+| Claude Code 连接 | `gmax doctor --fix claude` |
+| Codex 连接 | `gmax doctor --fix codex` |
+| Cursor 连接 | `gmax doctor --fix cursor` |
+
+如果新开终端仍找不到 `gmax`，请让 AI「检查 Google AI Maximize 的安装和命令路径，只修复环境」，或按[安装说明](release-direct.md)处理。

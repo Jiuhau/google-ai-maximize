@@ -3,15 +3,18 @@ import { join } from 'node:path';
 import { accountReader } from './gemini/access/accounts.js';
 import { definitions } from './gemini/contracts.js';
 import { loginTracker } from './login-status.js';
-import { contracts, knownIds, languageCode, quotaResult } from './notebook-contracts.js';
+import { favorites, downloadAll } from './notebook-library.js';
+import { checkResearchResult } from './notebook-research.js';
+import { attachTable, tableQuestion } from './notebook-table.js';
+import { contracts, knownIds, languageCode, productKind, quotaResult } from './notebook-contracts.js';
 import { checkUrl, collect, withNotebookStage } from './notebook-files.js';
 import { failure, runWorker } from './notebook-worker.js';
 import { refusal } from './refusals.js';
 
-const writing = input => !['list', 'get', 'checkDrive'].includes(input.operation);
+const writing = input => !['list', 'get', 'checkDrive', 'search', 'favorites', 'downloadAll', 'researchStatus'].includes(input.operation);
 const downloads = new Set(['studioAudio', 'studioSlides', 'studioGet', 'studioReport', 'studioVideo',
-  'studioMindMap', 'studioInfographic']);
-const readyId = { notebookCreate: 'notebookId', sourceText: 'sourceId', sourceUrl: 'sourceId', sourceFile: 'sourceId',
+  'studioMindMap', 'studioInfographic', 'studioReviseSlide', 'studioQuiz', 'studioFlashcards']);
+const readyId = { researchStart: 'researchId', notebookCreate: 'notebookId', sourceText: 'sourceId', sourceUrl: 'sourceId', sourceFile: 'sourceId',
   sourceDrive: 'sourceId', ask: 'conversationId' };
 
 export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, resolveHost, runBatch } = {}) {
@@ -96,7 +99,22 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
     const expectedIdentity = checkBinding(accountId, context.expectedIdentity);
     if (input.operation === 'batch') return batch(contract, input, { ...context, expectedIdentity });
     const [action, , schema] = contract.route(input);
-    const { operation, requestId, file, ...params } = input;
+    const { operation, requestId, file, outputFormat, interactive, ...params } = input;
+    function guard() {
+      context.signal?.throwIfAborted();
+      assertEnabled?.();
+      checkBinding(accountId, expectedIdentity);
+    }
+    const run = (single, options) => execute(contract, contract.inputSchema.parse(single),
+      { ...context, expectedIdentity, releaseAccount: undefined, ...options });
+    if (action === 'downloadAll') return downloadAll(input, context, run, guard);
+    if (['favorites', 'favorite', 'unfavorite'].includes(action)) return favorites(home, input, expectedIdentity, run, guard);
+    if (outputFormat === 'csv') params.question = tableQuestion(params.question);
+    if (action === 'researchStatus' && context.noBrowser === true) params.noBrowser = true;
+    if (action === 'studioReviseSlide') {
+      params.parentArtifactId = params.artifactId;
+      delete params.artifactId;
+    }
     if (params.sourceIds) params.sourceIds = [...new Set(params.sourceIds)];
     if (action === 'notebookList') params.limit ??= 20;
     if (downloads.has(action)) {
@@ -105,8 +123,13 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
         params.download ??= true;
         if (context.noBrowser === true) params.noBrowser = true;
         if (context.expectedKind) params.expectedKind = context.expectedKind;
+        if (context.requireRevisionReceipt === true) params.requireRevisionReceipt = true;
+        if (interactive !== undefined) {
+          if (context.expectedKind && context.expectedKind !== 'mindMap') throw failure('INVALID_REQUEST', 'notStarted');
+          params.expectedKind = 'mindMap';
+        }
         if (context.expectedSourceIds) params.expectedSourceIds = context.expectedSourceIds;
-      } else params.language = languageCode(params.language ?? 'zh_Hans');
+      } else if (action !== 'studioReviseSlide') params.language = languageCode(params.language ?? 'zh_Hans');
     }
     const signal = AbortSignal.any([AbortSignal.timeout(timeoutMs ?? (360 + (params.waitSeconds ?? 0)) * 1000),
       ...(context.signal ? [context.signal] : [])]);
@@ -119,6 +142,7 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
     let freed = false;
     function progress(update, evidence = {}) {
       if (evidence.ready && (!downloads.has(action) || !update.notebookId || !update.artifactId)) throw Error();
+      if (action === 'studioReviseSlide' && update.artifactId === params.parentArtifactId) throw Error();
       if (Object.entries(update).some(([key, value]) => ids[key] && ids[key] !== value)) throw Error();
       Object.assign(ids, update);
       // A read-only get can prove readiness but never submits new work.
@@ -126,6 +150,8 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
       ready ||= evidence.ready === true;
       onProgress?.({ ...ids, accountId, ...(params.format && { format: params.format }),
         ...(submittedAt && { submittedAt }), ...(ready && { ready }),
+        ...(ids.researchId && { next: operation === 'researchImport'
+          ? '原账号同本 list 核对来源，勿重复导入。' : '原账号同本 researchStatus 只读查询，不要重发研究。' }),
         ...(downloads.has(action) && { next: ids.artifactId ? '用原账号调用 notebook.studio get 只读取件，不要重复生成。'
           : '用原账号调用 notebook.studio list 核对成品，不要重复生成。' }) });
       if (!freed && receipt && ids[receipt] && !params[receipt]) {
@@ -141,22 +167,47 @@ export function createNotebookTools(home, gemini, { spawnProcess, timeoutMs, res
       const request = { ...params, accountId, action, ...stage, expectedIdentity };
       started = true;
       const raw = await logins.track(accountId, runWorker(home, request, { signal, spawnProcess, progress, writing: writing(input) }));
+      try { guard(); }
+      catch (error) {
+        // A late account change cannot turn an accepted write into an unsent request.
+        if (writing(input)) throw failure('BINDING_CHANGED', 'unknown', '提交后账号或工具状态已变，请用原账号核对。', ids);
+        throw error;
+      }
       const parsed = schema.safeParse(raw);
       if (!parsed.success) throw failure('INVALID_RESPONSE', 'unknown', undefined, ids);
       const result = parsed.data;
+      if (action.startsWith('research')) checkResearchResult(input, result);
+      if (operation === 'search') {
+        if (result.notebooks.length !== Math.min(result.total, params.limit)) throw failure('INVALID_RESPONSE', 'notStarted');
+        result.ambiguous = result.total > 1;
+        if (result.ambiguous) result.next = '匹配多本，请让用户选择 notebookId，不要按名称猜测。';
+      }
       const returned = action === 'driveCheck' && params.sourceId && result.sources.length === 1
         ? { ...result, sourceId: result.sources[0].sourceId } : result;
       if (Object.entries(ids).some(([key, value]) => returned[key] !== value)
-          || downloads.has(action) && action !== 'studioGet' && result.kind !== operation
-          || action === 'studioGet' && context.expectedKind && result.kind !== context.expectedKind
+          || downloads.has(action) && action !== 'studioGet' && result.kind !== productKind(operation)
+          || action === 'studioGet' && params.expectedKind && result.kind !== params.expectedKind
           || params.format && result.kind !== 'slides'
           || action === 'ask' && params.sourceIds && result.citations.some(c => !params.sourceIds.includes(c.sourceId))) {
         throw failure('INVALID_RESPONSE', 'unknown', undefined, ids);
       }
+      if (outputFormat === 'csv') {
+        attachTable(result, writeArtifact);
+        if (!result.table.ok) {
+          onProgress?.({ ...result, accountId, ...(submittedAt && { submittedAt }), next: result.table.message });
+          throw failure(result.table.code, 'completed', result.table.message);
+        }
+      }
       if (downloads.has(action)) {
         progress(knownIds.parse(result), { ready: result.status === 'ready' });
         if (result.status !== 'ready') throw failure('NOT_READY', 'unknown', undefined, ids);
-        if (params.download !== false) result.artifacts = await collect(stage.stagingDir, result, writeArtifact, params.format);
+        if (params.download !== false) result.artifacts = await collect(stage.stagingDir, result, (name, bytes) => {
+          guard();
+          return writeArtifact(name, bytes);
+        }, params.format, {
+          interactive, remainingBytes: context.remainingBytes,
+          allowLegacyMultiSelect: action === 'studioGet' && !context.recovering,
+        });
         delete result.file;
       }
       return { ...result, accountId };

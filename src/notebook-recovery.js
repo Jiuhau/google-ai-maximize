@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { accountReader } from './gemini/access/accounts.js';
 import { definitions } from './gemini/contracts.js';
+import { generatedKinds, productKind } from './notebook-contracts.js';
 
 const studio = 'notebook.studio';
-const kinds = new Set(['audio', 'slides', 'report', 'video', 'infographic', 'mindMap']);
+const kinds = new Set([...generatedKinds, 'reviseSlide']);
 const lifetime = 2 * 60 * 60_000;
 const leaseMs = 370_000; // A zero-wait get has a 360s worker timeout, including download.
 // A background read may outlive the cached session. Only another normal call
@@ -96,7 +97,9 @@ export function notebookRecovery(store, home, saveArtifact) {
         < delayFor(record.checks, Date.now() - Date.parse(row.createdAt))) return;
 
     const get = { operation: 'get', accountId, notebookId: input.notebookId, artifactId: record.artifactId,
-      waitSeconds: 0, download: input.download !== false, ...(input.operation === 'slides' && input.format && { format: input.format }) };
+      waitSeconds: 0, download: input.download !== false,
+      ...(input.operation === 'mindMap' && input.interactive !== undefined && { interactive: input.interactive }),
+      ...(productKind(input.operation) === 'slides' && input.format && { format: input.format }) };
     if (!tool.inputSchema.safeParse(get).success) return stop(row, '无法核对取件参数。');
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(Math.max(1, record.until - Date.now()))]);
@@ -113,7 +116,9 @@ export function notebookRecovery(store, home, saveArtifact) {
     const folder = task.notebookFetch.version;
     try {
       const result = await tool.execute(get, {
-        signal, accountId, expectedIdentity, taskId: id, noBrowser: true, expectedKind: input.operation, assertEnabled,
+        signal, accountId, expectedIdentity, taskId: id, noBrowser: true, recovering: true,
+        expectedKind: productKind(input.operation), assertEnabled,
+        ...(input.operation === 'reviseSlide' && { requireRevisionReceipt: true }),
         ...(input.sourceIds && { expectedSourceIds: [...new Set(input.sourceIds)] }),
         onProgress(value) {
           assertEnabled();
@@ -132,7 +137,7 @@ export function notebookRecovery(store, home, saveArtifact) {
         },
       });
       assertEnabled();
-      if (result.status !== 'ready' || result.kind !== input.operation || result.accountId !== accountId
+      if (result.status !== 'ready' || result.kind !== productKind(input.operation) || result.accountId !== accountId
           || result.notebookId !== get.notebookId || result.artifactId !== get.artifactId
           || Boolean(result.artifacts?.length) !== get.download) throw Error();
       update(task, { status: 'succeeded', result, error: undefined, remoteState: undefined,

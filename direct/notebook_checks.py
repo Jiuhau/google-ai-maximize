@@ -14,17 +14,31 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from notebooklm import _settings
+from notebooklm._web import usage as web_usage
 from notebooklm._web.rows.notebooks import decode_notebook
+from notebooklm._web.rows.usage import UsageActionRow, UsageSummaryRow
 from notebooklm._web.sources.listing import SourceLister
+from notebooklm.exceptions import DecodingError
 from notebooklm.types import Notebook, SharePermission, UsageActionKind, UsageWindowKind, SourceStatus
 
 import attachments
 from vault import Failure, data_root
 
-GENERATIONS = {"ask": UsageActionKind.QNA, "studioAudio": UsageActionKind.AUDIO_OVERVIEW,
+RESEARCH = {"researchStart", "researchStatus", "researchImport"}
+GENERATIONS = {"studioQuiz": UsageActionKind.QUIZ, "studioFlashcards": UsageActionKind.FLASHCARDS,
+               "studioReviseSlide": UsageActionKind.SLIDES_EDITING,
+               "ask": UsageActionKind.QNA, "studioAudio": UsageActionKind.AUDIO_OVERVIEW,
                "studioSlides": UsageActionKind.SLIDES, "studioReport": UsageActionKind.REPORTS,
                "studioVideo": UsageActionKind.VIDEO_OVERVIEW, "studioMindMap": UsageActionKind.MINDMAP,
                "studioInfographic": UsageActionKind.INFOGRAPHIC}
+ESTIMATES = {
+    UsageActionKind.QNA: "ask", UsageActionKind.AUDIO_OVERVIEW: "audio",
+    UsageActionKind.SLIDES: "slides", UsageActionKind.VIDEO_OVERVIEW: "video",
+    UsageActionKind.MINDMAP: "mindMap", UsageActionKind.INFOGRAPHIC: "infographic",
+    UsageActionKind.REPORTS: "report", UsageActionKind.QUIZ: "quiz",
+    UsageActionKind.FLASHCARDS: "flashcards", UsageActionKind.SLIDES_EDITING: "reviseSlide",
+    UsageActionKind.FAST_RESEARCH: "researchFast", UsageActionKind.DEEP_RESEARCH: "researchDeep",
+}
 DRIVE = {"sourceDrive", "driveCheck", "driveSync"}
 TIERS = {2: "Pro", 3: "Ultra", 6: "Ultra"}
 
@@ -55,7 +69,7 @@ def validate(request):
     if "fileSha256" in request and action != "sourceFile":
         raise invalid()
     if action not in {"quota", "notebookList", "notebookCreate", "notebookGet", "sourceList",
-                      "sourceText", "sourceUrl", "sourceFile", "studioGet", "studioList", *DRIVE, *GENERATIONS}:
+                      "sourceText", "sourceUrl", "sourceFile", "studioGet", "studioList", *DRIVE, *RESEARCH, *GENERATIONS}:
         raise invalid()
     if action not in ("quota", "notebookList", "notebookCreate"):
         identifier(request.get("notebookId"))
@@ -70,14 +84,37 @@ def validate(request):
         field(request.get("question"), 10000)
         if "conversationId" in request:
             identifier(request["conversationId"])
+    if action == "notebookList" and "query" in request:
+        field(request["query"], 500)
+    if action in RESEARCH:
+        import notebook_research
+        notebook_research.validate(request)
+    if action == "studioReviseSlide":
+        identifier(request.get("parentArtifactId"))
+        field(request.get("instructions"), 10000)
+        if (type(request.get("page")) is not int or request["page"] < 1
+                or any(key in request for key in ("artifactId", "sourceIds", "language"))):
+            raise invalid()
+    elif "parentArtifactId" in request or "page" in request:
+        raise invalid()
+    if "reportType" in request:
+        from notebook_learning import report_options
+        if action != "studioReport":
+            raise invalid()
+        report_options(request)
     if action in DRIVE:
         import notebook_drive
         notebook_drive.validate(request)
-    if "format" in request and (action not in ("studioGet", "studioSlides")
+    if "format" in request and (action not in ("studioGet", "studioSlides", "studioReviseSlide")
                                 or request["format"] not in ("pdf", "pptx")):
         raise invalid()
     if "expectedKind" in request and (action != "studioGet" or request["expectedKind"] not in
-                                      ("audio", "slides", "report", "video", "mindMap", "infographic")):
+                                      ("audio", "slides", "report", "video", "mindMap", "infographic",
+                                       "dataTable", "quiz", "flashcards")):
+        raise invalid()
+    if "requireRevisionReceipt" in request and (
+            action != "studioGet" or request["requireRevisionReceipt"] is not True
+            or request.get("expectedKind") != "slides"):
         raise invalid()
     if action == "studioGet":
         identifier(request.get("artifactId"))
@@ -88,7 +125,7 @@ def validate(request):
     wait = request.get("waitSeconds", 0)
     if type(wait) is not int or not 0 <= wait <= 900 or type(request.get("noBrowser", False)) is not bool:
         raise invalid()
-    if request.get("noBrowser") and action not in ("quota", "studioGet", "driveCheck"):
+    if request.get("noBrowser") and action not in ("quota", "studioGet", "driveCheck", "researchStatus"):
         raise invalid()
     return action
 
@@ -153,6 +190,45 @@ def unknown_quota():
     return Failure("QUOTA_UNAVAILABLE", "无法确认 Notebook 订阅或可用额度，请在原账号检查设置中的用量。")
 
 
+def _estimate_rows(rows):
+    # Web 0.8.7 rejects the entire summary on one malformed action, then
+    # projects absent availability to False. Filter only the read-only view.
+    if not isinstance(rows, list):
+        return []
+    unique = {}
+    for raw in rows:
+        code = UsageActionRow(raw).action_code
+        if type(code) is int and code in ESTIMATES:
+            unique[code] = None if code in unique else raw
+    result = []
+    for raw in unique.values():
+        if raw is None:
+            continue
+        try:
+            row = web_usage._decode_action(raw)
+        except DecodingError:
+            continue
+        if type(row.has_sufficient_quota) is bool:
+            result.append(raw)
+    return result
+
+
+def _estimates(actions):
+    # Server estimates do not identify a window and are not actual debits.
+    if not isinstance(actions, (list, tuple)):
+        return []
+    result = []
+    for kind, operation in ESTIMATES.items():
+        rows = [row for row in actions if getattr(row, "kind", None) is kind]
+        if len(rows) != 1:
+            continue
+        percent = getattr(rows[0], "estimated_cost_percent", None)
+        sufficient = getattr(rows[0], "has_sufficient_quota", None)
+        if type(percent) in (int, float) and 0 < percent <= 100 and type(sufficient) is bool:
+            result.append(dict(operation=operation, percent=percent, sufficient=sufficient))
+    return result
+
+
 def meter(usage, action, tier):
     if not usage.available or len(usage.windows) != 2:
         raise unknown_quota()
@@ -176,9 +252,13 @@ def meter(usage, action, tier):
         remaining = min(w["remainingPercent"] for w in windows)
         if type(cost) not in (int, float) or not 0 < cost <= 100:
             raise unknown_quota()
-        if rows[0].has_sufficient_quota is not True or cost > remaining:
+        if type(rows[0].has_sufficient_quota) is not bool:
+            raise unknown_quota()
+        if not rows[0].has_sufficient_quota or cost > remaining:
             raise Failure("QUOTA_EXHAUSTED", "Notebook 此项额度不足，请等用量恢复后再操作。")
     result = dict(windows=windows, observedAt=now.isoformat())
+    if action == "quota" and (estimates := _estimates(getattr(usage, "actions", None))):
+        result["estimates"] = estimates
     if tier:
         result["tier"] = tier
     return result
@@ -194,10 +274,24 @@ async def quota(client, action, tier):
             if window.remaining_percent is None or (
                     window.used_percent is None and window.remaining_percent != 100):
                 raise unknown_quota()
+        if action in GENERATIONS:
+            # 0.8.7 converts a missing flag to False in the public projection.
+            rows = [r for r in raw.actions if r.action_code == GENERATIONS[action].value]
+            if len(rows) != 1 or type(rows[0].has_sufficient_quota) is not bool:
+                raise unknown_quota()
         return decode(raw)
 
     with patch.object(_settings, "decode_usage_summary", strict):
-        usage = await client.settings.get_usage()
+        if action == "quota":
+            original = UsageSummaryRow.actions
+            filtered = property(lambda view: _estimate_rows(original.__get__(view)))
+            with patch.object(UsageSummaryRow, "actions", filtered):
+                usage = await client.settings.get_usage()
+        else:
+            try:
+                usage = await client.settings.get_usage()
+            except DecodingError:
+                raise unknown_quota() from None
     return meter(usage, action, tier)
 
 

@@ -10,8 +10,10 @@ import dedicated_browser as browser
 import flowmusic_session as music
 from vault import Failure, digest, login_required
 
+# Only these pools have a separate enrollment path. Notebook shares the direct account.
 LABELS = {"gemini": "Gemini", "aimode": "AI Mode", "flow": "Flow",
           "flowmusic": "Flow Music", "aistudio": "AI Studio"}
+ALL_LABELS = {**LABELS, "notebook": "Notebook"}
 
 
 def config(home, name):
@@ -36,10 +38,10 @@ def enabled(home, account, registered):
             off = {row[0] for row in con.execute(
                 "SELECT id FROM preferences WHERE kind='pool' AND enabled=0")}
     pools = []
-    for name in LABELS:
+    for name in ALL_LABELS:
         if name in off or (home / (name + ".off")).exists():
             continue
-        if name != "gemini" and registered and name not in registered.get("automatic", {}).get("pendingPools", []):
+        if name not in ("gemini", "notebook") and registered and name not in registered.get("automatic", {}).get("pendingPools", []):
             data = config(home, name)
             if account not in data.get("accountIds", [data.get("accountId")]):
                 continue
@@ -195,10 +197,12 @@ async def check_pool(name, vault, sid, address, cdp, session):
         import aimode_session as site
         import aimode_read as reader
         verify = reader.threads
-    else:
+    elif name == "flow":
         import flow_session as site
         import flow_read as reader
         verify = reader.balance
+    else:
+        raise Failure("CHECK_FAILED", "没有独立登录检查。")
     await cdp.call("Page.navigate", {"url": site.PAGE}, session)
     for _ in range(30):
         await asyncio.sleep(.3)

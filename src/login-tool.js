@@ -1,5 +1,8 @@
 import { execFile } from 'node:child_process';
-import { existsSync, readFileSync, lstatSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { connect, createServer } from 'node:net';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -57,15 +60,65 @@ export function loginSelection(home, input, expected) {
   return { id, name: names.name(id) };
 }
 
+const maintenance = '服务维护中或无法安全取得登录锁，请稍后再试。';
+
+// Windows shares Node's read handle with other logins. The updater requests FileShare.None.
+// Never truncate or remove this file: all processes must open the same object.
+export async function withLoginLock(home, work) {
+  const file = join(home, 'mcp-maintenance.lock');
+  let fd;
+  try {
+    try {
+      mkdirSync(home, { recursive: true });
+      const before = lstatSync(file, { throwIfNoEntry: false });
+      if (before && !before.isFile()) throw Error();
+      fd = openSync(file, constants.O_RDONLY | constants.O_CREAT, 0o600);
+      const stat = fstatSync(fd);
+      const path = lstatSync(file);
+      if (!stat.isFile() || stat.size || stat.nlink !== 1 || !path.isFile()
+          || path.dev !== stat.dev || path.ino !== stat.ino) throw Error();
+    } catch { throw Error(maintenance); }
+    return await work();
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+// The detached console must take its own shared handle before the launcher lets go.
+// Only an ephemeral rendezvous name crosses the process boundary, never login data.
+const pipe = id => '\\\\.\\pipe\\gmax-login-' + id;
+export async function handoffLogin(start) {
+  const id = randomUUID();
+  const server = createServer(socket => {
+    socket.on('error', () => {}).setTimeout(8000, () => socket.destroy()).end('1');
+  });
+  try {
+    server.listen(pipe(id));
+    await once(server, 'listening');
+    await Promise.all([once(server, 'connection', { signal: AbortSignal.timeout(10000) }), start(id)]);
+  } finally { server.close(); }
+}
+
+export async function acceptLoginHandoff(id) {
+  if (!/^[a-f0-9-]{36}$/.test(id)) throw Error(maintenance);
+  const socket = connect(pipe(id));
+  try {
+    const [ack] = await once(socket, 'data', { signal: AbortSignal.timeout(8000) });
+    if (ack.toString() !== '1') throw Error();
+  } catch { throw Error('登录窗口交接失败，请稍后在新终端重试。'); }
+  finally { socket.destroy(); }
+}
+
 async function launch(home, id) {
   const shell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  await promisify(execFile)(shell, ['-NoProfile', '-NonInteractive', '-Command', [
+  await handoffLogin(token => promisify(execFile)(shell, ['-NoProfile', '-NonInteractive', '-Command', [
     "$ErrorActionPreference = 'Stop'",
     '$me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()',
     'if ($me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {exit 2}',
     // id is restricted to letters, digits, hyphens and underscores. Never interpolate the checkout path.
-    "Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\\cmd.exe') -WorkingDirectory $PWD -WindowStyle Normal -ArgumentList '/d /k .\\login.cmd " + id + "'",
-  ].join('\n')], { cwd: root, env: { ...process.env, GAM_HOME: home, GAM_LOGIN_WINDOW: '1' }, timeout: 8000, windowsHide: true });
+    "Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\\cmd.exe') -WorkingDirectory $PWD -WindowStyle Normal -ArgumentList '/d /k call .\\login.cmd " + id + " & set GAM_LOGIN_HANDOFF='",
+  ].join('\n')], { cwd: root, env: { ...process.env, GAM_HOME: home, GAM_LOGIN_WINDOW: '1', GAM_LOGIN_HANDOFF: token },
+    timeout: 8000, windowsHide: true }));
 }
 
 export function loginTool(home, { rehearse = false, open = launch } = {}) {
@@ -74,27 +127,33 @@ export function loginTool(home, { rehearse = false, open = launch } = {}) {
     description: '只在用户明确说要登录或重新登录 Google 时调用。打开本机登录窗口，不接收密码、验证码或登录凭据。请勿因其他工具报错而自动调用。',
     inputSchema: loginSchema,
     async call(input) {
-      let selection;
-      try { selection = loginSelection(home, input); }
-      catch (error) { return reply(error.message, true); }
-      const { menu, id, name } = selection;
-      if (menu) return reply(menu, true);
-      if (rehearse) return reply('演练模式，未打开登录窗口。本机账号名为 ' + name + '。');
-      try {
-        if (open === launch && !existsSync(join(root, 'direct', '.venv', 'Scripts', 'python.exe'))) {
-          return reply('登录组件还没装好，请在项目目录运行 .\\install.cmd。', true);
-        }
-        const email = emailHint(home, id);
-        await open(home, id);
-        const who = email ? '上次使用 ' + email + '（本机叫 ' + name + '），完整邮箱见终端首行。'
-          : '本机账号名为 ' + name + '。';
-        return reply('已打开 Google AI Maximize 登录窗口。' + who
-          + '先等自动检查。没有弹出 Chrome 就看终端结果。弹出时只做「你要做的」里列的步骤，完成后关掉专用 Chrome。密码只填在 Google 页面上。');
-      } catch {
-        return reply('无法打开普通权限的登录窗口，请在本机普通终端运行 ' + loginCommand(id, home) + '。', true);
-      }
+      try { return await withLoginLock(home, () => signIn(input)); }
+      catch { return reply(maintenance, true); }
     },
   };
+
+  async function signIn(input) {
+    let selection;
+    try { selection = loginSelection(home, input); }
+    catch (error) { return reply(error.message, true); }
+    const { menu, id, name } = selection;
+    if (menu) return reply(menu, true);
+    if (rehearse) return reply('演练模式，未打开登录窗口。本机账号名为 ' + name + '。');
+    try {
+      if (open === launch && !existsSync(join(root, 'direct', '.venv', 'Scripts', 'python.exe'))) {
+        return reply('登录组件还没装好，请在项目目录运行 .\\install.cmd。', true);
+      }
+      const email = emailHint(home, id);
+      await open(home, id);
+      const who = email ? '上次使用 ' + email + '（本机叫 ' + name + '），完整邮箱见终端首行。'
+        : '本机账号名为 ' + name + '。';
+      return reply('已打开 Google AI Maximize 登录窗口。' + who
+        + '先等自动检查。没有弹出 Chrome 就看终端结果。弹出时只做「你要做的」里列的步骤，完成后关掉专用 Chrome。密码和验证码只填在 Google 页面上。'
+        + '终端会显示各池状态。换个对话也可以说「查登录状态和六个额度池」或「查 Notebook 用量」，查状态无需再开登录窗口。');
+    } catch {
+      return reply('无法打开普通权限的登录窗口，请在本机普通终端运行 ' + loginCommand(id, home) + '。', true);
+    }
+  }
 }
 
 // Discovery is local. Live eligibility, credits and request replay are checked by tasks.submit.

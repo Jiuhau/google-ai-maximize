@@ -155,13 +155,18 @@ function picture(home, id, file, budget) {
     if (actual.dev !== stat.dev || actual.ino !== stat.ino || actual.nlink !== 1n
         || actual.size !== stat.size || readSync(fd, bytes, 0, sizeBytes, 0) !== sizeBytes) return;
   } finally { closeSync(fd); }
+  if (!verifiedImage(bytes, mimeType)) return;
+  return { type: 'image', mimeType, data: bytes.toString('base64') };
+}
+
+export function verifiedImage(bytes, mimeType) {
   const info = imageInfo(bytes);
   if (info?.mimeType !== mimeType) return;
   if (mimeType === 'image/png' && !intactPng(bytes)) return;
   if (mimeType === 'image/jpeg' && !intactJpeg(bytes)) return;
   if (mimeType === 'image/webp' && !intactWebp(bytes)) return;
   if (mimeType === 'image/gif' && !intactGif(bytes, info.width, info.height)) return;
-  return { type: 'image', mimeType, data: bytes.toString('base64') };
+  return info;
 }
 
 export function taskContent(home, task, requestId) {

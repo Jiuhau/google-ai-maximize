@@ -9,13 +9,15 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 
 const main = fileURLToPath(new URL('../src/main.js', import.meta.url));
 const exec = promisify(execFile);
 const requestOptions = { timeout: 5000 };
 // Listed whatever the pool and tool switches say.
-const lookups = ['task.get', 'quota.status', 'account.login'];
+const lookups = ['task.get', 'quota.status', 'account.login', 'assistant.guide', 'quota.estimate',
+  'quota.usage', 'task.search', 'artifact.manage', 'workflow.run'];
 
 async function waitFor(description, read, timeout = 10000) {
   const deadline = Date.now() + timeout;
@@ -89,13 +91,27 @@ test('CLI and MCP share tasks, artifacts and tool preferences', { timeout: 60000
 
   const first = await connect();
   const initial = await toolNames(first);
-  assert.equal(initial.length, 33);
+  assert.equal(initial.length, 39);
+  assert.equal(new Set(initial).size, 39);
   for (const name of ['gemini.chat', 'flow.image', 'flowmusic.song', 'aistudio.generate', 'aimode.search', 'notebook.manage', 'notebook.sources', 'notebook.ask', 'notebook.studio', ...lookups]) {
     assert.ok(initial.includes(name), name);
   }
   assert.ok(!initial.includes('gemini.podcast'));
   assert.deepEqual((await first.listPrompts()).prompts.map(p => p.name), ['login']);
-  assert.match((await first.getPrompt({ name: 'login' })).messages[0].content.text, /account_login/);
+  const httpPrompt = (await first.getPrompt({ name: 'login' })).messages[0].content.text;
+  assert.match(httpPrompt, /\baccount\.login\b/);
+  assert.doesNotMatch(httpPrompt, /\baccount_login\b/);
+  const bridge = new Client({ name: 'gam-interop-stdio', version: '1' });
+  clients.add(bridge);
+  await bridge.connect(new StdioClientTransport({ command: process.execPath,
+    args: [fileURLToPath(new URL('../src/stdio.js', import.meta.url))], env }), requestOptions);
+  assert.deepEqual((await toolNames(bridge)).sort(), initial.map(name => name.replaceAll('.', '_')).sort());
+  const stdioPrompt = (await bridge.getPrompt({ name: 'login' })).messages[0].content.text;
+  assert.equal(stdioPrompt, httpPrompt.replace('account.login', 'account_login'));
+  const rehearsal = await bridge.callTool({ name: 'account_login', arguments: {} });
+  assert.equal(rehearsal.content[0].text, '演练模式，未打开登录窗口。本机账号名为 personal。');
+  await bridge.close();
+  clients.delete(bridge);
   const login = await first.callTool({ name: 'account.login', arguments: {} });
   assert.equal(login.content[0].text, '演练模式，未打开登录窗口。本机账号名为 personal。');
   for (const name of ['gemini.chat', 'flow.image', 'flowmusic.song', 'aistudio.generate', 'aimode.search', 'notebook.ask']) {

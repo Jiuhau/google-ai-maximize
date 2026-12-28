@@ -46,6 +46,10 @@ async function serve() {
     { createQueries },
     { onboarding, loginTool },
     { watchAutoCleanup },
+    { makeQuotaInsights },
+    { makeHistory },
+    { makeWorkflow },
+    { makeAssistant },
   ] = await Promise.all([
     import('node:sqlite'),
     import('./store.js'),
@@ -63,18 +67,23 @@ async function serve() {
     import('./queries.js'),
     import('./login-tool.js'),
     import('./gemini/auto-cleanup.js'),
+    import('./quota-insights.js'),
+    import('./history.js'),
+    import('./workflow.js'),
+    import('./assistant.js'),
   ]);
   const home = dataHome();
   mkdirSync(home, { recursive: true });
 
   const lock = new DatabaseSync(path.join(home, 'instance-lock.sqlite'));
+  const lifetime = new AbortController();
+  // Last registered, first closed. Drain sockets after probes stop but before releasing SQLite.
+  const cleanup = new AsyncDisposableStack();
   let store;
-  let tasks;
-  let gemini;
-  let queries;
-  let autoCleanup;
-  let logins;
-  let server;
+  let drained;
+  cleanup.defer(() => lock.close());
+  cleanup.defer(() => store?.close());
+  cleanup.defer(() => drained);
   try {
     // SQLite releases this transaction even when the process terminates unexpectedly.
     try {
@@ -85,19 +94,57 @@ async function serve() {
       }
       throw error;
     }
-    gemini = createGemini(home, createProvider(home));
+    const gemini = createGemini(home, createProvider(home));
+    cleanup.defer(() => gemini.close());
     store = createStore(path.join(home, 'tasks.sqlite'), [echoTool, ...gemini.tools, ...createStudioTools(home, gemini),
       ...createAiModeTools(home, gemini), ...createFlowMusicTools(home, gemini),
       ...createFlowTools(home, gemini), ...createNotebookTools(home, gemini)]);
     store.interrupt();
     const access = onboarding(home, store);
-    tasks = createTasks(store, home, gemini, access);
+    const tasks = createTasks(store, home, gemini, access);
+    cleanup.defer(() => tasks.close());
     tasks.watchPending();
     // Deletes the conversations this service opened once they are done with, if that is turned on.
-    autoCleanup = watchAutoCleanup(home, tasks.removeConversations);
-    logins = watchLogins(home, store, gemini);
-    queries = createQueries({ home, getTask: tasks.getTask, store, gemini, logins });
+    let autoCleanup = watchAutoCleanup(home, tasks.removeConversations);
+    cleanup.defer(() => autoCleanup.close());
+    let logins = watchLogins(home, store, gemini);
+    cleanup.defer(() => logins.close());
+    const queries = createQueries({ home, getTask: tasks.getTask, store, gemini, logins });
+    cleanup.defer(() => queries.close());
     queries.tools.push(loginTool(home, { rehearse: process.env.GAM_LOGIN_REHEARSAL === '1' }));
+    const env = { home, store, tasks, gemini, logins, access, queries, readQuota: queries.readQuota };
+    if (typeof env.readQuota !== 'function') throw Error('缺少额度查询组件，请重新运行安装命令更新。');
+    const modules = [];
+    let workflow;
+    for (const make of [makeQuotaInsights, makeHistory, makeWorkflow, makeAssistant]) {
+      const feature = make(env);
+      if (make === makeWorkflow) workflow = feature;
+      cleanup.defer(() => feature.close?.());
+      modules.push(feature);
+      for (const tool of feature.tools) {
+        if (store.getTool(tool.name) || queries.tools.some(other => other.name === tool.name)) {
+          throw Error('MCP 工具重复注册。');
+        }
+        queries.tools.push(tool);
+      }
+    }
+    // The bridge may disconnect before a login launcher or export has finished.
+    let calls = 0;
+    let updating = false;
+    queries.tools = queries.tools.map(tool => ({
+      ...tool,
+      async call(input, signal, requestId) {
+        lifetime.signal.throwIfAborted();
+        if (updating) throw Error('服务正在更新，请稍后再试。');
+        calls++;
+        try {
+          return await tool.call(input, AbortSignal.any([lifetime.signal, signal]), requestId);
+        } finally {
+          calls--;
+        }
+      },
+    }));
+    for (const feature of modules) await feature.start?.();
     const mcp = createMcpHandler({
       listTools: access.catalog,
       submit: tasks.submit,
@@ -105,7 +152,26 @@ async function serve() {
       queries,
     });
     const token = randomBytes(32).toString('hex');
-    server = http.createServer(createHandler({ store, tasks, mcp, token }));
+    function pauseForUpdate() {
+      // Include login probes and workers still closing after an aborted request.
+      if (calls || workflow.isBusy() !== false || process.getActiveResourcesInfo().includes('ProcessWrap')) return;
+      if (!tasks.pauseForUpdate()) return;
+      updating = true;
+      autoCleanup.close();
+      logins.close();
+      return () => {
+        logins = watchLogins(home, store, gemini);
+        autoCleanup = watchAutoCleanup(home, tasks.removeConversations);
+        tasks.resumeAfterUpdate();
+        updating = false;
+      };
+    }
+    const server = http.createServer(createHandler({ store, tasks, mcp, token, signal: lifetime.signal,
+      pauseForUpdate: process.argv[3] === '--supervised' ? pauseForUpdate : undefined }));
+    cleanup.defer(() => {
+      if (server.listening) drained = new Promise(resolve => server.close(resolve));
+      lifetime.abort();
+    });
     await listenLoopback(server);
     const url = `http://127.0.0.1:${server.address().port}`;
     await writeConnection(home, { url, token });
@@ -114,7 +180,7 @@ async function serve() {
     console.error(`连接文件 ${path.join(home, 'connection.json')}`);
     const ignored = ignoredHome();
     if (ignored) console.error(`旧数据目录 ${ignored} 里也有账号，本次没有读取；要用它请把 GAM_HOME 设成这个路径。`);
-    console.error('保持此终端运行。在另一个终端执行 node src/main.js status 查看连接信息，按 Ctrl+C 停止服务。');
+    console.error('保持此终端运行。在另一个终端执行 gmax status 查看连接信息，按 Ctrl+C 停止服务。');
 
     let stop;
     let fail;
@@ -132,30 +198,7 @@ async function serve() {
       server.off('error', fail);
     }
   } finally {
-    // Stop accepting requests, settle the tasks, then close persistence and release the lock.
-    try {
-      // A call that is only waiting must not hold up the shutdown.
-      logins?.close();
-      autoCleanup?.close();
-      queries?.close();
-      const closed = server?.listening ? new Promise((resolve) => server.close(resolve)) : undefined;
-      try {
-        try {
-          tasks?.close();
-        } finally {
-          // Abort probes awaited by in-flight requests before waiting for their sockets.
-          await gemini?.close();
-        }
-      } finally {
-        await closed;
-      }
-    } finally {
-      try {
-        store?.close();
-      } finally {
-        lock.close();
-      }
-    }
+    await cleanup.disposeAsync();
   }
 }
 
@@ -177,6 +220,6 @@ try {
     await runCli(args);
   }
 } catch (error) {
-  console.error(error.message ?? String(error));
+  console.error(error.cliHint ?? error.message ?? String(error));
   process.exitCode = 1;
 }

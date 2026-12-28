@@ -59,11 +59,18 @@ function saveArtifact(home, id, name, data) {
   return target;
 }
 
-function checkRetry(previous, name, input) {
+function publicTask(task) {
+  if (!task || !Object.hasOwn(task, 'revisionGet')) return task;
+  const { revisionGet, ...visible } = task;
+  return visible;
+}
+
+// Old tasks have no marker and may only satisfy ordinary get requests.
+function checkRetry(previous, name, input, revisionGet) {
   const { accountId, ...params } = input;
   const { accountId: originalAccount, ...original } = previous.input;
   const bound = previous.accountId ?? originalAccount;
-  if (previous.tool !== name || !isDeepStrictEqual(original, params)
+  if ((previous.revisionGet ?? false) !== revisionGet || previous.tool !== name || !isDeepStrictEqual(original, params)
       || (accountId !== undefined && bound !== undefined && accountId !== bound)) {
     throw requestError('Conflicting request ID', 409);
   }
@@ -87,10 +94,27 @@ export function createTasks(store, home, gemini, access) {
   const holders = new Map();
   // Accepted and unfinished work per account, from the moment the account is chosen.
   const loads = new Map();
-  let closed = false;
   const shutdown = new AbortController();
   let watch;
   const checking = new Map();
+  let closed = false;
+  let paused = false;
+  let background = 0;
+  // Cancellation can remove an active entry before its worker has actually returned.
+  async function track(work) {
+    background++;
+    try { return await work(); }
+    finally { background--; }
+  }
+
+  function pauseForUpdate() {
+    if (closed || paused || active.size || pending.size || accountQueues.size || checking.size
+        || background || gemini.pendingSubmissions().length !== 0 || gemini.lostReplies().length !== 0
+        || store.list().some(task => !['succeeded', 'failed', 'interrupted', 'cancelled'].includes(task.status)
+          || task.notebookFetch || (task.recovery !== undefined && task.recovery?.state !== 'gaveUp'))) return false;
+    paused = true;
+    return true;
+  }
 
   function setEnabled(kind, id, enabled) {
     store.setEnabled(kind, id, enabled);
@@ -197,6 +221,7 @@ export function createTasks(store, home, gemini, access) {
           accountId,
           taskId: id,
           ...(expectedIdentity && { expectedIdentity }),
+          ...(entry.task.revisionGet === true && { requireRevisionReceipt: true, expectedKind: 'slides' }),
           assertEnabled: () => {
             entry.controller.signal.throwIfAborted();
             checkEnabled(entry.tool);
@@ -303,8 +328,8 @@ export function createTasks(store, home, gemini, access) {
   // A task that only waits for a remote result may let the next one start.
   // So does a lookup the provider can answer beside the account's other work.
   function schedule(entry) {
-    if (!entry.task.accountId || entry.concurrent) return run(entry);
-    takeTurn(entry).then(() => run(entry)).finally(() => endTurn(entry));
+    if (!entry.task.accountId || entry.concurrent) return track(() => run(entry));
+    takeTurn(entry).then(() => track(() => run(entry))).finally(() => endTurn(entry));
   }
 
   // Waits in the queue of every account the entry has a place on, and takes the first turn that
@@ -410,17 +435,17 @@ export function createTasks(store, home, gemini, access) {
     }
   }
 
-  async function admit(tool, input) {
+  async function admit(tool, input, revisionGet) {
     const places = new Map();
     try {
-      return await enter(tool, input, places);
+      return await enter(tool, input, places, revisionGet);
     } catch (error) {
       for (const [accountId, place] of places) leave(accountId, place);
       throw error;
     }
   }
 
-  async function enter(tool, input, places) {
+  async function enter(tool, input, places, revisionGet) {
     checkEnabled(tool);
     const problem = access?.problem(tool, input);
     if (problem) throw requestError(problem, 409);
@@ -485,6 +510,7 @@ export function createTasks(store, home, gemini, access) {
       tool: name,
       status: 'queued',
       ...(requestId !== undefined ? { requestId } : {}),
+      ...(revisionGet && { revisionGet: true }),
       ...(accountId !== undefined ? { accountId } : {}),
       input,
       createdAt: now,
@@ -515,10 +541,11 @@ export function createTasks(store, home, gemini, access) {
   }
 
   async function submit(name, input, options) {
-    return annotate(await accept(name, input, options));
+    if (paused) throw requestError('服务正在更新，请稍后再试。', 503);
+    return track(async () => annotate(await accept(name, input, options)));
   }
 
-  async function accept(name, input, { replayOnly = false } = {}) {
+  async function accept(name, input, { replayOnly = false, requireRevisionReceipt, expectedKind } = {}) {
     if (closed) throw requestError('Task scheduler is closed', 503);
     const tool = store.getTool(name);
     if (!tool) throw requestError('Tool unavailable', 404);
@@ -534,27 +561,34 @@ export function createTasks(store, home, gemini, access) {
       throw await invalidInput(tool, input, result.error.issues);
     }
     const parsed = JSON.parse(JSON.stringify(result.data));
+    // Only the internal recovery caller supplies these options. Never merge a caller
+    // object with the execution context or infer a proof requirement from public input.
+    const revisionGet = requireRevisionReceipt !== undefined || expectedKind !== undefined;
+    if (revisionGet && (name !== 'notebook.studio' || parsed.operation !== 'get'
+        || requireRevisionReceipt !== true || expectedKind !== 'slides')) {
+      throw requestError('Invalid revision retrieval options', 400);
+    }
     const { requestId } = parsed;
     if (requestId === undefined) {
       if (replayOnly) throw requestError('Tool unavailable', 404);
-      return admit(tool, parsed);
+      return admit(tool, parsed, revisionGet);
     }
     const previous = store.findRequest(requestId);
-    if (previous) return checkRetry(previous, name, parsed);
+    if (previous) return checkRetry(previous, name, parsed, revisionGet);
 
     // One preparation per key across HTTP, CLI and MCP. Other keys proceed independently.
     const current = pending.get(requestId);
     if (current) {
       // Reject known conflicts immediately. An implicit account is known only after prepare.
-      checkRetry(current, name, parsed);
+      checkRetry(current, name, parsed, revisionGet);
       const original = await current.submission;
-      return structuredClone(checkRetry(original, name, parsed));
+      return structuredClone(checkRetry(original, name, parsed, revisionGet));
     }
     // The tool may have become available since the bridge's last discovery.
     // A lookup must never fall through to a new admission.
     if (replayOnly) throw requestError('Tool unavailable', 404);
-    const submission = admit(tool, parsed);
-    pending.set(requestId, { tool: name, input: parsed, submission });
+    const submission = admit(tool, parsed, revisionGet);
+    pending.set(requestId, { tool: name, input: parsed, revisionGet, submission });
     try {
       return await submission;
     } finally {
@@ -565,6 +599,7 @@ export function createTasks(store, home, gemini, access) {
   // What a queued task is waiting for, or whether an unknown result is still being fetched.
   // Derived when read, never stored.
   function annotate(task, names) {
+    task = publicTask(task);
     if (task?.notebookFetch) task = notebook.visible(task);
     if (task?.accountId) {
       try {
@@ -639,9 +674,9 @@ export function createTasks(store, home, gemini, access) {
       const task = store.get(row.taskId);
       return { ...row, ...(task && { tool: task.tool, operation: task.input.operation, submittedAt: task.createdAt }),
         next: row.automatic && task
-          ? '服务在后台只读核对，确认后自动收尾。急用可以运行 node src/main.js pending check ' + row.taskId
-            + '；一直核对不出来，就到 Gemini 网页看这次提交有没有结果，再运行 node src/main.js pending release ' + row.taskId + ' --confirm'
-          : '请到 Gemini 网页看这次提交有没有结果，再运行 node src/main.js pending release ' + row.taskId + ' --confirm' };
+          ? '服务在后台只读核对，确认后自动收尾。急用可以运行 gmax pending check ' + row.taskId
+            + '；一直核对不出来，就到 Gemini 网页看这次提交有没有结果，再运行 gmax pending release ' + row.taskId + ' --confirm'
+          : '请到 Gemini 网页看这次提交有没有结果，再运行 gmax pending release ' + row.taskId + ' --confirm' };
     });
   }
 
@@ -746,8 +781,9 @@ export function createTasks(store, home, gemini, access) {
   function watchPending({ everyMs = 10_000, delayFor = checkDelay } = {}) {
     if (watch || closed) return;
     resumeWaiting();
-    lookBack();
+    track(lookBack);
     watch = setInterval(() => {
+      if (paused) return;
       try { notebook.poll(delayFor); } catch { /* Retry on the next tick. */ }
       let rows = [];
       try { rows = [...pendingSubmissions(), ...lostReplies()]; } catch { /* Tried again next round. */ }
@@ -765,7 +801,7 @@ export function createTasks(store, home, gemini, access) {
   async function releasePending(id) {
     if (closed) throw requestError('Task scheduler is closed', 503);
     const row = pendingSubmissions().find(item => item.taskId === id);
-    if (!row) throw requestError('这个任务没有未决的提交。用 node src/main.js pending 查看清单。', 404);
+    if (!row) throw requestError('这个任务没有未决的提交。用 gmax pending 查看清单。', 404);
     await gemini.releasePending(row.accountId, id, store.get(id)?.input.requestId);
     const task = store.get(id);
     if (task) store.save({ ...task, manuallyReleasedAt: new Date().toISOString() });
@@ -804,6 +840,11 @@ export function createTasks(store, home, gemini, access) {
     store.interrupt();
   }
 
-  return { describe, setEnabled, listTools, submit, getTask, list: listTasks, cancel, removeConversations,
+  return { describe, setEnabled, listTools, submit, getTask, list: listTasks, cancel: id => publicTask(cancel(id)),
+    removeConversations: (...args) => {
+      if (paused) throw requestError('服务正在更新，请稍后再试。', 503);
+      return track(() => removeConversations(...args));
+    },
+    pauseForUpdate, resumeAfterUpdate() { paused = false; },
     pendingSubmissions, lostReplies, checkPending, watchPending, releasePending, close };
 }
