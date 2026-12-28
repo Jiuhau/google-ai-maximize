@@ -11,6 +11,9 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createHandler } from '../src/http.js';
 import { createMcpHandler } from '../src/mcp.js';
+import { makeHistory } from '../src/history.js';
+import { watchLogins } from '../src/login-watch.js';
+import { loginTracker } from '../src/login-status.js';
 import { makeAssistant } from '../src/assistant.js';
 import { createQueries } from '../src/queries.js';
 import { createStore } from '../src/store.js';
@@ -32,23 +35,26 @@ function fixture(t, configured = true) {
   const id = 'example-private';
   if (configured) {
     writeFileSync(join(home, 'accounts.json'), JSON.stringify({ accounts: [
-      { id, identity: 'a'.repeat(64), enabled: true, transport: 'gemini-webapi' },
+      { id, displayName: '示例甲', identity: 'a'.repeat(64), enabled: true, transport: 'gemini-webapi' },
     ] }));
     for (const set of [setFlowAccounts, setAiModeAccounts, setStudioAccounts, setFlowMusicAccounts]) set(home, [id]);
   }
-  const row = { accountId: id, enabled: true, observedAt: new Date().toISOString(), credits: 20, tier: 'ultra', usable: true };
+  const row = { accountId: id, enabled: true, observedAt: new Date().toISOString(), credits: 20, tier: 'ultra', usable: true,
+    windows: ['5h', 'week'].map(kind => ({ kind, remainingPercent: 85, resetAt: new Date(Date.now() + 3600000).toISOString() })),
+    estimates: ['ask', 'report'].map(operation => ({ operation, percent: 2, sufficient: true })) };
   const capability = { id, enabled: true, quotaState: 'available', expiresAt: new Date(Date.now() + 14000).toISOString(),
     supportedOperations: { 'gemini.video': ['generate'], 'gemini.chat': ['new'] }, videoSeconds: [10, 15] };
-  const gemini = { readQuota: async () => [capability], pendingSubmissions: () => [] };
+  const gemini = { dedicated: key => key === id, readQuota: async () => [capability], pendingSubmissions: () => [] };
   const store = createStore(':memory:', [
     ...definitions.map(d => ({ ...d, pool: 'gemini' })),
     ...[createStudioTools, createAiModeTools, createFlowTools, createFlowMusicTools, createNotebookTools]
       .flatMap(create => create(home, gemini)),
   ]);
   const access = onboarding(home, store);
-  const queries = createQueries({ home, store, gemini, getTask: async id => ({ id, status: 'completed', result: 'task.get' }) });
+  const logins = { list: () => [] };
+  const queries = createQueries({ home, store, gemini, logins, getTask: async id => ({ id, status: 'completed', result: 'task.get' }) });
   t.after(() => { queries.close(); store.close(); });
-  const env = { home, access, store, queries, gemini, logins: { list: () => [] },
+  const env = { home, access, store, queries, gemini, logins,
     async readQuota({ pool, noBrowser }) {
       assert.equal(noBrowser, true);
       return { pools: { [pool]: { enabled: true, accounts: [row] } },
@@ -149,13 +155,126 @@ test('unreadable local account data never suggests enrollment, even for login he
 
 test('report with positive windows but insufficient item estimate is never recommended', async t => {
   const { row, recommend } = fixture(t);
-  row.windows = [{ kind: '5h', remainingPercent: 85 }, { kind: 'week', remainingPercent: 86 }];
+  row.windows[1].remainingPercent = 86;
   row.estimates = [{ operation: 'report', percent: 95, sufficient: false }];
   for (const accountId of [undefined, row.accountId]) {
     const plan = await recommend({ intent: 'report', pool: 'notebook', maxCredits: 0, accountId });
     assert.equal(plan.recommendation, null);
     assert.match(plan.rejected[0].reason, /额度不足/);
   }
+});
+
+test('passive monitoring without observations preserves local enrollment and real failures still block', async t => {
+  const { env, row, call, recommend } = fixture(t);
+  const monitor = watchLogins(env.home, env.store, env.gemini, {
+    read: async () => ({ gemini: 'ok', flow: 'ok', flowmusic: 'ok', aimode: 'ok' }), notify() {},
+  });
+  t.after(() => monitor.close());
+  await monitor.check();
+  env.logins.list = monitor.list;
+  for (const pool of ['aistudio', 'notebook']) {
+    const notice = monitor.list().find(n => n.pool === pool);
+    assert.equal(notice.state, 'unknown');
+    const summary = (await call({ action: 'status', pool })).pools[0];
+    assert.equal(summary.accounts[0].accountId, '示例甲');
+    assert.equal(summary.accounts[0].state, 'configured');
+    assert.match(summary.accounts[0].next, /权限/);
+    const input = { pool, intent: pool === 'notebook' ? 'report' : 'speech' };
+    row.loginNotice = notice;
+    const plan = await recommend(input);
+    assert.ok(plan.recommendation, JSON.stringify(plan));
+    assert.match(plan.recommendation.prerequisite, /条款/);
+    row.reason = 'secret-detail';
+    assert.equal((await recommend(input)).recommendation, null);
+    delete row.reason;
+    row.loginNotice = { ...notice, state: 'loginRequired' };
+    assert.equal((await recommend(input)).recommendation, null);
+  }
+  delete row.loginNotice;
+  for (const tool of env.store.listTools().filter(t => t.pool === 'notebook')) {
+    tool.poolQuota = async () => [{ ...row, id: row.accountId }];
+  }
+  env.readQuota = env.queries.readQuota;
+  assert.equal((await recommend({ intent: 'speech' })).recommendation.tool, 'aistudio.speech');
+  assert.equal((await recommend({ intent: 'report' })).recommendation.tool, 'notebook.studio');
+  env.logins.list = () => [{ pool: 'aistudio', accountId: row.accountId, state: 'unknown',
+    checkedAt: new Date().toISOString(), error: 'secret-detail' }];
+  assert.equal((await recommend({ intent: 'speech' })).recommendation, null);
+  assert.deepEqual(env.store.list(), []);
+});
+
+test('a newer same-account worker result supersedes a stale notice but a failed check blocks again', async t => {
+  const { env, row, recommend, call } = fixture(t);
+  const tracker = loginTracker(env.home);
+  const input = { pool: 'aistudio', intent: 'speech', accountId: '示例甲' };
+  const alert = { pool: input.pool, accountId: row.accountId, state: 'loginRequired',
+    checkedAt: new Date(Date.now() - 5000).toISOString() };
+  env.logins.list = () => [alert];
+  for (const tool of env.store.listTools().filter(t => t.pool === input.pool)) {
+    tool.poolAccounts = () => tracker.report([{ id: row.accountId, enabled: true }]);
+  }
+  env.readQuota = env.queries.readQuota;
+  assert.equal((await recommend(input)).recommendation, null);
+  await tracker.track('other-example', Promise.resolve());
+  assert.equal((await recommend(input)).recommendation, null);
+  await tracker.track(row.accountId, Promise.resolve());
+  assert.equal((await recommend(input)).recommendation.tool, 'aistudio.speech');
+  await assert.rejects(tracker.track(row.accountId, Promise.reject(Object.assign(Error('secret-detail'), { code: 'PERMISSION_DENIED' }))));
+  assert.equal((await recommend(input)).recommendation, null);
+  assert.equal((await call({ pool: 'aistudio' })).pools[0].accounts[0].state, 'unknown');
+});
+
+test('Notebook requires a supported tier, a live unique price, and room in each current window', async t => {
+  const { recommend, row } = fixture(t);
+  const valid = structuredClone(row);
+  valid.tier = 'Pro';
+  const invalid = [
+    r => delete r.tier, r => { r.tier = 'unknown'; }, r => delete r.estimates,
+    r => { r.estimates[1].sufficient = false; }, r => r.estimates.push(r.estimates[1]),
+    r => { r.windows[0].remainingPercent = 1; }, r => { r.windows[1].remainingPercent = 1; },
+    r => { r.windows[0].resetAt = new Date(0).toISOString(); }, r => r.windows.pop(),
+    r => { r.observedAt = new Date(0).toISOString(); }, r => { r.cached = true; },
+    r => { r.accountId = 'other-example'; },
+  ];
+  for (const accountId of [undefined, '示例甲']) {
+    const input = { intent: 'report', pool: 'notebook', accountId };
+    for (const change of invalid) {
+      Object.assign(row, structuredClone(valid), { cached: false });
+      change(row);
+      assert.equal((await recommend(input)).recommendation, null, String(change));
+    }
+    Object.assign(row, structuredClone(valid));
+    row.windows[1].remainingPercent = 2;
+    assert.equal((await recommend(input)).recommendation.estimatedPercent, 2);
+  }
+});
+
+test('Flow fits three and four point budgets only when duration is unspecified', async t => {
+  const { recommend, row } = fixture(t);
+  for (const maxCredits of [3, 4]) {
+    const input = { intent: 'video', pool: 'flow', maxCredits };
+    const { recommendation } = await recommend(input);
+    assert.equal(recommendation.example.durationSeconds, maxCredits);
+    assert.equal(recommendation.estimatedCredits, maxCredits);
+    assert.equal((await recommend({ ...input, durationSeconds: 5 })).recommendation, null);
+    assert.equal((await recommend({ ...input, durationSeconds: 3 })).recommendation.example.durationSeconds, 3);
+  }
+  assert.equal((await recommend({ intent: 'video', pool: 'flow', maxCredits: 2 })).recommendation, null);
+  row.credits = 3;
+  const input = { intent: 'video', pool: 'flow', maxCredits: 4 };
+  assert.equal((await recommend(input)).recommendation.example.durationSeconds, 3);
+  assert.equal((await recommend({ ...input, durationSeconds: 4 })).recommendation, null);
+});
+
+test('preview guide example validates with the registered history tool', async t => {
+  const { env, call } = fixture(t);
+  const history = makeHistory(env);
+  t.after(() => history.close());
+  env.queries.tools.push(...history.tools);
+  const tool = history.tools.find(t => t.name === 'artifact.manage');
+  const { examples } = await call({ action: 'guide', tool: tool.name });
+  assert.equal(examples[0].action, 'preview');
+  assert.ok(tool.inputSchema.safeParse(examples[0]).success);
 });
 
 test('empty configuration, disabled tools, authorization, stale and pending, private diagnostics', async t => {
