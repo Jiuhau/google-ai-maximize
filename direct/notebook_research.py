@@ -8,8 +8,9 @@ from urllib.parse import parse_qsl, urlsplit
 
 from notebooklm._web import sharing
 from notebooklm._web.rows import research_task
+from notebooklm.exceptions import DecodingError, NetworkError, ServerError
 from notebooklm.rpc.types import RPCMethod as RPC
-from notebooklm.types import SharePermission, SourceType, UsageActionKind
+from notebooklm.types import SharePermission, SourceStatus, SourceType, UsageActionKind
 
 from notebook_checks import GENERATIONS, field, identifier, invalid, public_url, quota, unknown_quota
 from notebook_transport import blocked
@@ -218,12 +219,48 @@ def _results(task, request, proof):
 
 async def _sources(client, book):
     rows = await client.sources.list(book, strict=True)
-    web_types = {SourceType.WEB_PAGE, SourceType.YOUTUBE, SourceType.PDF}
-    by_id = {identifier(row.id): (_web(row.url) if row.kind in web_types and not row.drive_document_id else None)
-             for row in rows}
+    by_id = {identifier(row.id): row for row in rows}
     if len(rows) != len(by_id):
         raise mismatch()
     return by_id
+
+
+def _source_url(row):
+    if row.kind in (SourceType.WEB_PAGE, SourceType.YOUTUBE, SourceType.PDF) and not row.drive_document_id:
+        return _web(row.url)
+    return None
+
+
+def _unconfirmed(detail="网页导入缺少可靠回执。"):
+    return Failure("IMPORT_UNCONFIRMED", detail + "请用原账号在原本调用 notebook.sources list 核对，勿重发导入。",
+                   "unknown")
+
+
+def _source_error(state):
+    return Failure("IMPORT_SOURCE_ERROR", "原本新增的匹配网页处理失败（error），不可作为就绪来源。"
+                   "请用原账号在原本调用 notebook.sources list 核对，勿重发导入。", state)
+
+
+async def _reconcile(client, book, boundary, before, pending):
+    # A matching list delta cannot prove who issued the write. Report only
+    # observations, never turn a lost receipt into success or another import.
+    try:
+        await _private(client, book, boundary.account)
+        after = await _sources(client, book)
+    except Exception:
+        return _unconfirmed("导入回执丢失，未能只读核对来源。")
+    if any(i not in after or (row.kind, row.url, row.drive_document_id) !=
+           (after[i].kind, after[i].url, after[i].drive_document_id) for i, row in before.items()):
+        return _unconfirmed()
+    fresh = [after[i] for i in after.keys() - before.keys()]
+    if (len(fresh) != len(pending) or any(_source_url(row) != row.url for row in fresh)
+            or {row.url for row in fresh} != {url for url, _ in pending}):
+        return _unconfirmed()
+    if any(row.status == SourceStatus.ERROR for row in fresh):
+        return _source_error("unknown")
+    if all(row.status == SourceStatus.READY for row in fresh):
+        return _unconfirmed("已看到匹配的新增就绪来源，但无法确认来自本次导入。")
+    return _unconfirmed("已看到匹配的新增来源，尚未确认全部就绪。")
 
 
 async def _import(client, request, boundary, tier, results, base):
@@ -235,7 +272,14 @@ async def _import(client, request, boundary, tier, results, base):
     for url, _ in selected:
         await public_url(url)
     before = await _sources(client, book)
-    existing = {url: key for key, url in before.items() if url}
+    existing = {}
+    wanted = {url for url, _ in selected}
+    for key, row in before.items():
+        url = _source_url(row)
+        if url in wanted:
+            if row.status == SourceStatus.ERROR:
+                raise Failure("SOURCE_ERROR", "原本已有同网址的失败来源，未导入。请用原账号 notebook.sources list 核对。")
+            existing[url] = key
     pending = tuple(item for item in selected if item[0] not in existing)
     if pending:
         usage = await quota(client, "researchImport", tier)
@@ -243,17 +287,35 @@ async def _import(client, request, boundary, tier, results, base):
             raise Failure("QUOTA_EXHAUSTED", "Notebook 额度已用完，请等用量恢复后再操作。")
         await _private(client, book, boundary.account)
         boundary.authorize(dict(request, selected=pending))
-        rows = await client.research.import_sources(book, run, [
-            dict(url=url, title=title, research_task_id=run, result_type=1) for url, title in pending])
-        # A short response is ambiguous. Only acknowledge fresh IDs with a
-        # matching URL in this owned notebook, never infer success by title.
-        ids = {identifier(row["id"]) for row in rows}
-        after = await _sources(client, book)
+        try:
+            rows = await client.research.import_sources(book, run, [
+                dict(url=url, title=title, research_task_id=run, result_type=1) for url, title in pending])
+        except (NetworkError, ServerError, DecodingError, TimeoutError):
+            if not boundary.submitted or boundary.failure or boundary.permits:
+                raise
+            raise await _reconcile(client, book, boundary, before, pending) from None
+
+        # The SDK also returns an empty list for an unreadable import envelope.
+        if not rows:
+            if not boundary.submitted or boundary.failure or boundary.permits:
+                raise blocked()
+            raise await _reconcile(client, book, boundary, before, pending)
+
+        # Successful imports require both a direct receipt and owned source IDs.
+        try:
+            ids = {identifier(row["id"]) for row in rows}
+            after = await _sources(client, book)
+        except (NetworkError, ServerError, DecodingError, TimeoutError, KeyError, TypeError):
+            raise _unconfirmed() from None
         if (len(ids) != len(pending) or len(ids) != len(rows) or ids.intersection(before)
-                or {after.get(i) for i in ids} != {url for url, _ in pending}
-                or any(after.get(existing[url]) != url for url, _ in selected if url in existing)):
-            raise Failure("IMPORT_UNCONFIRMED", "网页导入回执不完整，请用原账号 list 核对，不要重发。", "unknown")
-        existing.update({after[i]: i for i in ids})
+                or not ids.issubset(after) or {_source_url(after[i]) for i in ids} != {url for url, _ in pending}
+                or any(i not in after or _source_url(after[i]) != url for url, i in existing.items())):
+            raise _unconfirmed()
+        if any(after[i].status == SourceStatus.ERROR for i in ids):
+            raise _source_error("completed")
+        if any(after[i].status == SourceStatus.ERROR for i in existing.values()):
+            raise _unconfirmed("原本已有来源处理失败。")
+        existing.update({_source_url(after[i]): i for i in ids})
     return dict(base, status="imported", sourceIds=[existing[url] for url, _ in selected],
                 added=len(pending), skipped=len(selected) - len(pending))
 
