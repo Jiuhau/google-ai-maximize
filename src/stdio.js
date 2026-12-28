@@ -9,7 +9,7 @@ import { dataHome } from './data-home.js';
 
 const requestLimit = 1024 * 1024;
 const responseLimit = 4 * 1024 * 1024;
-const unavailable = 'Google AI Maximize 服务未连接，请在项目目录运行 .\\install.cmd，再重新连接 MCP。';
+const unavailable = 'Google AI Maximize 服务未连接，请用 gmax doctor 核对服务和客户端接入。缺少命令时在项目目录运行 .\\install.cmd，再重新连接 MCP。';
 const methods = new Set([
   'initialize', 'notifications/initialized', 'ping', 'tools/list', 'tools/call',
   'prompts/list', 'prompts/get', 'resources/list', 'resources/templates/list', 'resources/read',
@@ -345,7 +345,8 @@ export async function runBridge({
                 }
                 if (reply.error) reply.error.message = guidance(reply.error.message);
                 return send(reply);
-              }, () => fail(-32000, unavailable + ' 若已提交或结果不明，用 task_get 或 task_search 查询，切勿重发。')).catch(() => {}).then(() => calls.delete(call));
+              }, () => fail(-32000, unavailable + ' 若已提交或结果不明，用 task_get 或 task_search 查询，切勿重发。'))
+              .catch(() => {}).then(() => calls.delete(call));
             calls.add(call);
             continue;
           }
