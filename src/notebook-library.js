@@ -77,14 +77,12 @@ export async function downloadAll(input, context, run, guard) {
       continue;
     }
     const prefix = items.length + '-';
-    let oversized = false;
     try {
       guard();
       const result = await run({ ...book, operation: 'get', artifactId, waitSeconds: 0 }, {
-        expectedKind: kind, onProgress: undefined,
+        expectedKind: kind, onProgress: undefined, remainingBytes: budget - sizeBytes,
         writeArtifact(name, bytes) {
           guard();
-          if (sizeBytes + bytes.length > budget) { oversized = true; throw Error(); }
           const filename = prefix + name;
           const path = context.writeArtifact(filename, bytes);
           sizeBytes += bytes.length;
@@ -95,7 +93,7 @@ export async function downloadAll(input, context, run, guard) {
       artifacts.push(...files);
       Object.assign(row, { status: 'downloaded', filenames: files.map(file => file.filename) });
     } catch (error) {
-      const code = oversized ? 'SIZE_LIMIT' : error.code ?? 'DOWNLOAD_FAILED';
+      const code = error.statusCode && /^[A-Z][A-Z0-9_]{1,63}$/.test(error.code) ? error.code : 'BATCH_STOPPED';
       Object.assign(row, { status: 'failed', code });
       if (!['NOT_READY', 'DOWNLOAD_FAILED', 'DOWNLOAD_TIMEOUT', 'FORMAT_UNAVAILABLE', 'SIZE_LIMIT',
         'ARTIFACT_NOT_FOUND', 'GENERATION_FAILED'].includes(code)) stop = code;
@@ -103,6 +101,10 @@ export async function downloadAll(input, context, run, guard) {
     context.onProgress?.({ ...book, items: structuredClone(items), artifacts: [...artifacts], sizeBytes });
   }
   const downloaded = items.filter(row => row.status === 'downloaded').length;
+  if (items.length && !downloaded) {
+    context.onProgress?.({ ...book, items, artifacts, sizeBytes });
+    throw failure('BATCH_DOWNLOAD_FAILED', 'completed', '未取得任何文件。请查看逐项原因，用原账号按编号 get。');
+  }
   return { ...book, items, artifacts, sizeBytes, downloaded, ready: ready.length, remaining: ready.length - items.length,
     ok: downloaded === items.length, ...(downloaded !== items.length && {
       next: '请核对逐项状态，恢复原账号的访问权限后按失败编号 get 取件，无需重新生成。',

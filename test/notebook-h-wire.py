@@ -37,9 +37,12 @@ responses[RPC.LIST_ARTIFACTS] = [[quiz, cards, table, deck]]
 responses[RPC.LIST_QUOTA_SUMMARY][3].extend([[i, True, 3, 2, None, 3] for i in (9, 10, 13, 15, 17)])
 responses[RPC.GET_SHARE_STATUS] = [[[ADDRESS, SharePermission.OWNER.value]], None, 1000, True]
 responses[RPC.START_FAST_RESEARCH] = ["example-run"]
+responses[RPC.START_DEEP_RESEARCH] = ["example-session", "example-deep"]
 url = "https://example.org/article"
 info = [None, ["example topic", 1], 1, [[[url, "Example", None, 1]], "summary"], 2]
-responses[RPC.POLL_RESEARCH] = [[["example-run", info]]]
+deep = [None, ["example topic", 1], 5, [[[url, "Example", None, 1],
+        [None, ["Example", "example report"], None, 5]], "summary"], 2]
+responses[RPC.POLL_RESEARCH] = [[["example-run", info], ["example-deep", deep]]]
 imported = [["example-added"], "Example", [None] * 4 + [5, None, None, [url]], [None, 2]]
 responses[RPC.IMPORT_RESEARCH] = [[imported]]
 respond = fixture.reply

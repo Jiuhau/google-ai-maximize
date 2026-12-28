@@ -153,7 +153,7 @@ const guides = {
   'notebook.ask': {
     time: '等待回答和引用。',
     ids: 'citations 为空表示没有返回引用。conversationId 仅可指定此笔记本的当前会话。',
-    fields: { ...notebookFields, question: '要根据来源回答的问题', outputFormat: 'csv 按一次 QNA 制表，检查 table.ok，失败勿重发' },
+    fields: { ...notebookFields, question: '要根据来源回答的问题', outputFormat: 'csv 按一次 QNA 制表，失败看 progress 原回答，勿重发' },
     examples: { ask: { ...notebook, requestId: 'book-005', question: '第一章讲了什么？' } },
   },
   'notebook.studio': {
