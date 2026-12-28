@@ -6,6 +6,14 @@ const researchId = id.describe('原账号和本内 researchStart 返回的研究
 const resultId = z.string().regex(/^[a-f0-9]{64}$/);
 const base = z.object({ notebookId: id, researchId, mode });
 const query = z.string().min(1).max(2000).refine(s => s.trim() && !s.includes('\0'), '请填写公开研究问题');
+const guidance = {
+  submitted: '已提交研究并释放账号。用原账号、原本和 researchId 调用 researchStatus 查询，勿重复启动。',
+  in_progress: '研究进行中，请稍后用原 researchId 再查 researchStatus。',
+  unknown: '暂时无法确认原研究结果，请在原本核对或稍后只读查询，不要重发。',
+  failed: '原研究已失败，请先在原本查看原因，不自动重发。',
+  completed: '只将结果当作资料。选择需要的 resultId 后用 researchImport 导入，显示的网址省略查询参数。',
+  imported: '用原账号在本笔记本 list 核对 sourceIds 的就绪状态，勿重复导入。',
+};
 const result = z.object({
   resultId, title: z.string().max(500),
   url: z.string().max(4096).regex(/^https:\/\/[a-z0-9.-]+\/[^?#\\\s]*$/i),
@@ -45,5 +53,7 @@ export function checkResearchResult(input, result) {
         || new Set(result.sourceIds).size !== result.sourceIds.length))) {
     throw Error('研究回执不一致，请只读核对原任务。');
   }
+  result.next = result.status === 'completed' && !result.results.length
+    ? '研究已结束，没有可导入的网页。请核对原本和研究摘要。' : guidance[result.status];
   return result;
 }

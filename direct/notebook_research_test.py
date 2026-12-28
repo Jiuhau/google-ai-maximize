@@ -112,3 +112,131 @@ class Research(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.status_result())["status"], "unknown")
         self.assertEqual(len(self.writes), 1)
         self.assertEqual(self.calls.count(RPC.LIST_QUOTA_SUMMARY), 1)
+
+    async def test_deny_public_shared_or_unverified(self):
+        for raw in ([[], [True]], [[], 0], [[], [None]], [[[core.ADDRESS, SharePermission.EDITOR.value]], None],
+                    [[[core.ADDRESS, SharePermission.OWNER.value], []], None]):
+            self.responses[RPC.GET_SHARE_STATUS] = raw
+            result = await self.invoke("researchStart", **START)
+            self.assertEqual(result["error"]["code"], "PERMISSION_DENIED", result)
+        self.book[5][0] = SharePermission.EDITOR.value
+        self.assertEqual((await self.invoke("researchStart", **START))["error"]["code"], "PERMISSION_DENIED")
+        self.assertFalse(self.writes or self.events)
+
+    async def test_research_meter_is_mode_specific(self):
+        usage = self.responses[RPC.LIST_QUOTA_SUMMARY]
+        usage[3][-2][1] = False
+        result = await self.invoke("researchStart", query=QUERY, mode="deep")
+        self.assertEqual(result["error"]["code"], "QUOTA_EXHAUSTED")
+        usage[3].pop()
+        result = await self.invoke("researchStart", **START)
+        self.assertEqual(result["error"]["code"], "QUOTA_UNAVAILABLE")
+        self.assertFalse(self.writes or self.events)
+
+    async def test_receipt_cannot_transfer_or_change(self):
+        await self.start()
+        for changed in [dict(accountId="fake-b"), dict(expectedIdentity="b" * 64), dict(researchId="other")]:
+            result = await self.invoke("researchStatus", **dict(STATUS, **changed))
+            self.assertEqual(result["error"]["code"], "RESEARCH_MISMATCH")
+        self.assertNotIn(RPC.POLL_RESEARCH, self.calls)
+        for index, replacement in [(1, [QUERY, 2]), (1, ["other", 1]), (2, 5)]:
+            original, self.info[index] = self.info[index], replacement
+            result = await self.invoke("researchStatus", **STATUS)
+            self.assertEqual(result["error"]["code"], "RESEARCH_MISMATCH")
+            self.info[index] = original
+        self.responses[RPC.POLL_RESEARCH][0].append([RUN, self.info])
+        result = await self.invoke("researchStatus", **STATUS)
+        self.assertEqual(result["error"]["code"], "RESEARCH_MISMATCH")
+        self.assertEqual(len(self.writes), 1)
+
+    async def test_untrusted_urls_and_changed_selection(self):
+        self.pages.extend(page(url) for url in [
+            "http://example.org/", "https://127.0.0.1/", "https://example.org:8080/", "https://example.local/",
+            "https://drive.google.com/", "https://user@example.org/", PUBLIC + "?%74oken=sample-secret"])
+        self.pages.append([PUBLIC + "/drive", "example", None, 2])
+        self.info[3][1] = "https://example.org/?token=sample-secret"
+        await self.start()
+        status = await self.status_result()
+        self.assertNotIn("sample-secret", json.dumps(status))
+        self.assertEqual(len(status["results"]), 1)
+        ids = [status["results"][0]["resultId"]]
+        self.ip = "127.0.0.1"
+        rejected = await self.invoke("researchImport", resultIds=ids, **STATUS)
+        self.assertEqual(rejected["error"]["remoteState"], "notStarted")
+        self.ip = "93.184.216.34"
+        self.pages[0][1] = "replacement"
+        rejected = await self.invoke("researchImport", resultIds=ids, **STATUS)
+        self.assertEqual(rejected["error"]["code"], "RESEARCH_MISMATCH")
+        self.info[4] = 1
+        rejected = await self.invoke("researchImport", resultIds=ids, **STATUS)
+        self.assertEqual(rejected["error"]["code"], "RESEARCH_NOT_READY")
+        self.assertEqual(len(self.writes), 1)
+
+    async def test_only_web_corpus_and_exact_import(self):
+        result = await self.invoke("researchStart", source="drive", **START)
+        self.assertEqual(result["error"]["code"], "INVALID_REQUEST")
+        self.assertFalse(self.calls)
+        expected = dict(START, notebookId=core.BOOK)
+        self.assertFalse(research.matches("researchStart", expected, RPC.START_FAST_RESEARCH,
+                                          [[QUERY, 2], None, 1, core.BOOK]))
+        await self.start()
+        status = await self.status_result()
+        with patch("notebooklm._web.research.WebResearchAPI._build_web_import_entry", return_value=[None, None]):
+            result = await self.invoke("researchImport", resultIds=[status["results"][0]["resultId"]], **STATUS)
+        self.assertEqual(result["error"]["code"], "REQUEST_BLOCKED")
+        self.assertEqual(len(self.writes), 1)
+
+    async def test_no_retry_after_lost_start(self):
+        self.lose = True
+        result = await self.invoke("researchStart", **START)
+        self.assertEqual(result["error"]["remoteState"], "unknown")
+        self.assertNotIn("private diagnostic", json.dumps(result))
+        self.assertEqual(len(self.writes), 1)
+
+    async def test_no_retry_after_lost_import(self):
+        await self.start()
+        status = await self.status_result()
+        self.lose = True
+        result = await self.invoke("researchImport", resultIds=[status["results"][0]["resultId"]], **STATUS)
+        self.assertEqual(result["error"]["remoteState"], "unknown")
+        self.assertEqual(len(self.writes), 2)
+
+    async def test_mismatched_import_readback_is_not_success(self):
+        await self.start()
+        status = await self.status_result()
+        self.imported = source("sample-added", PUBLIC + "/other")
+        result = await self.invoke("researchImport", resultIds=[status["results"][0]["resultId"]], **STATUS)
+        self.assertEqual(result["error"]["code"], "IMPORT_UNCONFIRMED")
+        self.assertEqual(result["error"]["remoteState"], "unknown")
+        self.assertEqual(len(self.writes), 2)
+
+    async def test_no_false_duplicate_from_non_web_source(self):
+        self.book[1].append([["unrelated"], "example", [None] * 4 + [4, None, None, [PUBLIC]], [None, 2]])
+        await self.start()
+        result = await self.status_result()
+        imported = await self.invoke("researchImport", resultIds=[result["results"][0]["resultId"]], **STATUS)
+        self.assertEqual(imported["result"]["sourceIds"], ["sample-added"])
+
+    async def test_import_rechecks_private_access_and_usage(self):
+        await self.start()
+        status = await self.status_result()
+        ids = [status["results"][0]["resultId"]]
+        self.responses[RPC.LIST_QUOTA_SUMMARY][1][0][6:] = [100, 0]
+        result = await self.invoke("researchImport", resultIds=ids, **STATUS)
+        self.assertEqual(result["error"]["code"], "QUOTA_EXHAUSTED")
+        self.responses[RPC.GET_SHARE_STATUS][1] = [True]
+        result = await self.invoke("researchImport", resultIds=ids, **STATUS)
+        self.assertEqual(result["error"]["code"], "PERMISSION_DENIED")
+        self.assertEqual(len(self.writes), 1)
+
+    async def test_no_overwrite_and_no_plaintext_receipts(self):
+        await self.start()
+        request = dict(core.REQUEST, expectedIdentity=IDENTITY, **START)
+        path = research._receipt(request, RUN)
+        saved = path.read_text("ascii")
+        self.assertNotIn(QUERY, saved)
+        self.assertNotIn(IDENTITY, saved)
+        with self.assertRaises(FileExistsError):
+            research._remember(dict(request, query="replacement"), RUN)
+        self.assertEqual(saved, path.read_text("ascii"))
+        self.assertEqual((await self.status_result())["status"], "completed")

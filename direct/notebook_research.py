@@ -8,7 +8,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from notebooklm._web import sharing
 from notebooklm.rpc.types import RPCMethod as RPC
-from notebooklm.types import SharePermission, UsageActionKind
+from notebooklm.types import SharePermission, SourceType, UsageActionKind
 
 from notebook_checks import GENERATIONS, field, identifier, invalid, public_url, quota, unknown_quota
 from notebook_transport import blocked
@@ -111,7 +111,7 @@ def _remember(request, run):
 def _load(request):
     path = _receipt(request, request["researchId"])
     try:
-        if path.resolve(strict=True) != path or path.stat().st_size != 69:
+        if path.resolve(strict=True) != path or path.stat().st_size > 128:
             raise mismatch()
         mode, proof = path.read_text("ascii").split(":")
         if mode not in MODES or not re.fullmatch("[a-f0-9]{64}", proof):
@@ -195,7 +195,9 @@ def _results(task, request, proof):
 
 async def _sources(client, book):
     rows = await client.sources.list(book, strict=True)
-    by_id = {identifier(row.id): _web(row.url) for row in rows}
+    web_types = {SourceType.WEB_PAGE, SourceType.YOUTUBE, SourceType.PDF}
+    by_id = {identifier(row.id): (_web(row.url) if row.kind in web_types and not row.drive_document_id else None)
+             for row in rows}
     if len(rows) != len(by_id):
         raise mismatch()
     return by_id
@@ -207,11 +209,11 @@ async def _import(client, request, boundary, tier, results, base):
         raise mismatch()
     selected = [results[k] for k in keys]
     book, run = base["notebookId"], base["researchId"]
+    for url, _ in selected:
+        await public_url(url)
     before = await _sources(client, book)
     existing = {url: key for key, url in before.items() if url}
     pending = tuple(item for item in selected if item[0] not in existing)
-    for url, _ in selected:
-        await public_url(url)
     if pending:
         usage = await quota(client, "researchImport", tier)
         if any(w["remainingPercent"] <= 0 for w in usage["windows"]):

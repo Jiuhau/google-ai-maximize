@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -78,4 +80,30 @@ test('Notebook queue → isolated research workers → pinned SDK → mock HTTP'
   assert.deepEqual(imported.sourceIds, ['sample-added']);
   assert.equal(locks, 2);
   assert.equal(launches, 3);
+});
+
+test('Only the research receipt releases the account and later IDs cannot change it', { timeout: 5000 }, async t => {
+  const { createNotebookTools } = await import('../src/notebook.js');
+  const home = mkdtempSync(join(tmpdir(), 'research-release-'));
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }));
+  const accounts = [{ id: book.accountId, enabled: true, identity: 'a'.repeat(64), transport: 'gemini-webapi' }];
+  writeFileSync(join(home, 'accounts.json'), JSON.stringify({ accounts }));
+  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stdin: new PassThrough() });
+  const gemini = { dedicated: () => true, occupy: (_, run) => run() };
+  const sources = createNotebookTools(home, gemini, { spawnProcess: () => child }).find(t => t.name === 'notebook.sources');
+  let releases = 0;
+  const receipts = [];
+  const run = sources.execute(start, { accountId: book.accountId, expectedIdentity: accounts[0].identity,
+    releaseAccount: () => releases++, onProgress: item => receipts.push(item) });
+  const progress = { event: 'submitted', notebookId: book.notebookId };
+  child.stdout.write(JSON.stringify(progress) + '\n');
+  assert.equal(releases, 0);
+  child.stdout.write(JSON.stringify({ ...progress, researchId: 'sample-run' }) + '\n');
+  assert.equal(releases, 1);
+  assert.equal(receipts.at(-1).researchId, 'sample-run');
+  child.stdout.write(JSON.stringify({ ok: true, result: { notebookId: book.notebookId, mode: 'fast',
+    researchId: 'changed', status: 'submitted' } }) + '\n');
+  child.emit('close');
+  await assert.rejects(run, { remoteState: 'unknown' });
+  assert.equal(releases, 1);
 });
