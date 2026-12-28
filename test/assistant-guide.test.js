@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -122,6 +122,42 @@ test('Notebook estimates stay with the selected account and CSV uses one ask', a
   assert.deepEqual(env.store.list(), []);
 });
 
+test('unreadable local account data never suggests enrollment, even for login help', async t => {
+  const { env, call } = fixture(t, false);
+  const file = join(env.home, 'accounts.json');
+  const empty = await call({});
+  assert.match(empty.pools[0].next, /account\.login/);
+  writeFileSync(file, JSON.stringify({ accounts: [] }));
+  assert.deepEqual(await call({}), empty);
+  for (const broken of ['{"accounts":"broken"}', '{"accounts":', '{"accounts":[{"id":"secret-detail"}]}']) {
+    writeFileSync(file, broken);
+    for (const input of [{}, { action: 'status', pool: 'notebook' }, { action: 'guide' },
+      { action: 'guide', tool: 'account.login', errorCode: 'LOGIN_REQUIRED' },
+      { action: 'recommend', intent: 'report' }, { action: 'recommend', intent: 'report', accountId: 'example' }]) {
+      const result = await call(input);
+      assert.notDeepEqual(result, empty);
+      assert.equal(result.accountState, 'unreadable');
+      assert.match(result.next, /gmax accounts/);
+      assert.match(result.next, /权限/);
+      assert.doesNotMatch(JSON.stringify(result), /account[._]login|gmax login|跟我说「登录」/);
+      if (input.action === 'recommend') assert.equal(result.recommendation, null);
+    }
+  }
+  writeFileSync(file, '{"accounts":[]}');
+  assert.deepEqual(await call({}), empty);
+});
+
+test('report with positive windows but insufficient item estimate is never recommended', async t => {
+  const { row, recommend } = fixture(t);
+  row.windows = [{ kind: '5h', remainingPercent: 85 }, { kind: 'week', remainingPercent: 86 }];
+  row.estimates = [{ operation: 'report', percent: 95, sufficient: false }];
+  for (const accountId of [undefined, row.accountId]) {
+    const plan = await recommend({ intent: 'report', pool: 'notebook', maxCredits: 0, accountId });
+    assert.equal(plan.recommendation, null);
+    assert.match(plan.rejected[0].reason, /额度不足/);
+  }
+});
+
 test('empty configuration, disabled tools, authorization, stale and pending, private diagnostics', async t => {
   const empty = fixture(t, false);
   assert.match((await empty.call({})).pools[0].next, /账号/);
@@ -203,6 +239,15 @@ test('fresh HTTP and stdio clients follow advertised names and resume without ch
       assert.equal((await read(details.tool, details.examples[0])).result, 'task.get');
       const plan = await read(guide, { action: 'recommend', intent: 'image', maxCredits: 0 });
       assert.equal(plan.recommendation.tool, name('flow.image'));
+      const file = join(env.home, 'accounts.json');
+      const original = readFileSync(file);
+      try {
+        writeFileSync(file, '{"accounts":"broken"}');
+        const broken = await read(guide, { action: 'status' });
+        assert.equal(broken.accountState, 'unreadable');
+        assert.ok(broken.next.includes(guide));
+        assert.doesNotMatch(broken.next, /account[._]login/);
+      } finally { writeFileSync(file, original); }
     } finally { await client.close(); }
   }
   assert.equal(submissions, 0);
