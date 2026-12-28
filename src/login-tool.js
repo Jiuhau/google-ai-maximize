@@ -89,7 +89,8 @@ export function loginTool(home, { rehearse = false, open = launch } = {}) {
         const who = email ? '上次使用 ' + email + '（本机叫 ' + name + '），完整邮箱见终端首行。'
           : '本机账号名为 ' + name + '。';
         return reply('已打开 Google AI Maximize 登录窗口。' + who
-          + '先等自动检查。没有弹出 Chrome 就看终端结果。弹出时只做「你要做的」里列的步骤，完成后关掉专用 Chrome。密码只填在 Google 页面上。');
+          + '先等自动检查。没有弹出 Chrome 就看终端结果。弹出时只做「你要做的」里列的步骤，完成后关掉专用 Chrome。密码和验证码只填在 Google 页面上。'
+          + '终端会显示各池状态。换个对话也可以说「查登录状态和六个额度池」或「查 Notebook 用量」，查状态无需再开登录窗口。');
       } catch {
         return reply('无法打开普通权限的登录窗口，请在本机普通终端运行 ' + loginCommand(id, home) + '。', true);
       }
