@@ -7,6 +7,7 @@ import getpass
 import json
 import os
 import sys
+import stat
 import subprocess
 import tempfile
 import time
@@ -395,6 +396,30 @@ def console_input():
         return False
 
 
+@contextlib.contextmanager
+def login_lock(home):
+    # Windows CRT read handles can coexist, but conflict with the updater's FileShare.None.
+    fd = None
+    try:
+        try:
+            if not home.is_absolute():
+                raise ValueError
+            home.mkdir(parents=True, exist_ok=True)
+            path = home / "mcp-maintenance.lock"
+            if path.is_symlink() or path.is_junction():
+                raise ValueError
+            fd = os.open(path, os.O_RDONLY | os.O_CREAT, 0o600)
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_size or info.st_nlink != 1:
+                raise ValueError
+        except (OSError, ValueError):
+            raise Failure("MAINTENANCE", "服务维护中或无法安全取得登录锁，请稍后再试。") from None
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
 def login():
     if not all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)) or not console_input():
         raise Failure("TTY_REQUIRED", "请在本机交互终端运行登录命令。")
@@ -410,6 +435,11 @@ def login():
     warnings.simplefilter("error", getpass.GetPassWarning)
     os.environ["GAM_HOME"] = default_home()
     home = Path(default_home())
+    with login_lock(home):
+        return login_locked(home, args)
+
+
+def login_locked(home, args):
     if not args.check and not args.configure_existing:
         import ctypes
         if sys.__stdout__.isatty():
