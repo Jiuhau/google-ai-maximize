@@ -77,6 +77,33 @@ test('local day, multi-word, display name, status and type filters return distin
   assert.equal(calls.length, 0);
 });
 
+test('research type spans Notebook start, status and import plus Gemini, with exact operations still selectable', async t => {
+  const { task, search } = fixture(t);
+  const researchId = 'sample-research';
+  const start = task('notebook.sources', { operation: 'researchStart', mode: 'fast', query: '海洋生态' },
+    { researchId, status: 'submitted' });
+  const status = task('notebook.sources', { operation: 'researchStatus', researchId },
+    { researchId, status: 'completed', summary: 'private' });
+  task('notebook.sources', { operation: 'addText', text: '研究 research 海洋生态' }, { sourceId: 'ordinary' });
+  for (const type of ['研究', 'research', ' Research ', 'RESEARCH', '调研']) {
+    const page = await search({ type, account: '样例账号', status: 'succeeded' });
+    assert.equal(page.total, 2, type);
+    assert.deepEqual(page.items.map(row => row.taskId), [status.id, start.id]);
+    assert.ok(page.items.every(row => row.resume.researchId === researchId && !row.recoverable));
+    assert.doesNotMatch(JSON.stringify(page), /private|海洋生态/);
+  }
+  const imported = task('notebook.sources', { operation: 'researchImport', researchId },
+    { researchId, status: 'imported', sourceIds: ['sample-source'] });
+  task('gemini.research', { operation: 'run', topic: '海洋生态' }, { researchId: 'sample-gemini' });
+  assert.equal((await search({ type: '研究' })).total, 4);
+  assert.equal((await search({ type: 'research', keyword: '海洋生态' })).total, 2);
+  assert.equal((await search({ type: 'notebook.sources' })).total, 4);
+  for (const row of [start, status, imported]) {
+    const exact = await search({ type: row.input.operation });
+    assert.deepEqual(exact.items.map(item => item.taskId), [row.id]);
+  }
+});
+
 test('turn, project, media, version and account remain scoped to the original receipt', async t => {
   const { task, search, manage, calls, store } = fixture(t);
   const chat = task('gemini.chat', {}, { conversationId: 'example-chat', turnId: 'example-turn', externalConversationId: 'private' });

@@ -17,20 +17,23 @@ import { createTasks } from '../src/tasks.js';
 
 const python = process.env.GAM_DIRECT_PYTHON || join(import.meta.dirname, '../direct/.venv/Scripts/python.exe');
 
-test('MCP history → same Notebook get → SDK with simulated HTTP → preview and export',
-  { skip: !existsSync(python), timeout: 60000 }, async t => {
+const researchWorker = join(import.meta.dirname, '../direct/notebook_research_e2e.py');
+
+function historyTest(name, research, run) {
+  test(name, { skip: !existsSync(python) || research && !existsSync(researchWorker), timeout: 60000 }, async t => {
     const root = mkdtempSync(join(tmpdir(), 'history-test-'));
     const home = mkdtempSync(join(root, 'home-'));
-    const accountId = 'fake-b';
+    const accountId = research ? 'fake-a' : 'fake-b';
     writeFileSync(join(home, 'accounts.json'), JSON.stringify({ accounts: [
-      { id: accountId, displayName: '示例乙', identity: 'b'.repeat(64), enabled: true, transport: 'gemini-webapi' },
+      { id: accountId, displayName: '示例乙', identity: (research ? 'a' : 'b').repeat(64), enabled: true, transport: 'gemini-webapi' },
     ] }));
     const gemini = { dedicated: () => true, occupy: (_, run) => run() };
     const calls = [];
     const tools = createNotebookTools(home, gemini, { spawnProcess(exe, args, opts) {
       assert.deepEqual(args.slice(0, 2), ['-I', '-B']);
       assert.match(args[2], /notebook_worker\.py$/);
-      const child = spawn(exe, ['-I', '-B', args[2].replace(/worker\.py$/, 'e2e.py'), 'normal'], opts);
+      const worker = research ? [researchWorker] : [args[2].replace(/worker\.py$/, 'e2e.py'), 'normal'];
+      const child = spawn(exe, ['-I', '-B', ...worker], opts);
       const end = child.stdin.end.bind(child.stdin);
       child.stdin.end = (line, ...rest) => {
         calls.push(JSON.parse(line));
@@ -72,6 +75,12 @@ test('MCP history → same Notebook get → SDK with simulated HTTP → preview 
     }
     const names = (await rpc('tools/list', {})).tools.map(t => t.name);
     assert.ok(names.includes('task.search') && names.includes('artifact.manage'));
+    await run({ accountId, calls, store, tasks, home, root, call, rpc });
+  });
+}
+
+historyTest('MCP history → same Notebook get → SDK with simulated HTTP → preview and export', false,
+  async ({ accountId, calls, store, tasks, home, root, call, rpc }) => {
     const id = randomUUID();
     const notebookId = 'test-book';
     const artifactId = 'deck';
@@ -115,4 +124,34 @@ test('MCP history → same Notebook get → SDK with simulated HTTP → preview 
     const denied = await rpc('tools/call', { name: 'artifact.manage', arguments: { ...get, requestId: 'other' } });
     assert.equal(denied.isError, true);
     assert.equal(calls.length, 1);
+  });
+
+historyTest('MCP Notebook research → SDK with simulated HTTP → search by type and operation', true,
+  async ({ accountId, calls, tasks, call }) => {
+    const notebookId = 'test-book';
+    async function finish(operation, fields) {
+      const { id } = await call('notebook.sources', { accountId, notebookId, operation, ...fields,
+        requestId: 'example-' + operation });
+      let row;
+      do {
+        await delay(30);
+        row = tasks.getTask(id);
+      } while (['queued', 'running'].includes(row.status));
+      assert.equal(row.status, 'succeeded', row.error);
+      return row.result;
+    }
+    const { researchId } = await finish('researchStart', { mode: 'fast', query: 'example topic' });
+    const status = await finish('researchStatus', { researchId });
+    for (const type of ['研究', 'Research']) {
+      const found = await call('task.search', { type });
+      assert.equal(found.total, 2);
+      assert.ok(found.items.every(row => row.resume.researchId === researchId));
+      assert.deepEqual(found.items.map(row => row.operation), ['researchStatus', 'researchStart']);
+    }
+    assert.equal((await call('task.search', { type: 'researchStatus' })).total, 1);
+    const imported = await finish('researchImport', { researchId, resultIds: [status.results[0].resultId] });
+    const all = await call('task.search', { type: '研究' });
+    assert.equal(all.total, 3);
+    assert.deepEqual(all.items[0].resume.sourceIds, imported.sourceIds);
+    assert.equal(calls.length, 3);
   });
