@@ -36,15 +36,54 @@ export function verify(row, step, task) {
     && (!step.taskId || step.taskId === task.id) && isDeepStrictEqual(task.input, input));
 }
 
-// Called once on an explicit resume, never by the background runner. Preserve
-// the original task link even if several read-only attempts are needed.
-export function prepareRead(row, store) {
+// The store's restart transaction assigns interrupted/notStarted only to queued
+// Notebook rows. Execution, cancellation and ordinary failures add other fields.
+// Fail closed if the on-disk shape changes or the two lookup keys disagree.
+export function interruptedQueue(task) {
+  const keys = ['id', 'tool', 'status', 'accountId', 'input', 'requestId', 'createdAt', 'updatedAt', 'remoteState'];
+  return task.status === 'interrupted' && task.remoteState === 'notStarted'
+    && keys.every(k => Object.hasOwn(task, k)) && Object.keys(task).length === keys.length
+    && valid(task.id) && Number.isFinite(Date.parse(task.createdAt)) && Number.isFinite(Date.parse(task.updatedAt));
+}
+
+export function archive(step, task) {
+  const receipt = { taskId: task.id, status: task.status, remoteState: task.remoteState };
+  step.original ??= receipt;
+  (step.previous ??= []).push({ ...receipt, requestId: task.requestId });
+  delete step.taskId;
+  delete step.requestId;
+}
+
+function staleRead(row, step, result) {
+  if (result?.accountId !== row.accountId || result.notebookId !== row.notebookId) return false;
+  if (step.operation === 'researchStatus') {
+    return result.researchId === row.researchId && result.mode === row.spec.research
+      && ['unknown', 'in_progress'].includes(result.status);
+  }
+  if (step.operation !== 'list' || !Array.isArray(result.sources)) return false;
+  const ready = new Set(result.sources.filter(s => s.status === 'ready').map(s => s.sourceId));
+  return !ready.size || row.sources.some(id => !ready.has(id));
+}
+
+// Only explicit approved resume can replace a checkpoint. The next runner
+// persists a fresh child key before handing the original parameters to tasks.
+export function prepareResume(row, store) {
   const step = row.steps[row.index];
   if (!step.requestId) return;
   const task = store.findRequest(step.requestId);
   if (!task) return;
   verify(row, step, task);
-  if (!['failed', 'interrupted'].includes(task.status) || task.notebookFetch || task.cancelledAt) return;
+  if (task.notebookFetch || task.cancelledAt) return;
+  if (task.status === 'succeeded') {
+    if (staleRead(row, step, task.result)) archive(step, task);
+    return;
+  }
+  if (interruptedQueue(task)) {
+    check(isDeepStrictEqual(task, store.get(task.id)));
+    archive(step, task);
+    return;
+  }
+  if (!['failed', 'interrupted'].includes(task.status)) return;
   if (!['list', 'researchStatus'].includes(step.operation) && !step.fetchId) {
     const progress = task.progress;
     if (!row.spec.outputs.includes(step.operation) || task.remoteState !== 'completed'
@@ -52,9 +91,7 @@ export function prepareRead(row, store) {
         || progress.notebookId !== row.notebookId || !valid(progress.artifactId)) return;
     step.fetchId = progress.artifactId;
   }
-  step.original ??= { taskId: task.id, status: task.status, remoteState: task.remoteState };
-  delete step.taskId;
-  delete step.requestId;
+  archive(step, task);
 }
 
 // Only structural receipts can affect later steps. Never copy titles, research prose,

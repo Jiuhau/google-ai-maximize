@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -63,13 +63,7 @@ function setup(t, sdk = false) {
   const env = { home, tasks, store, gemini };
   const services = [];
   function client(exporter) {
-    const instance = makeWorkflow(env, { exporter: exporter ?? (existsSync(join(import.meta.dirname, '../src/artifact-library.js'))
-      ? undefined : (_, { taskIds: [taskId], directory }) => {
-        const [artifact] = store.get(taskId).result.artifacts;
-        const path = join(directory, artifact.filename);
-        copyFileSync(artifact.path, path);
-        return { ok: true, items: [{ taskId, ok: true, path }] };
-      }) });
+    const instance = makeWorkflow(env, { exporter });
     services.push(instance);
     const [tool] = instance.tools;
     assert.equal(z.toJSONSchema(tool.inputSchema, { io: 'input' }).type, 'object');
@@ -78,11 +72,15 @@ function setup(t, sdk = false) {
   }
   t.after(async () => {
     for (const service of services) await service.close();
-    tasks.close();
+    env.tasks.close();
     store.close();
     rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   });
-  return { home, client, outputDir, requests, tasks, store, configure };
+  function restartScheduler() {
+    env.tasks.close();
+    env.tasks = createTasks(store, home, gemini, onboarding(home, store));
+  }
+  return { home, client, outputDir, requests, tasks, store, configure, restartScheduler };
 }
 
 async function finish(call) {
@@ -282,6 +280,130 @@ test('uncertain local export blocks another copy and every later generation', { 
   assert.equal(result.steps[2].status, 'unknown');
   assert.deepEqual(requests.map(req => req.operation), ['list', 'report']);
 });
+
+test('export preflight checks the full destination policy before any submission', async t => {
+  const { client, home, outputDir, store } = setup(t);
+  const { call } = client();
+  const restricted = join(outputDir, '.git');
+  mkdirSync(restricted);
+  const { notebookId, ...spec } = start;
+  for (const dir of [home, restricted, join(outputDir, 'missing')]) {
+    const request = { ...spec, title: 'fixture', outputDir: dir, topic: 'example', research: 'deep' };
+    const { approved, requestId, ...preview } = request;
+    assert.equal((await call({ ...preview, action: 'plan' })).code, 'CHECK_DIRECTORY');
+    assert.equal((await call(request)).code, 'CHECK_DIRECTORY');
+  }
+  assert.deepEqual(readdirSync(outputDir), ['.git']);
+  assert.equal(store.list().length, 0);
+  assert.equal(existsSync(join(home, 'workflows.sqlite')), false);
+});
+
+test('confirmed pre-write rejection permits only the outstanding export', { timeout: 8000 }, async t => {
+  const { client, outputDir, requests } = setup(t);
+  const a = client(async () => ({ ok: false, items: [], code: 'INVALID_DESTINATION_OR_TASKS' }));
+  await a.call({ ...start, outputDir });
+  assert.equal((await finish(a.call)).code, 'EXPORT_NOT_STARTED');
+  await a.close();
+  let copies = 0;
+  const b = client(async (_, { taskIds: [taskId] }) => {
+    copies++;
+    return { ok: true, items: [{ taskId, ok: true, path: join(outputDir, 'example.md') }] };
+  });
+  await b.call(resume);
+  assert.equal((await finish(b.call)).status, 'succeeded');
+  assert.equal(copies, 1);
+  assert.deepEqual(requests.map(r => r.operation), ['list', 'report']);
+});
+
+for (const op of ['researchStatus', 'list']) {
+  test('approved resume refreshes stale successful read: ' + op, { timeout: 12000 }, async t => {
+    const { client, requests, store } = setup(t);
+    const tool = store.getTool('notebook.sources');
+    const execute = tool.execute;
+    let count = 0;
+    tool.execute = (input, context) => {
+      const result = execute(input, context);
+      if (input.operation !== op || ++count > 2) return result;
+      return op === 'list' ? { ...result, sources: [] } : { ...result, status: 'unknown', results: [] };
+    };
+    const a = client();
+    await a.call(op === 'list' ? start : { ...start, topic: 'example', research: 'deep' });
+    const paused = await finish(a.call);
+    assert.equal(paused.status, 'paused');
+    const first = paused.steps[paused.completed];
+    assert.equal(first.status, 'succeeded');
+    await a.close();
+    const b = client();
+    await b.call(status);
+    assert.equal(count, 1);
+    await b.call(resume);
+    assert.equal((await finish(b.call)).status, 'paused');
+    await Promise.all([b.call(resume), client().call(resume)]);
+    const done = await finish(b.call);
+    assert.equal(done.status, 'succeeded');
+    const step = done.steps[paused.completed];
+    assert.equal(step.original.taskId, first.taskId);
+    assert.equal(step.previousCount, 2);
+    assert.equal(count, 3);
+    assert.equal(requests.filter(r => r.operation === 'researchStart').length, op === 'list' ? 0 : 1);
+    assert.equal(requests.filter(r => r.operation === 'report').length, 1);
+    assert.ok(requests.every(r => r.accountId === 'fake-a' && r.notebookId === start.notebookId));
+  });
+}
+
+test('scheduler restart before dispatch: only one approved replacement with identical input', { timeout: 12000 }, async t => {
+  const { client, tasks, requests, restartScheduler, store } = setup(t);
+  const submit = tasks.submit;
+  const stopped = Promise.withResolvers();
+  tasks.submit = async (name, input) => {
+    const task = await submit(name, input);
+    if (input.operation === 'report') {
+      restartScheduler(); // real interrupt transaction, before the queued setImmediate
+      stopped.resolve(task);
+    }
+    return task;
+  };
+  const a = client();
+  await a.call(start);
+  const old = await stopped.promise;
+  assert.equal(old.status, 'queued');
+  await a.close();
+  const original = store.get(old.id);
+  assert.equal(original.remoteState, 'notStarted');
+  const b = client();
+  assert.equal((await b.call(status)).code, 'QUEUE_INTERRUPTED');
+  await b.call(start);
+  await b.call({ ...resume, approved: false });
+  assert.equal(store.list().length, 2);
+  await Promise.all([b.call(resume), client().call(resume)]);
+  const done = await finish(b.call);
+  assert.equal(done.status, 'succeeded', JSON.stringify(done));
+  assert.equal(done.steps.at(-1).original.taskId, old.id);
+  await b.call(resume);
+  assert.equal(store.list().length, 3);
+  assert.equal(requests.filter(r => r.operation === 'report').length, 1);
+  const { requestId, ...input } = requests.at(-1);
+  assert.notEqual(requestId, old.requestId);
+  assert.deepEqual({ ...input, requestId: old.requestId }, old.input);
+  assert.deepEqual(store.get(old.id), original);
+});
+
+for (const unsettled of [false, true]) {
+  test('ordinary execution error cannot authorize replacement, unsettled=' + unsettled, { timeout: 8000 }, async t => {
+    const { client, store } = setup(t);
+    let writes = 0;
+    store.getTool('notebook.studio').execute = () => {
+      writes++;
+      throw Object.assign(Error('fixture'), { remoteState: 'notStarted', unsettled });
+    };
+    const { call } = client();
+    await call(start);
+    assert.equal((await finish(call)).code, 'TASK_FAILED');
+    await call(resume);
+    assert.equal((await finish(call)).code, 'TASK_FAILED');
+    assert.equal(writes, 1);
+  });
+}
 
 test('new book, duplicate sources, research receipts, real scheduler, SDK and simulated HTTP, three exports',
   { timeout: 180000, skip: !existsSync(python) && 'Set GAM_DIRECT_PYTHON' }, async t => {
