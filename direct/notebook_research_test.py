@@ -42,14 +42,23 @@ class Research(unittest.IsolatedAsyncioTestCase):
         self.responses[RPC.IMPORT_RESEARCH] = [[self.imported]]
         self.writes = []
         self.lose = False
+        self.after_loss = None
+        self.denied = False
+        self.followups = []
         self.ip = "93.184.216.34"
         wire = httpx.AsyncHTTPTransport.handle_async_request
 
         async def intercept(transport, request):
             method, params = rpc_method(request)
+            if self.writes and self.writes[-1][0] == RPC.IMPORT_RESEARCH:
+                self.followups.append(method)
             if method in (RPC.START_FAST_RESEARCH, RPC.START_DEEP_RESEARCH, RPC.IMPORT_RESEARCH):
                 self.writes.append((method, params))
+                if self.denied:
+                    return httpx.Response(403)
                 if self.lose:
+                    if self.after_loss:
+                        self.after_loss()
                     raise httpx.ReadTimeout("private diagnostic")
                 if method == RPC.IMPORT_RESEARCH:
                     self.book[1].append(self.imported)
@@ -264,3 +273,86 @@ class Research(unittest.IsolatedAsyncioTestCase):
             result = await self.invoke("researchImport", resultIds=ids, **STATUS)
             self.assertEqual(result.get("error", {}).get("code"), "RESEARCH_MISMATCH")
             self.assertEqual(len(self.writes), 1)
+
+    async def lost_import(self, change):
+        await self.start()
+        ids = [(await self.status_result())["results"][0]["resultId"]]
+        self.lose = True
+        self.after_loss = change
+        result = await self.invoke("researchImport", resultIds=ids, **STATUS)
+        self.assertEqual(result["error"]["remoteState"], "unknown")
+        self.assertIn("notebook.sources list", result["error"]["message"])
+        self.assertNotIn("private diagnostic", json.dumps(result))
+        self.assertNotIn(PUBLIC, json.dumps(result))
+        self.assertEqual([method for method, _ in self.writes], [RPC.START_FAST_RESEARCH, RPC.IMPORT_RESEARCH])
+        return result["error"]
+
+    async def test_timeout_new_error_only_once(self):
+        self.imported[3][1] = 3
+        error = await self.lost_import(lambda: self.book[1].append(self.imported))
+        self.assertEqual(error["code"], "IMPORT_SOURCE_ERROR")
+        self.assertEqual(self.followups, [RPC.GET_SHARE_STATUS, RPC.GET_NOTEBOOK])
+
+    async def test_timeout_new_ready_is_observation_only(self):
+        error = await self.lost_import(lambda: self.book[1].append(self.imported))
+        self.assertEqual(error["code"], "IMPORT_UNCONFIRMED")
+        self.assertIn("新增就绪来源", error["message"])
+        self.assertEqual(self.followups, [RPC.GET_SHARE_STATUS, RPC.GET_NOTEBOOK])
+
+    async def test_timeout_changed_original_set(self):
+        self.imported[3][1] = 3
+        def replace_original():
+            self.book[1][:] = [self.imported]
+
+        error = await self.lost_import(replace_original)
+        self.assertEqual(error["code"], "IMPORT_UNCONFIRMED")
+
+    async def test_timeout_different_query_not_a_match(self):
+        self.imported = source("sample-added", PUBLIC + "?version=2")
+        self.imported[3][1] = 3
+        error = await self.lost_import(lambda: self.book[1].append(self.imported))
+        self.assertEqual(error["code"], "IMPORT_UNCONFIRMED")
+
+    async def test_timeout_shared_book_stops_before_listing(self):
+        def share():
+            self.responses[RPC.GET_SHARE_STATUS][1] = [True]
+        error = await self.lost_import(share)
+        self.assertEqual(error["code"], "IMPORT_UNCONFIRMED")
+        self.assertEqual(self.followups, [RPC.GET_SHARE_STATUS])
+
+    async def test_error_never_counts_as_added_or_skipped(self):
+        await self.start()
+        ids = [(await self.status_result())["results"][0]["resultId"]]
+        self.imported[3][1] = 3
+        result = await self.invoke("researchImport", resultIds=ids, **STATUS)
+        self.assertEqual(result["error"]["code"], "IMPORT_SOURCE_ERROR")
+        self.assertEqual(result["error"]["remoteState"], "completed")
+        duplicate = await self.invoke("researchImport", resultIds=ids, **STATUS)
+        self.assertEqual(duplicate["error"]["code"], "SOURCE_ERROR")
+        self.assertEqual(duplicate["error"]["remoteState"], "notStarted")
+        self.assertEqual(len(self.writes), 2)
+
+    async def test_timeout_ambiguous_extra_sources(self):
+        self.imported[3][1] = 3
+        error = await self.lost_import(lambda: self.book[1].extend([self.imported, source("another", PUBLIC)]))
+        self.assertEqual(error["code"], "IMPORT_UNCONFIRMED")
+
+    async def test_no_read_after_access_denial(self):
+        await self.start()
+        ids = [(await self.status_result())["results"][0]["resultId"]]
+        self.denied = True
+        result = await self.invoke("researchImport", resultIds=ids, **STATUS)
+        self.assertEqual(result["error"]["code"], "VERIFICATION_REQUIRED")
+        self.assertEqual(len(self.writes), 2)
+        self.assertFalse(self.followups)
+
+    async def test_empty_receipt_and_error(self):
+        await self.start()
+        ids = [(await self.status_result())["results"][0]["resultId"]]
+        self.imported[3][1] = 3
+        self.responses[RPC.IMPORT_RESEARCH] = []
+        result = await self.invoke("researchImport", resultIds=ids, **STATUS)
+        self.assertEqual(result["error"]["code"], "IMPORT_SOURCE_ERROR")
+        self.assertEqual(result["error"]["remoteState"], "unknown")
+        self.assertEqual(self.followups, [RPC.GET_SHARE_STATUS, RPC.GET_NOTEBOOK])
+        self.assertEqual(len(self.writes), 2)
