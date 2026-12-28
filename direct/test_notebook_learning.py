@@ -212,3 +212,37 @@ class Learning(unittest.IsolatedAsyncioTestCase):
         gate.check(docs.Documents.rpc(self, RPC.REVISE_SLIDE, original))
         with self.assertRaises(Failure):
             gate.check(docs.Documents.rpc(self, RPC.REVISE_SLIDE, original))
+
+    async def test_read_only_estimates_one_snapshot(self):
+        operations = {1: "audio", 2: "video", 5: "infographic", 6: "slides", 7: "report", 9: "flashcards",
+                      10: "quiz", 11: "mindMap", 13: "reviseSlide", 15: "researchDeep", 17: "researchFast", 18: "ask"}
+        self.responses[RPC.LIST_QUOTA_SUMMARY][3] = [
+            [i, bool(i % 2), 4, 2, None, i / 10] for i in range(1, 24)]
+        result = await self.invoke("quota", noBrowser=True)
+        self.assertTrue(result["ok"], result)
+        self.assertCountEqual(result["result"]["estimates"], [
+            dict(operation=name, percent=i / 10, sufficient=bool(i % 2)) for i, name in operations.items()])
+        self.assertEqual(self.calls.count(RPC.LIST_QUOTA_SUMMARY), 1)
+        self.assertFalse(self.events)
+
+    async def test_bad_estimates_do_not_damage_windows_or_allow_writes(self):
+        summary = self.responses[RPC.LIST_QUOTA_SUMMARY]
+        summary[3] = [None, [], [1, True, 2, 2, None, 1], [1, "bad"], [18, False, None, 1, None, 100],
+                      [2, True, None, None, None, 0], [6, True, 3, 2, None, -1], [5, True, 3, 2, None, 101],
+                      [7, None, 3, 2, None, 1], [9, True, 3, 2, None, "1"], [10, 1, 3, 2, None, 1],
+                      [11, True, 3, 2, None, True], [13, True, 3, 2, None, float("inf")],
+                      [15, True, 3, 2, None, float("nan")], [17, True]]
+        result = await self.invoke("quota", noBrowser=True)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["result"]["estimates"], [dict(operation="ask", percent=100, sufficient=False)])
+        self.assertEqual(len(result["result"]["windows"]), 2)
+        self.assertEqual(self.calls.count(RPC.LIST_QUOTA_SUMMARY), 1)
+        result = await self.invoke("studioQuiz", download=False)
+        self.assertFalse(result["ok"])
+        self.assertFalse(self.writes or self.events)
+        summary[3] = {"unexpected": True}
+        result = await self.invoke("quota", noBrowser=True)
+        self.assertNotIn("estimates", result["result"])
+        self.assertEqual(len(result["result"]["windows"]), 2)
+        summary[1][0][7] = None
+        self.assertFalse((await self.invoke("quota", noBrowser=True))["ok"])
