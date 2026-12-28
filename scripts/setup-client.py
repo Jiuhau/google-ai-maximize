@@ -77,15 +77,13 @@ def patch(text, data, key, entry):
 
 def publish(path, old, new):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
-        temp = Path(f.name)
-        try:
-            f.write(new)
-            f.flush()
-            os.fsync(f.fileno())
-        finally:
-            f.close()
+    output = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    temp = Path(output.name)
     try:
+        with output:
+            output.write(new)
+            output.flush()
+            os.fsync(output.fileno())
         if old is None:
             # Exclusive creation even if the client just created its own file.
             os.link(temp, path)

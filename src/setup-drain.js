@@ -1,5 +1,5 @@
 import { request } from 'node:http';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, lstatSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { spawnSync } from 'node:child_process';
@@ -74,20 +74,28 @@ export async function drain({ home, root, pid, get, stop, legacy = legacyCheckou
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   const home = dataHome();
-  if (process.argv[2] === 'home') console.log(home);
-  else try {
-    const [root, pid, port, stamp] = process.argv.slice(2);
-    const { url, token } = JSON.parse(readFileSync(0, 'utf8').trim());
-    if (url !== 'http://127.0.0.1:' + port || !/^[a-f0-9]{64}$/.test(token) ||
-        !Number.isSafeInteger(+pid) || +pid <= 0) throw Error();
-    await drain({ home, root, pid: +pid, get: (path, id) => local({ port, token }, path, id),
-      stop(start) {
-        const script = fileURLToPath(new URL('../scripts/setup-stop.ps1', import.meta.url));
-        const result = spawnSync(join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-          ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script,
-            '-Root', root, '-Expected', stamp, '-Since', String(start)], { windowsHide: true, stdio: 'inherit' });
-        if (result.status !== 0) throw Error();
-      } });
+  try {
+    if (process.argv[2] === 'home') {
+      const path = join(home, 'mcp-maintenance.lock');
+      if (process.argv[3] === 'check' && existsSync(path)) {
+        const info = lstatSync(path);
+        if (!info.isFile() || info.nlink !== 1 || info.size !== 0) throw Error();
+      }
+      console.log(home);
+    } else {
+      const [root, pid, port, stamp] = process.argv.slice(2);
+      const { url, token } = JSON.parse(readFileSync(0, 'utf8').trim());
+      if (url !== 'http://127.0.0.1:' + port || !/^[a-f0-9]{64}$/.test(token) ||
+          !Number.isSafeInteger(+pid) || +pid <= 0) throw Error();
+      await drain({ home, root, pid: +pid, get: (path, id) => local({ port, token }, path, id),
+        stop(start) {
+          const script = fileURLToPath(new URL('../scripts/setup-stop.ps1', import.meta.url));
+          const result = spawnSync(join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+            ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script,
+              '-Root', root, '-Expected', stamp, '-Since', String(start)], { windowsHide: true, stdio: 'inherit' });
+          if (result.status !== 0) throw Error();
+        } });
+    }
   } catch {
     console.error('无法确认服务空闲或身份一致，请等任务、恢复和登录结束后重试。');
     process.exitCode = 1;

@@ -3,6 +3,7 @@
     try {
         if ($Directory -notmatch '^[a-z]:[\\/]' -or $Directory -match '[\\/]\.\.?([\\/]|$)') { throw $errorText }
         $path = [IO.Path]::GetFullPath($Directory)
+        if ($path -eq [IO.Path]::GetPathRoot($path)) { throw $errorText }
         $parent = [IO.DirectoryInfo]::new($path)
         while ($parent) {
             if ($parent.Exists -and ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw $errorText }
