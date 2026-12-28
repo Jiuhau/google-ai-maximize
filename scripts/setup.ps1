@@ -1,6 +1,8 @@
 ﻿param(
     [ValidateSet('service','environment','claude','codex','cursor')][string]$Fix,
-    [string]$Destination
+    [string]$Destination,
+    [ValidateSet('existing','new')][string]$Rollback,
+    [switch]$Offline
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -23,6 +25,7 @@ if ($test) {
     throw '请清除临时 GAM_HOME 或将它设为用户环境变量后再装。'
 }
 . "$PSScriptRoot\setup-deps.ps1"
+. "$PSScriptRoot\setup-lock.ps1"
 if ($Destination -and ($Fix -or $source -eq $root -or $test)) { throw '不能在此模式切换版本。' }
 if ($Fix -in 'claude','codex','cursor') {
     if (!(Get-Command node.exe -ErrorAction SilentlyContinue)) { throw '请先运行 .\install.cmd -Fix environment。' }
@@ -39,6 +42,12 @@ if (!$test -and $other -and $other.Source -ne "$bin\gmax.cmd" -and $Fix -ne 'ser
 $old = Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object { $_.TaskName -eq $task }
 $supervisor = Join-Path $root 'scripts\autostart\supervise.mjs'
 if ($old) {
+    if (!$test) {
+        $me = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+        if ($old.Principal.UserId -notin $me.Name,$me.User.Value,$env:USERNAME) {
+            throw '同名任务的运行账号不匹配，未改动。'
+        }
+    }
     $extra = if ($test) { ' --rehearse' } else { '' }
     $suffix = '" "' + $supervisor + '"' + $extra
     if (@($old.Actions).Count -ne 1 -or $old.Actions.WorkingDirectory -ne $root -or
@@ -48,12 +57,27 @@ if ($old) {
         throw '已有其他同名计划任务，未覆盖。请检查原安装目录。'
     }
 }
-$busy = '服务仍在运行或准备启动，未停止任何任务。请等生成、排队和恢复完成后，按更新说明暂停下次登录自启并重新登录 Windows。'
-$running = $old -and $old.State -notin 'Ready','Disabled'
-if (!$Fix -and $running) { throw $busy }
-
+$busy = '无法确认服务空闲。请等排队、生成、后台取件、工作流和登录完成后重试。'
+$running = $old -and $old.State -eq 'Running'
+if ($old -and $old.State -notin 'Running','Ready','Disabled') { throw $busy }
+if ($Rollback) {
+    if (!$env:GAM_SETUP_TRANSACTION -or !$old) { return }
+    if ($running) {
+        if ($test) { throw $busy }
+        & "$PSScriptRoot\setup-stop.ps1" -Root $root -Offline:$Offline
+    }
+    if ($Rollback -eq 'new' -and (Test-Path -LiteralPath "$root\$env:GAM_SETUP_TRANSACTION.tmp")) {
+        Unregister-ScheduledTask -TaskName $task -TaskPath '\' -Confirm:$false
+    }
+    return
+}
 if ($Fix -ne 'service') {
-    if ($running -and @(Get-GamMissing).Count) { throw $busy }
+    if ($running -and @(Get-GamRequired).Count) { throw $busy }
+    if (!$running -and (Get-Command node.exe -ErrorAction SilentlyContinue) -and
+        (Test-GamNative node.exe @('--disable-warning=ExperimentalWarning','-e','require(process.argv[1])','node:sqlite'))) {
+        & node.exe --disable-warning=ExperimentalWarning "$source\src\setup-update.js" check
+        if ($LASTEXITCODE) { throw $busy }
+    }
     Install-GamPackages
 }
 if (!(Get-Command node.exe -ErrorAction SilentlyContinue)) { throw '请先运行 .\install.cmd -Fix environment。' }
@@ -82,41 +106,72 @@ if ($Fix -eq 'environment' -and (Test-Path -LiteralPath "$root\node_modules\zod\
     Write-Host '环境已检查，请新开终端。'
     return
 }
-if ($Fix -ne 'service') {
-    if ($running) { throw $busy }
-    Write-Host '检查服务独占锁，安装项目锁定的依赖……'
-    $arguments = @('--disable-warning=ExperimentalWarning', "$source\src\setup-update.js")
-    if ($Destination) { $arguments += $root }
-    & $node @arguments
-    if ($LASTEXITCODE) { throw '项目安装未完成，请检查以上提示。' }
-    Set-GamCommand
-    if ($Fix -eq 'environment') { return }
-}
-
 function Test-GamService {
     return Test-GamNative $node @("$root\src\main.js",'status')
 }
-if ($running) {
-    if (!(Test-GamService)) { throw $busy }
-    Write-Host '服务已连接，无需重启。'
-    return
+$maintenance = $null
+try {
+if ($Fix -ne 'service' -or !$env:GAM_SETUP_TRANSACTION) {
+    $homeDir = & $node --disable-warning=ExperimentalWarning "$source\src\setup-drain.js" home
+    if ($LASTEXITCODE -or !$homeDir) { throw '无法确认数据目录。' }
+    $maintenance = Open-GamMaintenance $homeDir
 }
-if (Test-GamService) { throw '已有服务连接，未重复启动。请核对自启任务。' }
-& $node --disable-warning=ExperimentalWarning "$root\src\setup-update.js" check
-if ($LASTEXITCODE) { throw $busy }
-if ($old) {
-    if ($old.State -eq 'Disabled') { Enable-ScheduledTask -TaskName $task -TaskPath '\' | Out-Null }
+if ($Fix -eq 'service') {
+    if ($running) {
+        if (!(Test-GamService)) { throw $busy }
+        Write-Host '服务已连接，无需重启。'
+        return
+    }
+    if ($old -and $old.State -eq 'Disabled') { throw '已手动禁用自启，未修改设置。请先在任务计划程序中启用该任务。' }
+    if (!$env:GAM_SETUP_TRANSACTION -and !$test) {
+        Assert-GamNoLogin $root
+        $activation = if ($old) { 'existing' } else { 'new' }
+        & $node --disable-warning=ExperimentalWarning "$root\src\setup-update.js" start $activation
+        if ($LASTEXITCODE) { throw '服务修复失败，请检查服务日志。' }
+        return
+    }
+    if (Test-GamService) { throw '已有服务连接，未重复启动。请核对自启任务。' }
+    & $node --disable-warning=ExperimentalWarning "$root\src\setup-update.js" check
+    if ($LASTEXITCODE) { throw $busy }
+    if (!$old) {
+        & "$root\scripts\autostart\register.ps1" -Rehearse:$test | Out-Null
+        if ($env:GAM_SETUP_TRANSACTION -match '^[a-f0-9-]{36}$') {
+            New-Item -ItemType File -Path "$root\$env:GAM_SETUP_TRANSACTION.tmp" | Out-Null
+        }
+    }
     Start-ScheduledTask -TaskName $task -TaskPath '\'
-} else {
-    & "$root\scripts\autostart\register.ps1" -Start -Rehearse:$test | Out-Null
+    for ($n=0; $n -lt 30; $n++) {
+        Start-Sleep -Milliseconds 500
+        if (Test-GamService) { Write-Host '服务已连接。'; return }
+    }
+    throw '服务未就绪，请检查服务日志。'
 }
-$ready = $false
-for ($n=0; $n -lt 30; $n++) {
-    Start-Sleep -Milliseconds 500
-    if (Test-GamService) { $ready = $true; break }
+
+$disabled = $old -and ($old.State -eq 'Disabled' -or $old.Settings.Enabled -eq $false)
+if ($running -and ($test -or $disabled)) { throw $busy }
+try {
+    if ($running) { & "$PSScriptRoot\setup-stop.ps1" -Root $root }
+    Assert-GamNoLogin $root
+    Write-Host '检查服务独占锁，安装项目锁定的依赖……'
+    $arguments = @('--disable-warning=ExperimentalWarning', "$source\src\setup-update.js")
+    if ($Destination) { $arguments += $root } else { $arguments += 'local' }
+    if (!$disabled -and (!$Fix -or $running)) {
+        if ($old) { $arguments += 'existing' } else { $arguments += 'new' }
+    }
+    & $node @arguments
+    if ($LASTEXITCODE) { throw '项目安装未完成，请检查以上提示。' }
+} catch {
+    if ($running -and (Get-ScheduledTask -TaskName $task -TaskPath '\').State -eq 'Ready') {
+        Start-ScheduledTask -TaskName $task -TaskPath '\'
+    }
+    throw
 }
-if (!$ready) { throw '服务未就绪，请检查服务日志。已保留备份，勿强停运行中的服务。' }
-if ($Fix -eq 'service') { Write-Host '服务已连接。'; return }
+Set-GamCommand
+if ($Fix -eq 'environment') { return }
+if ($disabled) { Write-Host '更新完成。已保留手动禁用状态，未启动或验证服务。'; return }
 & $node "$root\src\setup-clients.js"
 if ($LASTEXITCODE) { throw '服务已启动，客户端连接仍需检查。请运行 gmax doctor。' }
 Write-Host '安装完成。重开已登记的 AI 客户端，说「登录」。'
+} finally {
+    if ($maintenance) { $maintenance.Dispose() }
+}

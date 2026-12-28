@@ -12,9 +12,9 @@
     $existing = Test-Path -LiteralPath "$dir\.git"
     if (Test-Path -LiteralPath $dir) {
         $item = Get-Item -LiteralPath $dir -Force
-        if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-            (Test-Path -LiteralPath "$dir\.worktrees")) { throw '请选择独立的普通安装目录。' }
+        if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw '请选择独立的普通安装目录。' }
         if ($existing) {
+            if (!(Test-Path -LiteralPath "$dir\.git" -PathType Container)) { throw '请勿从临时工作树更新。' }
             if (!$git) { throw '更新此安装需要 Git，请先安装 Git。' }
             $url = git.exe -C $dir config --get remote.origin.url
             if ($LASTEXITCODE -or $url -notin @($repo, "$repo.git")) { throw '请检查原安装仓库。' }
@@ -27,10 +27,6 @@
         } elseif ((Get-ChildItem -LiteralPath $dir -Force) -and
             (!(Test-Path -LiteralPath $marker -PathType Leaf) -or !(Test-Path -LiteralPath "$dir\install.cmd"))) {
             throw '安装目录已有其他文件，请用 GAM_INSTALL_DIR 指定空目录。'
-        }
-        $old = Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object { $_.TaskName -eq 'GoogleAIMaximize' }
-        if ($old -and $old.State -notin 'Ready','Disabled') {
-            throw '服务仍在运行。请等排队、生成和恢复完成后，在任务计划程序禁用 GoogleAIMaximize 的下次自启，注销并重新登录 Windows 后重跑此命令。'
         }
     }
     $stage = $dir + '.download-' + [guid]::NewGuid()
@@ -54,7 +50,11 @@
     foreach ($file in 'install.cmd','scripts\setup.ps1','src\setup-update.js','src\main.js','package-lock.json','direct\uv.lock') {
         if (!(Test-Path -LiteralPath "$source\$file" -PathType Leaf)) { throw '下载不完整，原安装未改动。' }
     }
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$source\scripts\setup.ps1" -Destination $dir
+    # Keep the parent and child working directories outside both trees.
+    Push-Location -LiteralPath (Split-Path -Parent $dir)
+    try {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$source\scripts\setup.ps1" -Destination $dir
+    } finally { Pop-Location }
     if ($LASTEXITCODE) { throw '安装未完成，请按上面的提示处理。' }
     $bin = Join-Path $dir 'bin'
     $env:Path = "$bin;" + [Environment]::GetEnvironmentVariable('Path','Machine') + ';' +

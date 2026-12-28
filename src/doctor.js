@@ -74,9 +74,11 @@ export async function diagnose(home, { ping = heartbeat, env = process.env,
     .some(base => base && existsSync(join(base, 'Google', 'Chrome', 'Application', 'chrome.exe')));
   notes.push(chrome ? '已找到 Chrome' : '默认位置未找到 Chrome。');
   const exe = python instanceof URL ? fileURLToPath(python) : python;
+  const missing = ['node.exe', 'npm.cmd', 'uv.exe'].filter(name => !findCommand(env, [name]));
+  if (missing.length) notes.push('当前 PATH 未找到 ' + missing.join('、') + '。');
   const component = existsSync(exe) && spawnSync(exe, ['-I', '-B', '-c',
     'import sys,tomllib;sys.exit(sys.version_info[:2] != (3,13))'],
-  { env, windowsHide: true, timeout: 4000 }).status === 0;
+    { env, windowsHide: true, timeout: 4000 }).status === 0;
   notes.push(component ? '登录组件已找到' : '缺少登录组件。');
   const command = findCommand(env, ['gmax.exe', 'gmax.bat', 'gmax.cmd']);
   const onPath = command?.toLowerCase() === join(root, 'bin', 'gmax.cmd').toLowerCase();
@@ -95,13 +97,15 @@ export async function diagnose(home, { ping = heartbeat, env = process.env,
 
   const { accounts, reason } = accountReader(home, definitions)();
   const invalid = reason && reason !== 'No accounts configured';
-  if (invalid) notes.push('账号清单无效，请检查配置、重名和读取权限。');
-  else if (!accounts.length) notes.push('尚未登记账号，请运行 gmax login。');
+  if (invalid) notes.push('账号清单无效。');
+  else if (!accounts.length) notes.push('尚未登记账号。');
   const direct = accounts.filter(row => row.transport === 'gemini-webapi');
+  let needsLogin = false;
   for (const row of direct) {
     const state = localLoginState(home, row);
     const name = row.displayName ?? row.id;
-    notes.push(name + ' · 本机登录记录 · ' + state + (/未完成|需要登录/.test(state) ? '，需要登录时运行 gmax login ' + name : ''));
+    needsLogin ||= row.enabled && /未完成|需要登录/.test(state);
+    notes.push(name + ' · 本机登录记录 · ' + state);
   }
   const notices = loginNotices(home);
   for (const row of direct) {
@@ -121,10 +125,10 @@ export async function diagnose(home, { ping = heartbeat, env = process.env,
     try {
       let rows = status ? status(home, enabled) : id === 'notebook' ? direct : accounts;
       if (id === 'flow' || id === 'aistudio') rows = submissionGate(home, id, { inspectOnly: true }).report(rows);
-      if (off) availability = '不可用，需要时检查池配置和 gmax pool ' + id + ' on';
+      if (off) availability = '不可用';
       else if (!invalid) {
-        if (!rows.length) availability = '未开通，请检查登录和开通记录';
-        else if (!rows.some(row => row.enabled)) availability = '没有启用的账号，请核对账号清单';
+        if (!rows.length) availability = '未开通';
+        else if (!rows.some(row => row.enabled)) availability = '没有启用的账号';
         else if (rows.some(row => row.paused)) {
           const pause = rows.find(row => row.pausedUntil);
           availability = pause ? pause.reason : '整池暂停，请稍后再查';
@@ -138,14 +142,14 @@ export async function diagnose(home, { ping = heartbeat, env = process.env,
             : '本机已配置，当前可用性未知';
         }
       }
-    } catch { availability = '状态未知，请检查池配置和读取权限'; }
+    } catch { availability = '状态未知'; }
     notes.push(label + ' · ' + toggle + ' · ' + availability);
   }
-  const problem = rows.find(row => ['stale', 'missing'].includes(row.state));
+  const problem = rows.find(row => row.state === 'stale') ?? rows.find(row => row.state === 'missing');
   const fix = target => onPath ? 'gmax doctor --fix ' + target : '在安装目录运行 .\\install.cmd -Fix ' + target;
   let next;
   if (command && !onPath) next = '请先检查 PATH 中冲突的 gmax 命令。';
-  else if (!supported || !chrome || !component || !onPath || rows.some(row => row.state === 'unavailable')) next = fix('environment');
+  else if (missing.length || !supported || !chrome || !component || !onPath || rows.some(row => row.state === 'unavailable')) next = fix('environment');
   else if (!online) next = fix('service');
   else if (registered && !connected) next = '在安装目录检查桥接版本和服务日志。';
   else if (!registered && problem) next = fix(problem.id);
@@ -154,6 +158,7 @@ export async function diagnose(home, { ping = heartbeat, env = process.env,
     : '检查客户端中 google_ai_maximize 的自定义配置和读取权限。';
   else if (invalid) next = '检查本机账号清单。';
   else if (!direct.some(row => row.enabled)) next = accounts.length ? '检查账号启用状态。' : '在 AI 客户端说「登录」。';
+  else if (needsLogin) next = '在 AI 客户端说「登录」，选择需要重新登录的账号。';
   else next = '在 AI 客户端查看可用工具，若未出现请重连 MCP。';
   notes.unshift('优先下一步 · ' + next);
   return notes;

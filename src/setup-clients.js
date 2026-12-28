@@ -1,4 +1,5 @@
-import { execFile, spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import { existsSync } from 'node:fs';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -44,18 +45,44 @@ export async function handshake(home, env = process.env) {
   const request = { jsonrpc: '2.0', id: 1, method: 'initialize', params: {
     protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'gmax-doctor', version: '1' },
   } };
-  const result = await new Promise(resolve => {
-    const child = execFile(process.execPath, [bridge], {
-      env: { ...env, GAM_HOME: home }, encoding: 'utf8', timeout: 4500, windowsHide: true, maxBuffer: 65536,
-    }, (error, data) => resolve(error ? null : data));
-    child.stdin?.on('error', () => {});
-    child.stdin?.end(JSON.stringify(request) + '\n');
+  const child = spawn(process.execPath, [bridge], {
+    env: { ...env, GAM_HOME: home }, timeout: 6500, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
   });
+  const closed = new Promise(resolve => {
+    child.on('error', () => resolve(false));
+    child.once('close', code => resolve(code === 0));
+  });
+  child.stdin.on('error', () => {});
+  const lines = createInterface({ input: child.stdout });
+  const send = message => child.stdin.write(JSON.stringify(message) + '\n');
   try {
-    const reply = JSON.parse(result);
-    return reply.id === 1 && reply.jsonrpc === '2.0' && !reply.error
-      && /^\d{4}-\d{2}-\d{2}$/.test(reply.result.protocolVersion) && !!reply.result.capabilities.tools;
+    send(request);
+    let initialized = false;
+    for await (const line of lines) {
+      const reply = JSON.parse(line);
+      if (reply.jsonrpc !== '2.0' || reply.error || !reply.result) return false;
+      if (!initialized) {
+        if (reply.id !== 1 || !/^\d{4}-\d{2}-\d{2}$/.test(reply.result.protocolVersion)
+          || !reply.result.capabilities?.tools) return false;
+        // Old services may probe live accounts when listing. Never do so in doctor.
+        if (!reply.result.capabilities.experimental?.['gam/localList'] && existsSync(join(home, 'accounts.json'))) return false;
+        initialized = true;
+        send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+        send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: { _meta: { 'gam/localList': true } } });
+      } else {
+        child.stdin.end();
+        const tools = reply.result.tools;
+        return reply.id === 2 && Array.isArray(tools) && ['account_login', 'task_get'].every(name =>
+          tools.some(tool => tool.name === name && tool.inputSchema?.type === 'object')) && await closed;
+      }
+    }
+    return false;
   } catch { return false; }
+  finally {
+    lines.close();
+    if (child.exitCode === null) child.kill();
+    await closed;
+  }
 }
 
 export function clients({ env = process.env, action = 'inspect', target,
@@ -74,14 +101,24 @@ export function clients({ env = process.env, action = 'inspect', target,
   });
 }
 
+export function noUsableRegistration(rows) {
+  return rows.some(row => row.state !== 'absent') && !rows.some(row => ['changed', 'ready'].includes(row.state));
+}
+
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   const target = process.argv[2];
   const rows = clients({ target, action: target ? 'repair' : 'install' });
   for (const row of rows) console.log(row.text);
   if (!rows.length || (target && !['changed', 'ready'].includes(rows[0].state))) process.exitCode = 1;
-  else if (rows.some(row => ['changed', 'ready'].includes(row.state))) {
+  else if (!rows.some(row => ['changed', 'ready'].includes(row.state))) {
+    if (noUsableRegistration(rows)) {
+      const stale = rows.find(row => row.state === 'stale');
+      console.error(stale ? '连接未完成。请运行 gmax doctor --fix ' + stale.id : '连接未完成，请检查客户端配置后运行 gmax doctor。');
+      process.exitCode = 1;
+    } else console.log('未发现客户端，服务已安装，可按以下配置手动连接。');
+  } else {
     const ok = await handshake(dataHome());
-    console.log(ok ? '本机 MCP 桥接握手成功，已打开的客户端需重连。' : '本机 MCP 握手失败，请运行 gmax doctor。');
+    console.log(ok ? '本机 MCP 桥接握手成功，已核对登录和取件入口。已打开的客户端需重连。' : '本机 MCP 握手或关键工具清单验证失败，请运行 gmax doctor。');
     if (!ok) process.exitCode = 1;
   }
   if (!target) {

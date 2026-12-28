@@ -38,8 +38,17 @@ function Confirm-GamPackages {
     catch { return $false }
 }
 
-function Install-GamPackages {
+function Get-GamRequired {
     $missing = @(Get-GamMissing)
+    if (!$missing.Count) { return }
+    Update-GamPath
+    $after = @(Get-GamMissing)
+    if ($after.Count -lt $missing.Count) { Write-Host '已从持久 PATH 找到已安装的软件。旧终端请重新打开，无需重复安装。' }
+    return $after
+}
+
+function Install-GamPackages {
+    $missing = @(Get-GamRequired)
     if (!$missing.Count) { return }
     Write-Host '缺少或版本不符合要求的软件'
     foreach ($id in $missing) { Write-Host "winget install -e --id $id" }
