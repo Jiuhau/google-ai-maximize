@@ -639,9 +639,9 @@ export function createTasks(store, home, gemini, access) {
       const task = store.get(row.taskId);
       return { ...row, ...(task && { tool: task.tool, operation: task.input.operation, submittedAt: task.createdAt }),
         next: row.automatic && task
-          ? '服务在后台只读核对，确认后自动收尾。急用可以运行 node src/main.js pending check ' + row.taskId
-            + '；一直核对不出来，就到 Gemini 网页看这次提交有没有结果，再运行 node src/main.js pending release ' + row.taskId + ' --confirm'
-          : '请到 Gemini 网页看这次提交有没有结果，再运行 node src/main.js pending release ' + row.taskId + ' --confirm' };
+          ? '服务在后台只读核对，确认后自动收尾。急用可以运行 gmax pending check ' + row.taskId
+            + '；一直核对不出来，就到 Gemini 网页看这次提交有没有结果，再运行 gmax pending release ' + row.taskId + ' --confirm'
+          : '请到 Gemini 网页看这次提交有没有结果，再运行 gmax pending release ' + row.taskId + ' --confirm' };
     });
   }
 
@@ -765,7 +765,7 @@ export function createTasks(store, home, gemini, access) {
   async function releasePending(id) {
     if (closed) throw requestError('Task scheduler is closed', 503);
     const row = pendingSubmissions().find(item => item.taskId === id);
-    if (!row) throw requestError('这个任务没有未决的提交。用 node src/main.js pending 查看清单。', 404);
+    if (!row) throw requestError('这个任务没有未决的提交。用 gmax pending 查看清单。', 404);
     await gemini.releasePending(row.accountId, id, store.get(id)?.input.requestId);
     const task = store.get(id);
     if (task) store.save({ ...task, manuallyReleasedAt: new Date().toISOString() });

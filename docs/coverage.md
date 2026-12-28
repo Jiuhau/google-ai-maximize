@@ -6,7 +6,7 @@
 - **档位**只写 Pro、Ultra，不写账号别名。
 - **真实验证**指在真实订阅账号上跑通并核对过成品。只跑过离线测试的写「仅离线」。一次样本不代表稳定。
 - 「实现」说的是订阅直连（`transport=gemini-webapi`）这条路。契约里有、直连没写的操作标「直连无」，调用会被拒绝。
-- 实现了不等于能调：每个账号的每个操作还要本人逐条登记验收，没登记的不会出现在 `tools --available` 和 MCP 工具清单里。见 [README 的登录和开通](../README.md#登录和开通)。
+- 新直连账号按[登录步骤](../README.md#登录和开通)开通，无需逐项登记。MCP 清单也可显示尚未登录的功能。`gmax tools --available` 查看当前任务工具，执行时仍检查开关、账号资格、额度和授权。旧配置的逐项登记见[兼容说明](direct-accounts.md#仅限兼容旧配置)。
 
 ## Gemini 网页版池
 
@@ -142,5 +142,4 @@
 - `flow.video` 的参考图只验过 1 张图、16:9：2～3 张一起传、9:16 还没验过。新加的账号第一次上传仍要本人对「此图片的使用权」同意一次。
 - Flow 的低优先级 Veo 还没有做。编辑和延长已经做了（`flow.edit`、`flow.extend`），走成片编辑器的「Edit in chat」交给智能体，有花点确认；**编辑器自己那个提示框和「延续镜头」模式会直接改片扣点、不弹确认框**（2026-12-26 实测，3 秒 360p 扣 3 点），服务两条都不走。
 - `flow.edit`、`flow.extend` 只在 Ultra 号（新界面）上跑过，Pro 号（旧界面）没跑过：旧界面上有没有「Edit in chat」这个按钮没人核过。两个工具都不收 `veo-3.1-lite`，Veo 能不能改片没实测过。
-- `image.edit`、`image.blend`、`analyze.followUp` 这三个操作 2026-12-26 已在 `personal` 上登记开通，并在正式服务上各跑通一次。另一个账号还没登记，要开通执行
-  `node src/accounts-cli.js accept <账号> gemini.image edit --record <验收记录号>`（`blend`、`gemini.analyze followUp` 同理）。
+- `image.edit`、`image.blend`、`analyze.followUp` 于 2026-12-26 在一个账号上各跑通一次。另一个账号当时使用旧版逐项登记，未登记这些操作。这是当时的验证范围，新用户无需运行 `accept`。
