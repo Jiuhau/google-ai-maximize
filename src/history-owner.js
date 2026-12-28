@@ -17,16 +17,19 @@ function localDatabase(home, name, readOnly) {
 
 // A local alias alone does not establish who owned an old task. Record the
 // binding at execution, never on the first search or during a later download.
-export function historyOwners({ home, store }) {
+export function historyOwners({ home, store, access, gemini }) {
   const accounts = accountReader(home, definitions);
   const account = task => accounts().accounts.find(a => a.id === task.accountId && a.enabled);
   const binding = (task, a) => digest(JSON.stringify([task.id, task.tool, task.accountId, task.input, a.identity]));
-  let db;
+  let db, writable;
   function receipts(create) {
-    if (db) return db;
+    if (db && (!create || writable)) return db;
     if (!create && !lstatSync(path.join(home, 'history.sqlite'), { throwIfNoEntry: false })) return;
-    db = localDatabase(home, 'history.sqlite', false);
-    db.exec('CREATE TABLE IF NOT EXISTS bindings (task TEXT, account TEXT, stamp TEXT, PRIMARY KEY(task, account))');
+    db?.close();
+    db = undefined;
+    db = localDatabase(home, 'history.sqlite', !create);
+    writable = create;
+    if (create) db.exec('CREATE TABLE IF NOT EXISTS bindings (task TEXT, account TEXT, stamp TEXT, PRIMARY KEY(task, account))');
     return db;
   }
 
@@ -34,7 +37,7 @@ export function historyOwners({ home, store }) {
   // A progress update, a restart or a later alias change cannot replace a stamp.
   const save = store.save;
   function observe(task) {
-    if (task.status === 'running' && task.accountId && !task.tool.startsWith('gemini.')) {
+    if (task.status === 'running' && task.accountId && ['notebook.studio', 'flowmusic.song', 'aimode.search'].includes(task.tool)) {
       try {
         const prior = store.get(task.id);
         if (prior?.status === 'queued') {
@@ -48,16 +51,36 @@ export function historyOwners({ home, store }) {
   }
   if (save) store.save = observe;
 
+  function changed(task) {
+    if (!task.accountId) return false;
+    try {
+      if (task.tool.startsWith('gemini.')) {
+        if (!lstatSync(path.join(home, 'gemini.sqlite'), { throwIfNoEntry: false })) return false;
+        const db = localDatabase(home, 'gemini.sqlite', true);
+        try {
+          const row = db.prepare('SELECT fingerprint FROM owners WHERE accountId=?').get(task.accountId);
+          const a = account(task);
+          return !!row && (!a || row.fingerprint !== digest(a.identity));
+        } finally { db.close(); }
+      }
+      const row = receipts(false)?.prepare('SELECT stamp FROM bindings WHERE task=? AND account=?').get(task.id, task.accountId);
+      if (!row) return false;
+      const a = account(task);
+      return !a || row.stamp !== binding(task, a);
+    } catch { return true; }
+  }
+
   function allows(task, input, key) {
     try {
       const a = account(task);
       const tool = store.getTool(task.tool);
-      if (!a || !tool || !store.isToolEnabled(tool) || !tool.inputSchema.safeParse(input).success) return false;
+      if (!a || !tool || !store.isToolEnabled(tool) || !tool.inputSchema.safeParse(input).success
+          || access?.problem?.(tool, input)) return false;
       if (tool.pool !== 'gemini') {
         const row = receipts(false)?.prepare('SELECT stamp FROM bindings WHERE task=? AND account=?').get(task.id, task.accountId);
         return row?.stamp === binding(task, a) && tool.bind(input) === task.accountId;
       }
-      if (!a.verified[task.tool]?.includes('get')) return false;
+      if (!a.verified[task.tool]?.includes('get') || gemini?.admissionDiagnostic?.(task.tool, input)) return false;
       const db = localDatabase(home, 'gemini.sqlite', true);
       try {
         const match = db.prepare('SELECT 1 FROM owners JOIN objects USING(accountId) WHERE accountId=? AND fingerprint=? AND tool=? AND id=?')
@@ -67,7 +90,7 @@ export function historyOwners({ home, store }) {
       } finally { db.close(); }
     } catch { return false; }
   }
-  return { allows, close() {
+  return { allows, changed, close() {
     if (store.save === observe) store.save = save;
     db?.close();
     db = undefined;
