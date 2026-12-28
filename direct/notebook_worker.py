@@ -195,6 +195,11 @@ async def execute(client, request, progress, boundary):
         boundary.authorize(request)
     if action.startswith("studio"):
         import notebook_studio
+        if action in ("studioGet", "studioReviseSlide", "studioQuiz"):
+            # Use only the authenticated principal, never a caller-provided binding.
+            from vault import digest
+            binding = request.pop("expectedIdentity", "")
+            request = dict(request, _principal=digest(boundary.account.casefold() + ":" + binding))
         return await notebook_studio.execute(client, request, boundary.studio_progress)
     if action == "ask":
         return await ask(client, request, selected, progress)
@@ -236,7 +241,7 @@ async def run(request, send=emit):
         action = validate(request)
         request = request.copy()
         expected_identity = request.get("expectedIdentity")
-        if action not in RESEARCH:
+        if action not in RESEARCH and action not in ("studioGet", "studioReviseSlide", "studioQuiz"):
             request.pop("expectedIdentity", None)
         vault = Vault(request.get("accountId"))
         progress = Progress(request, send)

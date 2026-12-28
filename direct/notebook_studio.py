@@ -9,7 +9,7 @@ from notebooklm._app.language import SUPPORTED_LANGUAGES
 from notebooklm._web.rows.artifacts import ArtifactRow, decode_artifact
 from notebooklm.types import Artifact
 
-from notebook_learning import FILES, report_options, revision_context, study_options
+from notebook_learning import FILES, bound_output, remember, report_options, revision_context, study_options
 from notebook_studio_files import download, stage_for
 from vault import Failure, valid
 
@@ -89,7 +89,7 @@ def _classified(exc, ids, state, *, downloading=False):
         return _error(ids, "DOWNLOAD_TIMEOUT", "作品已完成，取件超时。" + _GET, state)
 
 
-async def _items(api, notebook, kind=None, pptx=False, target=None, sources=None):
+async def _items(api, notebook, kind=None, pptx=False, target=None, sources=None, request=None):
     # Use one owned Studio snapshot per poll. The SDK rechecks before downloading.
     items = {}
     seen = set()
@@ -114,6 +114,7 @@ async def _items(api, notebook, kind=None, pptx=False, target=None, sources=None
         if row.id == target and sources and row.source_ids and set(row.source_ids) != set(sources):
             raise Failure("SOURCE_MISMATCH", "作品来源与所选来源不符，请在原笔记本核对，勿重复生成。",
                           "completed" if status in ("completed", "failed") else "unknown")
+        bound = row.id == target and request and bound_output(request, row)
         if status == "completed":
             available = actual in ("report", "mindMap", *FILES) or row.url
             if actual == "slides" and pptx:
@@ -124,16 +125,18 @@ async def _items(api, notebook, kind=None, pptx=False, target=None, sources=None
         item = dict(artifactId=row.id, kind=actual, status=status)
         if valid(row.title) and not re.search(r"(?i)://|www\.|@|[\x00-\x1f]", row.title):
             item["title"] = row.title[:256]
+        if bound:
+            item["_bound"] = raw
         items[row.id] = item
     return items
 
 
-async def _wait(api, ids, kind, seconds, expected, pptx, sources):
+async def _wait(api, ids, kind, seconds, expected, pptx, sources, request):
     """A get always reads once. Only a positive budget authorizes further polling."""
     async with asyncio.timeout(seconds or 30):
         delay = 2
         while True:
-            items = await _items(api, ids["notebookId"], kind, pptx, ids["artifactId"], sources)
+            items = await _items(api, ids["notebookId"], kind, pptx, ids["artifactId"], sources, request)
             item = items.get(ids["artifactId"])
             if item and (item["status"] in ("ready", "failed") or (expected and item["kind"] != expected)):
                 return item
@@ -175,6 +178,8 @@ async def _submit(client, request, ids, kind, announce):
             receipt = await generate(notebook, source_ids=sources, **options)
         if not _id(receipt.task_id) or (revision and receipt.task_id in existing):
             raise ValueError
+        if revision or kind == "quiz":
+            remember(request, receipt.task_id, "slide_deck" if revision else "quiz", sources)
         ids["artifactId"] = receipt.task_id
         announce(**ids)
         return receipt.status, sources
@@ -223,7 +228,7 @@ async def execute(client, request, announce):
         if not seconds and status != "completed":
             raise _error(ids, "NOT_READY", "已提交，作品尚未就绪。" + _GET)
     try:
-        item = await _wait(client.artifacts, ids, kind, seconds, expected, request.get("format") == "pptx", sources)
+        item = await _wait(client.artifacts, ids, kind, seconds, expected, request.get("format") == "pptx", sources, request)
     except TimeoutError:
         item = None
     except Failure as exc:
@@ -239,6 +244,7 @@ async def execute(client, request, announce):
         raise _error(ids, "INVALID_REQUEST", "作品类型与指定格式或原任务不符，请核对作品编号。", "notStarted")
     if item["status"] == "failed":
         raise _error(ids, "GENERATION_FAILED", "生成失败，请在原笔记本检查来源和用量。", "completed")
+    bound = item.pop("_bound", None)
     if stage:
         try:
             announce(**ids, ready=True, media_kind=item["kind"])
@@ -247,9 +253,12 @@ async def execute(client, request, announce):
                 import notebook_visual
                 item["file"] = await notebook_visual.download(*args)
             elif item["kind"] in FILES:
-                item["file"] = await download(*args, sources=sources)
+                if bound is not None and not sources:
+                    sources = ArtifactRow(bound).source_ids
+                item["file"] = await download(*args, sources=sources, bound=bound)
             else:
-                item["file"] = await download(*args, request.get("format", "pdf"))
+                extra = {"bound": bound} if bound is not None else {}
+                item["file"] = await download(*args, request.get("format", "pdf"), **extra)
         except Exception as exc:
             if error := _classified(exc, ids, "completed", downloading=True):
                 raise error from None
