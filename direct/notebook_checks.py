@@ -248,7 +248,9 @@ def meter(usage, action, tier):
         remaining = min(w["remainingPercent"] for w in windows)
         if type(cost) not in (int, float) or not 0 < cost <= 100:
             raise unknown_quota()
-        if rows[0].has_sufficient_quota is not True or cost > remaining:
+        if type(rows[0].has_sufficient_quota) is not bool:
+            raise unknown_quota()
+        if not rows[0].has_sufficient_quota or cost > remaining:
             raise Failure("QUOTA_EXHAUSTED", "Notebook 此项额度不足，请等用量恢复后再操作。")
     result = dict(windows=windows, observedAt=now.isoformat())
     if action == "quota" and (estimates := _estimates(getattr(usage, "actions", None))):
@@ -268,6 +270,11 @@ async def quota(client, action, tier):
             if window.remaining_percent is None or (
                     window.used_percent is None and window.remaining_percent != 100):
                 raise unknown_quota()
+        if action in GENERATIONS:
+            # 0.8.7 converts a missing flag to False in the public projection.
+            rows = [r for r in raw.actions if r.action_code == GENERATIONS[action].value]
+            if len(rows) != 1 or type(rows[0].has_sufficient_quota) is not bool:
+                raise unknown_quota()
         return decode(raw)
 
     with patch.object(_settings, "decode_usage_summary", strict):
@@ -277,7 +284,10 @@ async def quota(client, action, tier):
             with patch.object(UsageSummaryRow, "actions", filtered):
                 usage = await client.settings.get_usage()
         else:
-            usage = await client.settings.get_usage()
+            try:
+                usage = await client.settings.get_usage()
+            except DecodingError:
+                raise unknown_quota() from None
     return meter(usage, action, tier)
 
 

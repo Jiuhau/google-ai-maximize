@@ -246,3 +246,63 @@ class Learning(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(result["result"]["windows"]), 2)
         summary[1][0][7] = None
         self.assertFalse((await self.invoke("quota", noBrowser=True))["ok"])
+
+    async def test_revision_get_checks_durable_source_binding(self):
+        self.responses[RPC.REVISE_SLIDE] = [["new", "Example", 8, [], 1]]
+        result = await self.invoke("studioReviseSlide", parentArtifactId="deck", instructions="x", expectedIdentity="a" * 64,
+                                   page=2, download=False)
+        self.assertEqual(result["error"]["code"], "NOT_READY")
+        revised = ["new", *self.slides[1:]]
+        revised[3] = [[["other"]]]
+        self.responses[RPC.LIST_ARTIFACTS][0].append(revised)
+        self.events.clear()
+        stage = self.stage()
+        for expected in ({}, {"expectedSourceIds": ["other"]}):
+            result = await self.invoke("studioGet", artifactId="new", noBrowser=True, expectedIdentity="a" * 64,
+                                       expectedKind="slides", stagingDir=str(stage), **expected)
+            self.assertEqual(result["error"]["code"], "SOURCE_MISMATCH", result)
+            self.assertEqual(result["error"]["remoteState"], "completed")
+        self.assertFalse(self.downloads or self.events or list(stage.iterdir()))
+        revised[3] = self.slides[3]
+        result = await self.invoke("studioGet", accountId="other", artifactId="new", download=False)
+        self.assertEqual(result["error"]["code"], "BINDING_CHANGED", result)
+        result = await self.invoke("studioGet", artifactId="new", download=False, expectedIdentity="b" * 64)
+        self.assertEqual(result["error"]["code"], "BINDING_CHANGED", result)
+        result = await self.invoke("studioGet", artifactId="new", download=False, expectedIdentity="a" * 64)
+        self.assertTrue(result["ok"], result)
+        self.assertNotIn("_bound", result["result"])
+        self.assertNotIn(core.SOURCE, str(result))
+        self.assertEqual(len(self.revisions), 1)
+
+    async def test_quota_availability_before_projection(self):
+        row = next(r for r in self.responses[RPC.LIST_QUOTA_SUMMARY][3] if r[0] == 10)
+        for value in (None, 0, 1, "false", [], False):
+            row[1] = value
+            result = await self.invoke("studioQuiz", download=False)
+            code = "QUOTA_EXHAUSTED" if value is False else "QUOTA_UNAVAILABLE"
+            self.assertEqual(result["error"]["code"], code, result)
+            self.assertEqual(result["error"]["remoteState"], "notStarted")
+        self.assertFalse(self.writes or self.events)
+
+    async def test_quiz_single_and_legacy_multiple_select(self):
+        question = {"question": "Example?", "answerOptions": [
+            {"text": "one", "isCorrect": True}, {"text": "two", "isCorrect": True}]}
+        row = interactive(2, {"quiz": [question]})
+        for method in (RPC.GET_INTERACTIVE_HTML, RPC.CREATE_ARTIFACT):
+            self.responses[method] = [row]
+        self.responses[RPC.LIST_ARTIFACTS] = [[row]]
+        result = await self.invoke("studioQuiz", stagingDir=str(self.stage()), waitSeconds=2)
+        self.assertEqual(result["error"]["code"], "DOWNLOAD_FAILED", result)
+        self.assertEqual(result["error"]["remoteState"], "completed")
+        self.assertEqual(self.writes[0][2][9][1][7][3], [1, 3, 4])
+        question["questionType"] = 3
+        row[:] = interactive(2, {"quiz": [question]})
+        result = await self.invoke("studioGet", artifactId="sample", stagingDir=str(self.stage()))
+        self.assertEqual(result["error"]["code"], "DOWNLOAD_FAILED", result)
+        row[0] = "legacy"
+        stage = self.stage()
+        result = await self.invoke("studioGet", artifactId="legacy", stagingDir=str(stage))
+        self.assertTrue(result["ok"], result)
+        output = json.loads((stage / "quiz.json").read_text("utf8"))
+        self.assertEqual(output["questions"][0]["questionType"], "MULTIPLE_SELECT")
+        self.assertEqual(len(self.writes), 1)
