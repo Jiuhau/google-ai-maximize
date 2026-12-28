@@ -14,8 +14,11 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from notebooklm import _settings
+from notebooklm._web import usage as web_usage
 from notebooklm._web.rows.notebooks import decode_notebook
+from notebooklm._web.rows.usage import UsageActionRow, UsageSummaryRow
 from notebooklm._web.sources.listing import SourceLister
+from notebooklm.exceptions import DecodingError
 from notebooklm.types import Notebook, SharePermission, UsageActionKind, UsageWindowKind, SourceStatus
 
 import attachments
@@ -28,6 +31,14 @@ GENERATIONS = {"studioQuiz": UsageActionKind.QUIZ, "studioFlashcards": UsageActi
                "studioSlides": UsageActionKind.SLIDES, "studioReport": UsageActionKind.REPORTS,
                "studioVideo": UsageActionKind.VIDEO_OVERVIEW, "studioMindMap": UsageActionKind.MINDMAP,
                "studioInfographic": UsageActionKind.INFOGRAPHIC}
+ESTIMATES = {
+    UsageActionKind.QNA: "ask", UsageActionKind.AUDIO_OVERVIEW: "audio",
+    UsageActionKind.SLIDES: "slides", UsageActionKind.VIDEO_OVERVIEW: "video",
+    UsageActionKind.MINDMAP: "mindMap", UsageActionKind.INFOGRAPHIC: "infographic",
+    UsageActionKind.REPORTS: "report", UsageActionKind.QUIZ: "quiz",
+    UsageActionKind.FLASHCARDS: "flashcards", UsageActionKind.SLIDES_EDITING: "reviseSlide",
+    UsageActionKind.FAST_RESEARCH: "researchFast", UsageActionKind.DEEP_RESEARCH: "researchDeep",
+}
 DRIVE = {"sourceDrive", "driveCheck", "driveSync"}
 TIERS = {2: "Pro", 3: "Ultra", 6: "Ultra"}
 
@@ -175,6 +186,45 @@ def unknown_quota():
     return Failure("QUOTA_UNAVAILABLE", "无法确认 Notebook 订阅或可用额度，请在原账号检查设置中的用量。")
 
 
+def _estimate_rows(rows):
+    # Web 0.8.7 rejects the entire summary on one malformed action, then
+    # projects absent availability to False. Filter only the read-only view.
+    if not isinstance(rows, list):
+        return []
+    unique = {}
+    for raw in rows:
+        code = UsageActionRow(raw).action_code
+        if type(code) is int and code in ESTIMATES:
+            unique[code] = None if code in unique else raw
+    result = []
+    for raw in unique.values():
+        if raw is None:
+            continue
+        try:
+            row = web_usage._decode_action(raw)
+        except DecodingError:
+            continue
+        if type(row.has_sufficient_quota) is bool:
+            result.append(raw)
+    return result
+
+
+def _estimates(actions):
+    # Server estimates do not identify a window and are not actual debits.
+    if not isinstance(actions, (list, tuple)):
+        return []
+    result = []
+    for kind, operation in ESTIMATES.items():
+        rows = [row for row in actions if getattr(row, "kind", None) is kind]
+        if len(rows) != 1:
+            continue
+        percent = getattr(rows[0], "estimated_cost_percent", None)
+        sufficient = getattr(rows[0], "has_sufficient_quota", None)
+        if type(percent) in (int, float) and 0 < percent <= 100 and type(sufficient) is bool:
+            result.append(dict(operation=operation, percent=percent, sufficient=sufficient))
+    return result
+
+
 def meter(usage, action, tier):
     if not usage.available or len(usage.windows) != 2:
         raise unknown_quota()
@@ -201,6 +251,8 @@ def meter(usage, action, tier):
         if rows[0].has_sufficient_quota is not True or cost > remaining:
             raise Failure("QUOTA_EXHAUSTED", "Notebook 此项额度不足，请等用量恢复后再操作。")
     result = dict(windows=windows, observedAt=now.isoformat())
+    if action == "quota" and (estimates := _estimates(getattr(usage, "actions", None))):
+        result["estimates"] = estimates
     if tier:
         result["tier"] = tier
     return result
@@ -219,7 +271,13 @@ async def quota(client, action, tier):
         return decode(raw)
 
     with patch.object(_settings, "decode_usage_summary", strict):
-        usage = await client.settings.get_usage()
+        if action == "quota":
+            original = UsageSummaryRow.actions
+            filtered = property(lambda view: _estimate_rows(original.__get__(view)))
+            with patch.object(UsageSummaryRow, "actions", filtered):
+                usage = await client.settings.get_usage()
+        else:
+            usage = await client.settings.get_usage()
     return meter(usage, action, tier)
 
 
