@@ -11,11 +11,12 @@ const schema = z.strictObject({
   errorCode: z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/).optional().describe('guide 只传错误码，不传错误原文'),
   remoteState: z.enum(['unknown', 'completed', 'notStarted']).optional().describe('guide 按原任务远端状态判断能否取件'),
   intent: z.enum(Object.keys(routes)).optional().describe('recommend 必填。按需求选类别，table 为笔记本新表，notebook 为来源问答'),
+  accountId: z.string().min(1).max(128).optional().describe('recommend 仅检查指定本机账号。已有笔记本须指定原账号，禁止用别的账号余量代替'),
   pool: z.enum(pools).optional().describe('只考虑指定池'),
   durationSeconds: z.int().positive().optional().describe('仅视频，严格按秒筛选'),
   maxCredits: z.int().min(0).max(2000).optional().describe('积分预算，0 禁止花积分，仍使用订阅或每日额度'),
 }).superRefine((v, ctx) => {
-  const allowed = v.action === 'recommend' ? ['intent', 'pool', 'durationSeconds', 'maxCredits']
+  const allowed = v.action === 'recommend' ? ['intent', 'pool', 'durationSeconds', 'maxCredits', 'accountId']
     : v.action === 'guide' ? ['tool', 'errorCode', 'remoteState'] : ['pool'];
   if (Object.keys(v).some(k => k !== 'action' && !allowed.includes(k)) ||
       (v.action === 'recommend' && !v.intent) || (v.durationSeconds && v.intent !== 'video')) {
@@ -27,7 +28,7 @@ const login = '仅在用户明确要求登录时调用 account.login，多账号
 const wait = '用 task.get 传原任务 id 和 waitSeconds，找不到编号先用 task.search 查找，多条先选择。超时、未决或结果未知只查原任务，不换号、不重发。';
 const check = '核对原账号、权限、池和工具开关，用 quota.status 查剩余和恢复时间。验证、条款和付费由本人处理。';
 const replace = '示例仅演示参数。替换示例内容和编号，已有资源固定原账号、笔记本和来源。新写入用全局唯一 requestId，只提交一次，同一请求保留原 requestId。';
-const table = '新表用 notebook.ask 加 outputFormat=csv，只按问答扣量一次，table.ok=false 也不重发。Studio 已停止新建表格，旧表用 notebook.studio 的 get。';
+const table = '新表用 notebook.ask 加 outputFormat=csv，只按问答扣量一次，若任务失败且 progress.table.ok=false，从 progress 读原回答和引用，不重发。Studio 已停止新建表格，旧表用 notebook.studio 的 get。';
 const repair = '客户端看不到工具时，运行 gmax doctor 核对服务和客户端接入，重连 MCP 或新开会话。';
 
 function advice(code, state) {
@@ -142,10 +143,12 @@ export function makeAssistant(env) {
         const v = parsed.data;
         if (v.action === 'guide') return reply(guide(v, tools));
         if (v.action === 'status') return reply(status(env, tools, v.pool));
-        const { accounts } = loginStatus(env);
+        const { accounts } = loginStatus(env, v.accountId);
         const names = localNames(env.home);
         const permissions = new Map(accounts.map(a => [names.resolve(a.accountId), a.pools]));
+        if (!permissions.size && v.accountId) return reply({ recommendation: null, next: '未找到指定账号，先用 gmax accounts 核对原账号，不换号。' });
         if (!permissions.size) return reply({ recommendation: null, next: '未读到账号，请核对配置。' + login });
+        if (v.accountId) v.accountId = permissions.keys().next().value;
         return reply({ ...await recommend(env, v, tools, permissions, signal), replace, check, wait });
       } catch {
         return reply({ next: '未能核对本机状态，请检查配置和读取权限。' + repair + wait }, true);

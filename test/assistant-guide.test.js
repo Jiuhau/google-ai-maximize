@@ -36,7 +36,7 @@ function fixture(t, configured = true) {
     ] }));
     for (const set of [setFlowAccounts, setAiModeAccounts, setStudioAccounts, setFlowMusicAccounts]) set(home, [id]);
   }
-  const row = { accountId: id, enabled: true, credits: 20, tier: 'ultra', usable: true };
+  const row = { accountId: id, enabled: true, observedAt: new Date().toISOString(), credits: 20, tier: 'ultra', usable: true };
   const capability = { id, enabled: true, quotaState: 'available', expiresAt: new Date(Date.now() + 14000).toISOString(),
     supportedOperations: { 'gemini.video': ['generate'], 'gemini.chat': ['new'] }, videoSeconds: [10, 15] };
   const gemini = { readQuota: async () => [capability], pendingSubmissions: () => [] };
@@ -97,6 +97,31 @@ test('six pools, strict budget and duration, only schema-valid examples and no s
   assert.equal(env.store.list().length, 0);
 });
 
+test('Notebook estimates stay with the selected account and CSV uses one ask', async t => {
+  const { env, row, recommend } = fixture(t);
+  const input = { intent: 'table', accountId: row.accountId };
+  const reads = [];
+  // Real D query and estimate, synthetic final account reading. No worker starts.
+  for (const tool of env.store.listTools().filter(t => t.pool === 'notebook')) {
+    tool.poolQuota = async (_signal, id, noBrowser) => {
+      reads.push([id, noBrowser]);
+      return [{ ...row, id }];
+    };
+  }
+  env.readQuota = env.queries.readQuota;
+  row.estimates = [{ operation: 'ask', percent: 2, sufficient: false }];
+  assert.equal((await recommend(input)).recommendation, null);
+  row.estimates[0].sufficient = true;
+  const plan = await recommend(input);
+  assert.equal(plan.recommendation.estimatedPercent, 2);
+  assert.equal(plan.recommendation.example.outputFormat, 'csv');
+  row.observedAt = new Date(Date.now() - 60000).toISOString();
+  assert.equal((await recommend(input)).recommendation, null);
+  assert.equal((await recommend({ ...input, accountId: 'other-example' })).recommendation, null);
+  assert.deepEqual(reads, Array(3).fill([row.accountId, true]));
+  assert.deepEqual(env.store.list(), []);
+});
+
 test('empty configuration, disabled tools, authorization, stale and pending, private diagnostics', async t => {
   const empty = fixture(t, false);
   assert.match((await empty.call({})).pools[0].next, /账号/);
@@ -113,7 +138,9 @@ test('empty configuration, disabled tools, authorization, stale and pending, pri
   row.stale = true;
   assert.equal((await recommend({ intent: 'video', pool: 'flow' })).recommendation, null);
   capability.pending = { taskId: 'secret-detail' };
-  assert.match(JSON.stringify(await recommend({ intent: 'chat', pool: 'gemini' })), /未决/);
+  const unresolved = await recommend({ intent: 'chat' });
+  assert.equal(unresolved.recommendation, null);
+  assert.match(unresolved.next, /未决/);
   for (const [remoteState, text] of [['unknown', /不重发/], ['completed', /取件/], ['notStarted', /未提交/]])
     assert.match((await call({ action: 'guide', remoteState })).next, text);
   assert.match((await call({ action: 'guide', errorCode: 'GOOGLE_EMAIL_UNAVAILABLE' })).next, /待核/);
@@ -164,8 +191,13 @@ test('fresh HTTP and stdio clients follow advertised names and resume without ch
       }
       assert.ok((await client.getPrompt({ name: 'login' })).messages[0].content.text.includes(name('account.login')));
       assert.ok(tools.find(t => t.name === name('gemini.chat')).description.includes(name('task.get')));
+      const studio = tools.find(t => t.name === name('notebook.studio'));
+      assert.ok(studio.description.includes(name('notebook.ask')));
+      assert.ok(!studio.description.includes(stdio ? 'notebook.ask' : 'notebook_ask'));
       const read = async (tool, args) => JSON.parse((await client.callTool({ name: tool, arguments: args })).content[0].text);
       const guide = name('assistant.guide');
+      const status = await read(guide, {});
+      assert.equal(status.pools.length, 6);
       const details = await read(guide, { action: 'guide', tool: name('task.get') });
       assert.equal(details.tool, name('task.get'));
       assert.equal((await read(details.tool, details.examples[0])).result, 'task.get');
