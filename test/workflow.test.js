@@ -405,6 +405,90 @@ for (const unsettled of [false, true]) {
   });
 }
 
+test('selected error pauses immediately, approved list recheck waits for every selected source', { timeout: 10000 }, async t => {
+  const { client, requests, store } = setup(t);
+  const tool = store.getTool('notebook.sources');
+  const execute = tool.execute;
+  let ready = false;
+  tool.execute = (input, context) => {
+    const result = execute(input, context);
+    if (input.operation !== 'list') return result;
+    return { ...result, sources: [
+      { sourceId: 'other', status: 'error' }, { sourceId: 'selected', status: 'ready' },
+      { sourceId: source, status: ready ? 'ready' : 'error' },
+    ] };
+  };
+  const a = client();
+  await a.call({ ...start, sourceIds: ['selected'], topic: 'example', research: 'deep' });
+  const paused = await finish(a.call);
+  assert.equal(paused.code, 'SOURCE_ERROR');
+  assert.deepEqual(paused.steps[paused.completed].failedSourceIds, [source]);
+  assert.match(paused.next, /原账号.*list.*勿重复导入/);
+  await a.close();
+  const b = client();
+  await b.call(resume);
+  assert.equal((await finish(b.call)).code, 'SOURCE_ERROR');
+  assert.equal(requests.filter(r => r.operation === 'report').length, 0);
+  ready = true;
+  await Promise.all([b.call(resume), client().call(resume)]);
+  const done = await finish(b.call);
+  assert.equal(done.status, 'succeeded');
+  assert.deepEqual(requests.map(r => r.operation), ['researchStart', 'researchStatus', 'researchImport',
+    'list', 'list', 'list', 'report']);
+  assert.deepEqual(requests.at(-1).sourceIds, ['selected', source]);
+});
+
+test('research-only import still checks the imported source and ignores unrelated errors', { timeout: 8000 }, async t => {
+  const { client, requests, store } = setup(t);
+  const tool = store.getTool('notebook.sources');
+  const execute = tool.execute;
+  tool.execute = (input, context) => {
+    const result = execute(input, context);
+    if (input.operation === 'list') result.sources.push({ sourceId: 'other', status: 'error' });
+    return result;
+  };
+  const { call } = client();
+  await call({ ...start, outputs: [], topic: 'example', research: 'deep' });
+  assert.equal((await finish(call)).status, 'succeeded');
+  assert.equal(requests.at(-1).operation, 'list');
+});
+
+for (const code of ['NOTEBOOK_ERROR', 'IMPORT_SOURCE_ERROR', 'SOURCE_ERROR']) {
+  test('unconfirmed research import only permits a diagnostic list: ' + code, { timeout: 9000 }, async t => {
+    const { client, requests, store } = setup(t);
+    const tool = store.getTool('notebook.sources');
+    const execute = tool.execute;
+    tool.execute = (input, context) => {
+      const result = execute(input, context);
+      if (input.operation === 'researchImport') throw Object.assign(Error(code + ': PRIVATE'), {
+        statusCode: 503, remoteState: code === 'SOURCE_ERROR' ? 'notStarted' : 'unknown', unsettled: code !== 'SOURCE_ERROR',
+      });
+      return result;
+    };
+    const a = client();
+    await a.call({ ...start, topic: 'example', research: 'deep' });
+    const paused = await finish(a.call);
+    assert.equal(paused.code, code === 'NOTEBOOK_ERROR' ? 'IMPORT_UNCONFIRMED' : 'IMPORT_SOURCE_ERROR');
+    assert.match(paused.next, /原账号.*原笔记本/);
+    assert.match(paused.next, /勿重复导入/);
+    const original = paused.steps[paused.completed].taskId;
+    await a.close();
+    const b = client();
+    await b.call(status);
+    assert.equal(requests.length, 3);
+    await Promise.all([b.call(resume), client().call(resume)]);
+    const checked = await finish(b.call);
+    assert.equal(checked.status, 'paused');
+    assert.equal(checked.code, paused.code);
+    assert.equal(checked.steps[checked.completed].taskId, original);
+    assert.equal(checked.steps[checked.completed].listCheck.status, 'succeeded');
+    assert.doesNotMatch(JSON.stringify(checked), /PRIVATE/);
+    assert.deepEqual(requests.map(r => r.operation), ['researchStart', 'researchStatus', 'researchImport', 'list']);
+    assert.equal(requests.at(-1).accountId, 'fake-a');
+    assert.equal(requests.at(-1).notebookId, start.notebookId);
+  });
+}
+
 test('new book, duplicate sources, research receipts, real scheduler, SDK and simulated HTTP, three exports',
   { timeout: 180000, skip: !existsSync(python) && 'Set GAM_DIRECT_PYTHON' }, async t => {
     const { client, outputDir, requests } = setup(t, true);

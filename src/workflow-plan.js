@@ -69,7 +69,7 @@ export function plan(input) {
     add('researchStatus');
     add('researchImport', '将研究来源去重导入本笔记本');
   }
-  if (input.outputs.length) add('list');
+  if (input.outputs.length || input.research) add('list');
   for (const kind of input.outputs) {
     add(kind, '生成并下载，消耗 Notebook 用量');
     if (input.outputDir) add('export', '将 ' + kind + ' 保存到指定目录');

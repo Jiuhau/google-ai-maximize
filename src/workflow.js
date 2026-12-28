@@ -9,7 +9,7 @@ import { accountReader } from './gemini/access/accounts.js';
 import { definitions } from './gemini/contracts.js';
 import { inputSchema, plan } from './workflow-plan.js';
 import { assertExportDirectory, exportArtifacts } from './artifact-library.js';
-import { accept, archive, check, interruptedQueue, prepareResume, submission, verify, WorkflowError } from './workflow-steps.js';
+import { accept, archive, check, importIssue, interruptedQueue, prepareResume, submission, verify, WorkflowError } from './workflow-steps.js';
 
 const description = '组合 Notebook 工作流。plan 只预览。指定 name、accountId，新建用 title，已有本用 notebookId。'
   + '可选 topic + research 研究并导入前 50 个不同结果、items 批量去重、sourceIds 旧资料。outputs 选报告 report、幻灯片 slides、讲解视频 video 或 []。'
@@ -26,6 +26,9 @@ const hints = {
   QUEUE_INTERRUPTED: '重启前仍在排队，未发送。用户批准后用 resume 按原参数继续。',
   EXPORT_UNCERTAIN: '请先检查目标目录，按原任务取件，不自动重复导出。',
   CHECK_DOWNLOAD: '作品已生成。resume 仅按原账号和编号取件，再继续余下步骤，不重新生成。',
+  SOURCE_ERROR: '指定来源处理失败，已暂停。用原账号在原笔记本通过 notebook_sources 的 list 只读核对 failedSourceIds，勿重复导入。批准后 resume 重查，全部就绪才继续。',
+  IMPORT_SOURCE_ERROR: '研究网页处理失败。请用原账号在原笔记本只读核对来源，勿重复导入或研究。批准后 resume 只查 notebook_sources 的 list，不会继续生成。',
+  IMPORT_UNCONFIRMED: '研究导入结果不明。批准后 resume 仅用原账号在原笔记本只读查询 notebook_sources 的 list。请核对原任务，来源就绪也不能证明本次导入成功，勿重复导入或研究。',
   CHECK_SOURCES: '请在原笔记本核对来源是否就绪及数量，勿重复导入。',
   RESEARCH_UNRESOLVED: '请按原研究编号查状态，不再发起研究。',
   NO_RESULTS: '没有可导入的研究结果，请核对原研究。',
@@ -119,9 +122,16 @@ export function makeWorkflow(env, { exporter } = {}) {
     const steps = row.steps.map((step, i) => {
       const { operation, approval, taskId, added, skipped, artifactId, sourceCount, path } = step;
       const summary = { operation, approval, taskId, added, skipped, artifactId: artifactId ?? step.fetchId,
-        original: step.original, previousCount: step.previous?.length, sourceCount, path,
+        failedSourceIds: step.failedSourceIds, original: step.original, previousCount: step.previous?.length, sourceCount, path,
         status: i < row.index ? 'done' : 'pending' };
       if (i === row.index && step.exporting) summary.status = active ? 'exporting' : 'unknown';
+      if (step.review?.requestId) {
+        const receipt = store.findRequest(step.review.requestId);
+        if (receipt) {
+          verify(row, step.review, receipt);
+          summary.listCheck = { taskId: receipt.id, status: receipt.status };
+        }
+      }
       if (i === row.index && step.requestId) {
         const task = store.findRequest(step.requestId);
         summary.status = 'unknown';
@@ -130,7 +140,7 @@ export function makeWorkflow(env, { exporter } = {}) {
           summary.taskId = task.id;
           summary.status = task.status;
           summary.remoteState = task.remoteState;
-          if (status === 'paused' && interruptedQueue(task)) code = 'QUEUE_INTERRUPTED';
+          if (status === 'paused') code = importIssue(task) ?? (interruptedQueue(task) ? 'QUEUE_INTERRUPTED' : code);
           const failure = /^([A-Z_]+):/.exec(task.error)?.[1];
           if (Object.hasOwn(failures, failure)) summary.reason = failure;
           const id = task.progress?.artifactId ?? task.result?.artifactId;
@@ -148,7 +158,8 @@ export function makeWorkflow(env, { exporter } = {}) {
   async function execute(row, signal) {
     while (row.index < row.steps.length) {
       signal.throwIfAborted();
-      const step = row.steps[row.index];
+      const current = row.steps[row.index];
+      const step = current.review ?? current;
       step.until ??= Date.now() + 2 * 3600000;
       if (step.operation === 'export') {
         check(!step.exporting, 'EXPORT_UNCERTAIN');
@@ -201,6 +212,9 @@ export function makeWorkflow(env, { exporter } = {}) {
           if (!['queued', 'running'].includes(task.status) && !(task.status === 'interrupted' && task.notebookFetch)) break;
           await delay(500, undefined, { signal });
         }
+        if (current.review) throw new WorkflowError(current.review.issue);
+        const issue = importIssue(task);
+        if (issue) throw new WorkflowError(issue);
         check(task.status === 'succeeded', step.fetchId || ['list', 'researchStatus'].includes(step.operation)
           ? 'READ_FAILED' : task.remoteState === 'completed' && task.progress?.ready && task.progress.artifactId
             ? 'CHECK_DOWNLOAD' : 'TASK_FAILED');
