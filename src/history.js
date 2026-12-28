@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod/v4';
 import { localNames } from './account-names.js';
-import { historyOwners } from './history-owner.js';
+import { historyOwners, revisionTask } from './history-owner.js';
 import { artifactSummary, exportArtifacts, exportSchema, previewArtifact, taskId } from './artifact-library.js';
 
 const search = z.strictObject({
@@ -9,7 +9,7 @@ const search = z.strictObject({
   account: z.string().trim().min(1).max(128).optional().describe('原账号 ID 或本机中文名'),
   from: z.iso.date().optional().describe('本机日期 YYYY-MM-DD，含当天'),
   to: z.iso.date().optional().describe('本机日期 YYYY-MM-DD，含当天'),
-  type: z.string().trim().min(1).max(64).optional().describe('工具全名、池、操作或类型。研究（research）含 Gemini 研究和 Notebook 研究启动、查询、导入。也可指定 researchStatus 等单项操作。'),
+  type: z.string().trim().min(1).max(64).optional().describe('工具全名、池、操作或类型，如表格、CSV、测验、学习卡、学习指南、单页修订。研究（research）含 Gemini 研究和 Notebook 研究启动、查询、导入。也可指定 researchStatus 等单项操作。'),
   status: z.enum(['queued', 'running', 'succeeded', 'failed', 'cancelled', 'interrupted', 'completed', 'unknown', 'notStarted']).optional(),
   taskId: taskId.optional(),
   limit: z.number().int().min(1).max(50).default(10),
@@ -34,8 +34,39 @@ const objects = new Map(Object.entries({
 const safe = v => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,256}$/.test(v);
 const label = v => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(v);
 const types = new Map(Object.entries({ 图片: 'image', 音频: 'audio', 视频: 'video', 音乐: 'music', 报告: 'report',
-  对话: 'chat', 研究: 'research', 调研: 'research', 幻灯片: 'slides', 笔记本: 'notebook', 导图: 'mindmap', 信息图: 'infographic' }));
+  对话: 'chat', 研究: 'research', 调研: 'research', 幻灯片: 'slides', 笔记本: 'notebook', 导图: 'mindmap', 思维导图: 'mindmap', 信息图: 'infographic',
+  表格: 'datatable', 数据表: 'datatable', 数据表格: 'datatable', 测验: 'quiz', 小测验: 'quiz', 学习卡: 'flashcards', 学习卡片: 'flashcards', 闪卡: 'flashcards',
+  简报: 'briefingdoc', 学习指南: 'studyguide', 博客: 'blogpost', 博客文章: 'blogpost', 概念讲解: 'conceptexplanation',
+  自定义报告: 'custom', 单页修订: 'reviseslide', 单页修改: 'reviseslide', 批量下载: 'downloadall' }));
 const notebookResearch = new Set(['researchStart', 'researchStatus', 'researchImport']);
+const reportTypes = new Set(['briefingDoc', 'studyGuide', 'blogPost', 'conceptExplanation', 'custom']);
+const csv = file => file?.mimeType === 'text/csv' && /\.csv$/i.test(file.filename) && file.sizeBytes > 0;
+
+// Classify deliveries by structured output, never by a requested format or a title.
+function productTypes({ tool, status, input = {}, result = {} }) {
+  const tags = new Set();
+  const files = status === 'succeeded' && Array.isArray(result.artifacts) ? result.artifacts : [];
+  if (tool === 'notebook.ask' && input.outputFormat === 'csv' && result.table?.ok === true && files.some(csv)) {
+    tags.add('dataTable').add('csv');
+  }
+  if (tool !== 'notebook.studio') return tags;
+  if (input.operation === 'report') {
+    const type = input.reportType ?? 'briefingDoc';
+    if (reportTypes.has(type)) tags.add(type);
+  }
+  if (input.operation === 'reviseSlide') tags.add('slides');
+  if (result.kind === 'dataTable' && files.some(csv)) tags.add('csv');
+  if (input.operation === 'downloadAll' && Array.isArray(result.items)) {
+    for (const item of result.items) {
+      if (item.status !== 'downloaded' || !safe(item.artifactId) || !Array.isArray(item.filenames)) continue;
+      const matched = files.filter(f => f.artifactId === item.artifactId && item.filenames.includes(f.filename));
+      if (!matched.length || !label(item.kind)) continue;
+      tags.add(item.kind);
+      if (item.kind === 'dataTable' && matched.some(csv)) tags.add('csv');
+    }
+  }
+  return tags;
+}
 
 // Only structured receipts count. Never infer an object from a prompt, an error or a URL.
 function resume(task) {
@@ -141,7 +172,8 @@ function find(env, q) {
     const files = artifactSummary(task);
     const tags = [tool, ...tool.split('.'), input.operation, result.kind, ...files.map(a => a.mimeType?.split('/')[0])];
     const research = type === 'research' && tool === 'notebook.sources' && notebookResearch.has(input.operation);
-    if (type && !research && !tags.some(t => t?.toLowerCase() === type)) continue;
+    if (type && !research && !tags.some(t => t?.toLowerCase() === type)
+        && ![...productTypes(task)].some(t => t.toLowerCase() === type)) continue;
     if (words) {
       const fields = ['prompt', 'question', 'query', 'topic', 'title', 'instructions', 'text', 'answer',
         'reportText', 'requirements', 'content', 'description'];
@@ -171,7 +203,11 @@ async function recover(env, q, signal) {
   const input = task?.id === q.taskId && readRequest(env, task, verifiedResume(env, task), q.requestId, q.index);
   if (!input) return { ok: false, code: 'NO_VERIFIED_GET', next: '请核对原账号身份、工具开关、取件回执和后台状态。旧记录缺少身份证明时无法代取，不要重新生成。' };
   signal?.throwIfAborted();
-  const receipt = await tasks.submit(task.tool, input);
+  // Keep the proof requirement out of the public get schema. The worker checks
+  // the authenticated principal and sources even if the file changes after search.
+  const receipt = revisionTask(task)
+    ? await tasks.submit(task.tool, input, { requireRevisionReceipt: true, expectedKind: 'slides' })
+    : await tasks.submit(task.tool, input);
   if (receipt.accountId !== task.accountId || receipt.tool !== task.tool || receipt.input?.operation !== 'get') throw Error();
   return { ok: !['failed', 'interrupted'].includes(receipt.status), taskId: receipt.id, status: receipt.status,
     remoteState: receipt.remoteState, next: '仅提交了原号 get。按返回的 taskId 查询取件状态，成功后再预览或导出。' };

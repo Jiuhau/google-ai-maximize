@@ -1,11 +1,37 @@
 import { createHash } from 'node:crypto';
-import { lstatSync, realpathSync } from 'node:fs';
+import { closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { accountReader } from './gemini/access/accounts.js';
 import { definitions } from './gemini/contracts.js';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
+
+export const revisionTask = task => task.tool === 'notebook.studio'
+  && (task.input?.operation === 'reviseSlide' || task.revisionGet === true);
+
+// Mirror notebook_learning._binding's JSON separators for validated ASCII IDs.
+// Only the authenticated worker can verify the principal and source proof.
+function hasRevisionReceipt(home, task, input) {
+  const original = task.input.artifactId;
+  if (!original || task.result?.kind && task.result.kind !== 'slides') return false;
+  if (task.revisionGet === true) {
+    if (task.input.operation !== 'get' || original !== input.artifactId) return false;
+  } else if (original === input.artifactId) return false;
+  const key = digest(JSON.stringify(['slide_deck', input.notebookId, input.artifactId]).replaceAll(',', ', '));
+  const dir = path.resolve(home, 'direct', 'studio-receipts');
+  if (path.relative(dir, realpathSync.native(dir))) return false;
+  const file = path.join(dir, key);
+  const info = lstatSync(file, { bigint: true });
+  if (!info.isFile() || info.nlink !== 1n || info.size !== 128n) return false;
+  const fd = openSync(file, 'r');
+  try {
+    const actual = fstatSync(fd, { bigint: true });
+    const bytes = Buffer.alloc(129);
+    return actual.dev === info.dev && actual.ino === info.ino && actual.nlink === 1n
+      && readSync(fd, bytes) === 128 && /^[a-f0-9]{128}$/.test(bytes.toString('latin1', 0, 128));
+  } finally { closeSync(fd); }
+}
 
 function localDatabase(home, name, readOnly) {
   const file = path.resolve(home, name);
@@ -84,6 +110,7 @@ export function historyOwners({ home, store, access, gemini }) {
       if (!a || !tool || !store.isToolEnabled(tool) || !tool.inputSchema.safeParse(input).success
           || access?.problem?.(tool, input)) return false;
       if (tool.pool !== 'gemini') {
+        if (revisionTask(task) && !hasRevisionReceipt(home, task, input)) return false;
         const row = receipts(false)?.prepare('SELECT stamp FROM bindings WHERE task=? AND account=?').get(task.id, task.accountId);
         return row?.stamp === binding(task, a) && tool.bind(input) === task.accountId;
       }
