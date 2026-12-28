@@ -27,7 +27,7 @@ GAM_HOME = "C:/path/to/local-data"
 
 | 想做什么 | stdio | HTTP | 参数示例 |
 | --- | --- | --- | --- |
-| 查开关与登录统计 | `assistant_guide` | `assistant.guide` | `{"action":"status"}` |
+| 查本机账号显示名、各池开关和下一步 | `assistant_guide` | `assistant.guide` | `{"action":"status"}` |
 | 查权限、额度和恢复时间 | `quota_status` | `quota.status` | `{"pool":"flow","noBrowser":true}` |
 | 推荐不花积分的作图方式 | `assistant_guide` | `assistant.guide` | `{"action":"recommend","intent":"image","maxCredits":0}` |
 | 指定 6 秒视频，最多 6 点 | `assistant_guide` | `assistant.guide` | `{"action":"recommend","intent":"video","durationSeconds":6,"maxCredits":6}` |
@@ -35,7 +35,7 @@ GAM_HOME = "C:/path/to/local-data"
 | 查未决任务的处理办法 | `assistant_guide` | `assistant.guide` | `{"action":"guide","remoteState":"unknown"}` |
 | 按原任务号续取 | `task_get` | `task.get` | `{"id":"example-task","waitSeconds":30}` |
 
-指南只读。客户端把需求整理成 intent，有指定池就传 pool。已有笔记本或指定账号时传 accountId，只按原账号核对权限和预估。推荐按现有开关、登录状态、操作权限、真实参数和可读额度筛选。AI Studio 和 AI Mode 只有本机限制记录。免点仍可能消耗每日额度或订阅窗口。未指定积分预算时，看到花点建议先向本人核对预算。示例编号要替换，禁止直接照发。
+指南只读。客户端把需求整理成 intent，有指定池就传 pool。已有笔记本或指定账号时传 accountId，只按原账号核对权限和预估。推荐按现有开关、登录状态、操作权限、真实参数和可读额度筛选。AI Studio 和 AI Mode 只有本机限制记录。定时登录检查不会主动探测 AI Studio 和 Notebook，缺少观察记录时仅显示已配置。提交 AI Studio 任务前要确认条款和未选付费密钥。Notebook 需有受支持的档位、有效单项预估和充足标志，5 小时及每周余量均须覆盖预估。免点仍可能消耗每日额度或订阅窗口。Flow 视频未指定时长时，按预算和余额在 3 至 5 秒内选取可行时长，指定时长则严格照用。未指定积分预算时，看到花点建议先向本人核对预算。示例编号要替换，禁止直接照发。
 
 - 无账号时由本人明确要求登录。授权或条款请本人处理。池或单项关闭时尊重现有开关。客户端清单没更新时先运行 `gmax doctor`，然后重连或新开会话。
 - 写入只提交一次，保存 requestId 和返回的 id。续取用 id，最长等 60 秒。没有 id 时用 `task_search`（HTTP 为 `task.search`）按记录查找，多条先选。超时或未知只查原任务，禁止换号或换编号重发。已生成但未下载时按原账号和对象编号取件。

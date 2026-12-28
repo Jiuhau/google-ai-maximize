@@ -59,6 +59,15 @@ function advice(code, state) {
   return hint + ' ' + wait;
 }
 
+const poolSteps = {
+  gemini: '查 quota.status 的两窗余量，确认额外扣费已关闭并核对操作权限。',
+  aimode: '查 quota.status 的暂停和限额记录，页面要求关联服务时由本人决定。',
+  flow: '查 quota.status 的余额和档位。视频先核价，作图看每日图片限制。',
+  flowmusic: '查 quota.status 的音乐积分；制作整曲前核对预算。',
+  aistudio: '核对网页授权和条款，确认页面未选付费密钥后再提交。',
+  notebook: '用 quota.status 查原账号档位、两窗余量和单项预估，核对笔记本归属。',
+};
+
 function status(env, tools, pool, accounts) {
   const { tools: rows, pools: switches } = env.store.describe();
   const states = pools.filter(id => !pool || id === pool).map(id => {
@@ -67,19 +76,22 @@ function status(env, tools, pool, accounts) {
     const listed = names.filter(t => tools.has(t.id)).map(t => t.id);
     const disabled = names.filter(t => !t.enabled).map(t => t.id);
     const counts = { configured: 0, verified: 0, authorizationRequired: 0, unknown: 0, disabled: 0 };
-    for (const account of accounts) {
-      const state = account.pools.find(row => row.pool === id)?.state;
+    const details = accounts.map(account => {
+      const info = account.pools.find(row => row.pool === id);
+      const state = info?.state;
       counts[Object.hasOwn(counts, state) ? state : 'unknown']++;
-    }
+      return { accountId: account.accountId, state, status: info?.status, next: info?.next ?? check };
+    });
     const next = !enabled ? '池已关闭，请本人核对池开关。'
       : !listed.length ? '没有开放的工具，请核对单项开关和池配置。'
       : !accounts.length ? '尚未登记直连账号。' + login
       : counts.disabled === accounts.length ? '账号停用，请本人核对账号设置。'
       : counts.authorizationRequired ? '有账号尚需授权，由本人在对应页面确认。' + login
-      : check;
-    return { pool: id, enabled, listed, disabled, counts, next };
+      : counts.unknown === accounts.length ? '请查看该账号的检查提示，不自动重登。'
+      : poolSteps[id];
+    return { pool: id, enabled, listed, disabled, counts, accounts: details, next };
   });
-  return { pools: states, pendingCount: env.gemini.pendingSubmissions().length, note: '只列本机直连账号统计，已核验仅指上次登录检查。工具可见不保证能生成，单项关闭尊重本人设置。', client: repair, pending: wait };
+  return { pools: states, pendingCount: env.gemini.pendingSubmissions().length, note: '账号用本机显示名，未命名时用本机 ID。已配置不等于已实核，无探测记录不等于登录失效。工具可见不保证能生成，单项关闭尊重本人设置。', client: repair, pending: wait };
 }
 
 const piece = {
@@ -102,7 +114,7 @@ const samples = {
   'quota.estimate': [{ tool: 'flow.video', durationSeconds: 5 }],
   'quota.usage': [{}],
   'task.search': [{ limit: 5 }],
-  'artifact.manage': [{ action: 'preview', taskId: 'example-task', index: 0 }],
+  'artifact.manage': [{ action: 'preview', taskId: '00000000-0000-4000-8000-000000000003', index: 0 }],
   'account.login': [{}],
   'assistant.guide': [{ action: 'recommend', intent: 'image', maxCredits: 0 }],
   'notebook.manage': [{ operation: 'list' }],
