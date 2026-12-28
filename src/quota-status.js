@@ -62,6 +62,8 @@ function explain(id, pool, row, now, active, loginRequired) {
   if (row.picturesExhausted || row.cannot?.length) return unknown('部分功能受限，请核对单项限制和恢复时间。');
   if (row.usable === false) return blocked('当前没有确认可用的生成功能，请核对账号原因和权限后重新查询。');
   if (row.reason) return unknown('账号有异常，请核对原因和权限后再查。');
+  if (id === 'aistudio') return unknown('账号已配置，未核验生成权限和剩余额度。使用前须核对本人授权及未选付费密钥，不自动重登。');
+  if (id === 'notebook' && !row.windows) return unknown('账号已配置，尚未读到用量。请先查双窗口额度，首次条款由本人处理。');
   if (!units[id]) return unknown('本机未记录限额，但无法读取实时余量。');
   if (id === 'flowmusic' && row.credits < 5) return blocked('音乐积分不足 5，仍可取件或拆音轨。');
   if (id === 'flow' && row.credits === 0) return unknown('没有点数，部分免点功能可能可用。');

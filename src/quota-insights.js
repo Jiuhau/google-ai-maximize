@@ -89,7 +89,11 @@ function notebookEstimate(base, input, row) {
   const value = { ...base, costType: 'window', unit: '%' };
   const hint = '请用 quota.status 查看 Notebook 对应账号的 estimates，或指定账号重新预估。';
   if (!row) return { ...value, reason: hint };
-  if (!row.enabled || row.reason || (row.loginNotice && row.loginNotice.state !== 'ok')) {
+  const notice = row.loginNotice;
+  const unobserved = notice?.state === 'unknown' && !notice.reason && !notice.error;
+  const mismatch = input.accountId && row.accountId && input.accountId !== row.accountId && input.accountId !== row.displayName;
+  if (mismatch || !row.enabled || row.reason || row.error || (row.usable === false && !row.quotaExhausted)
+      || (notice && notice.state !== 'ok' && !unobserved)) {
     return { ...value, reason: '请核对账号开关、登录状态和访问权限。' + hint };
   }
   const estimates = notebookPrices(row);
@@ -240,7 +244,7 @@ export function makeQuotaInsights(env) {
       if (pool.note && pool.accounts.length) return { ...base, reason: '读取失败，旧快照不可用。' + base.reason };
       const rows = pool.accounts.filter(row => row.accountId === accountId);
       if (rows.length !== 1) return { ...base, reason: '未找到唯一账号，请核对账号名和登录状态。' + base.reason };
-      return estimateQuota(tool, input, rows[0]);
+      return estimateQuota(tool, { ...input, accountId }, rows[0]);
     } catch {
       signal?.throwIfAborted();
       return { ...base, reason: '无法读取，请核对本机账号及 Notebook 会话。' + base.reason };
