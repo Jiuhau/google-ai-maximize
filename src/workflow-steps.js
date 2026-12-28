@@ -54,6 +54,17 @@ export function archive(step, task) {
   delete step.requestId;
 }
 
+function failedSources(row, sources) {
+  const selected = new Set(row.sources);
+  return unique(sources.filter(s => selected.has(s.sourceId) && s.status === 'error').map(s => s.sourceId));
+}
+
+export function importIssue(task) {
+  if (task?.input?.operation !== 'researchImport' || !['failed', 'interrupted'].includes(task.status)) return;
+  if (/^(?:IMPORT_SOURCE_ERROR|SOURCE_ERROR):/.test(task.error)) return 'IMPORT_SOURCE_ERROR';
+  if (task.remoteState === 'unknown' || /^IMPORT_UNCONFIRMED:/.test(task.error)) return 'IMPORT_UNCONFIRMED';
+}
+
 function staleRead(row, step, result) {
   if (result?.accountId !== row.accountId || result.notebookId !== row.notebookId) return false;
   if (step.operation === 'researchStatus') {
@@ -62,7 +73,7 @@ function staleRead(row, step, result) {
   }
   if (step.operation !== 'list' || !Array.isArray(result.sources)) return false;
   const ready = new Set(result.sources.filter(s => s.status === 'ready').map(s => s.sourceId));
-  return !ready.size || row.sources.some(id => !ready.has(id));
+  return failedSources(row, result.sources).length > 0 || !ready.size || row.sources.some(id => !ready.has(id));
 }
 
 // Only explicit approved resume can replace a checkpoint. The next runner
@@ -75,7 +86,22 @@ export function prepareResume(row, store) {
   verify(row, step, task);
   if (task.notebookFetch || task.cancelledAt) return;
   if (task.status === 'succeeded') {
-    if (staleRead(row, step, task.result)) archive(step, task);
+    if (staleRead(row, step, task.result)) {
+      archive(step, task);
+      delete step.failedSourceIds;
+    }
+    return;
+  }
+  const issue = importIssue(task);
+  if (issue) {
+    // A listing has no proof of which import created a source. Keep the
+    // original receipt and never turn this diagnostic into a completed step.
+    const review = step.review ??= { operation: 'list', issue };
+    if (review.requestId) {
+      const prior = store.findRequest(review.requestId);
+      verify(row, review, prior);
+      if (!['queued', 'running'].includes(prior.status)) archive(review, prior);
+    }
     return;
   }
   if (interruptedQueue(task)) {
@@ -128,6 +154,11 @@ export function accept(row, step, result) {
       row.sources.push(...result.sourceIds);
       break;
     case 'list': {
+      const failed = failedSources(row, result.sources);
+      if (failed.length) {
+        step.failedSourceIds = failed;
+        throw new WorkflowError('SOURCE_ERROR');
+      }
       const ready = new Set(result.sources.filter(s => s.status === 'ready').map(s => s.sourceId));
       const wanted = unique(row.sources.length ? row.sources : [...ready]);
       check(wanted.length && wanted.length <= 1000 && wanted.every(valid), 'CHECK_SOURCES');
