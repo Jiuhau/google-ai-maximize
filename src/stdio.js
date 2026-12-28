@@ -94,6 +94,21 @@ function exposedName(name) {
   return 'gam__' + createHash('sha256').update(name).digest('hex').slice(0, 59);
 }
 
+// Translate service-authored guidance only. Never rewrite a prompt, a task result,
+// a model identifier or an operation value supplied by the user.
+function guidance(value) {
+  return value?.replace(/\b(?:account|assistant|task|quota|gemini|notebook|flowmusic|aimode|aistudio|flow|artifact|workflow|test)\.[A-Za-z][A-Za-z0-9]*\b/g,
+    name => name.replace('.', '_'));
+}
+
+function describeSchema(schema) {
+  if (!schema || typeof schema !== 'object') return;
+  for (const [key, value] of Object.entries(schema)) {
+    if (key === 'description' && typeof value === 'string') schema[key] = guidance(value);
+    else describeSchema(value);
+  }
+}
+
 async function fetchTools(connection, version, timeout = 10000) {
   const tools = [];
   const names = new Map();
@@ -118,6 +133,8 @@ async function fetchTools(connection, version, timeout = 10000) {
       if (names.has(alias)) throw Error();
       names.set(alias, tool.name);
       const exposed = { ...tool, name: alias };
+      if (typeof exposed.description === 'string') exposed.description = guidance(exposed.description);
+      describeSchema(exposed.inputSchema);
       size += Buffer.byteLength(JSON.stringify(exposed));
       if (size > responseLimit) throw Error();
       tools.push(exposed);
@@ -320,18 +337,32 @@ export async function runBridge({
             // Clients send calls in parallel. The name is settled, so a slow submission must not
             // hold up the lines after it; replies carry their own id and may arrive in any order.
             const call = forward(connection, message, version, AbortSignal.timeout(callTimeout))
-              .then(send, () => fail(-32000, unavailable)).catch(() => {}).then(() => calls.delete(call));
+              .then(reply => {
+                if (message.params.name === 'assistant.guide') {
+                  for (const block of reply.result?.content ?? []) {
+                    if (block.type === 'text') block.text = guidance(block.text);
+                  }
+                }
+                if (reply.error) reply.error.message = guidance(reply.error.message);
+                return send(reply);
+              }, () => fail(-32000, unavailable + ' 若已提交或结果不明，用 task_get 或 task_search 查询，切勿重发。')).catch(() => {}).then(() => calls.delete(call));
             calls.add(call);
             continue;
           }
           const reply = await forward(connection, message, version, AbortSignal.timeout(10000));
           if (message.method === 'initialize' && reply?.result) {
+            if (reply.result.instructions) reply.result.instructions = guidance(reply.result.instructions);
             version = reply.result.protocolVersion;
             if (typeof version !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(version)) throw Error();
             reply.result.capabilities = {
               ...reply.result.capabilities,
               tools: { ...reply.result.capabilities?.tools, listChanged: true },
             };
+          }
+          if (message.method === 'prompts/get' && message.params?.name === 'login') {
+            for (const item of reply?.result?.messages ?? []) {
+              if (item.content?.type === 'text') item.content.text = guidance(item.content.text);
+            }
           }
           if (message.method === 'notifications/initialized') initialized = true;
           if (expectsReply) await send(reply);
