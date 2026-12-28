@@ -29,6 +29,10 @@ def missing():
     return Failure("LOGIN_REQUIRED", "请本人在专用浏览器确认 Google 登录并打开 Notebook 完成首次设置。")
 
 
+def unverified():
+    return Failure("GOOGLE_EMAIL_UNAVAILABLE", "未读到唯一的 Google 账号地址，身份待核。请检查页面加载和原账号后再做只读检查，无需重新登录。")
+
+
 def mismatch():
     return Failure("BINDING_CHANGED", "专用浏览器和已登记账号不一致，请本人核对登录账号。")
 
@@ -46,6 +50,7 @@ PAGE = r"""(() => {
 
 
 async def read_page(cdp, session, *, navigating=False):
+    address = None
     for _ in range(60):
         page = (await cdp.call("Runtime.evaluate", {
             "expression": PAGE, "returnByValue": True}, session))["result"].get("value") or {}
@@ -65,12 +70,17 @@ async def read_page(cdp, session, *, navigating=False):
             return dict(address=address, csrf=page["csrf"], session=str(page["session"]),
                         cookies=cookies["cookies"], observed=time.time())
         await asyncio.sleep(.25)
+    if not address:
+        raise unverified()
     raise missing()
 
 
 def authenticated(snapshot, state):
-    address = login_pools.email(snapshot["address"])
-    if not address or (state.get("googleEmailHash") or snapshot.get("verified")) != digest(address):
+    address = login_pools.email(snapshot.get("address"))
+    expected = state.get("googleEmailHash") or snapshot.get("verified")
+    if not address or not expected:
+        raise unverified()
+    if expected != digest(address):
         raise mismatch()
     jar = httpx.Cookies()
     cookies = {}
@@ -96,8 +106,10 @@ def authenticated(snapshot, state):
 async def legacy_page(cdp, session, sid):
     # Verify both default account pages within one locked browser lifetime.
     cookies, address = await login_pools.google_page(cdp, session)
-    if cookies[0] != sid or not address:
+    if cookies[0] != sid:
         raise mismatch()
+    if not address:
+        raise unverified()
     await cdp.call("Page.navigate", {"url": ORIGIN + "/"}, session)
     snapshot = await read_page(cdp, session, navigating=True)
     snapshot["verified"] = digest(address)

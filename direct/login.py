@@ -19,7 +19,7 @@ if __name__ == "__main__":
 
 import dedicated_browser as browser
 import login_pools as pools
-from vault import Failure, Vault, default_home, shared_file, login_required
+from vault import Failure, Vault, default_home, digest, shared_file
 
 HISTORY_LIMIT = 100
 
@@ -116,17 +116,25 @@ class Attempt:
         self.started = time.time_ns()
         self.stage = "准备登录"
         self.errors = {}
+        self.binding = None
+        self.results = {}
+
+    def replace(self, path, data):
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete_on_close=False,
+                                         mode="w", encoding="utf-8") as tmp:
+            json.dump(data, tmp, ensure_ascii=False)
+            tmp.close()
+            shared_file(lambda: os.replace(tmp.name, path))
 
     def record(self, code, reason, *, final=False):
         data = dict(time=datetime.now(timezone.utc).isoformat(), account=self.vault.account,
                     stage=self.stage, code=code, reason=reason)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=self.path.parent, delete_on_close=False,
-                                         mode="w", encoding="utf-8") as tmp:
-            json.dump(data, tmp, ensure_ascii=False)
-            tmp.close()
-            shared_file(lambda: os.replace(tmp.name, self.path))
+        self.replace(self.path, data)
         if final:
+            # A stale receipt never matches a newer checkpoint, including interrupted logins.
+            self.replace(self.vault.path.with_suffix(".login-pools.json"),
+                         dict(time=data["time"], binding=self.binding, pools=self.results))
             history = self.path.parent / "login-history"
             if history.is_symlink() or history.is_junction():
                 return
@@ -159,24 +167,46 @@ class Attempt:
         self.errors[name] = (self.stage, code, reason)
 
     def finish(self, enabled, ready, details, skipped):
-        usable = []
+        registered = []
         hints = []
         for name in enabled:
-            label = pools.LABELS[name]
+            label = pools.ALL_LABELS[name]
+            if name == "notebook":
+                if None not in self.errors:
+                    self.results[name] = "configured"
+                    registered.append(label)
+                    say("– Notebook  已配置，沿用已启用的直连账号，尚未核对用量")
+                continue
             info = details.get(name, {})
             ok = name in ready and name not in self.errors and None not in self.errors
             problem = info.get("problem")
             if info.get("tools") == []:
                 problem = problem or "当前没有开放的工具，请检查工具开关。"
             if name in skipped:
+                self.results[name] = "authorizationRequired"
                 say(f"– {label}  已跳过")
             elif ok and not problem:
-                usable.append(label)
-                say(f"✓ {label}  {info.get('allowance', '已就绪')}")
+                registered.append(label)
+                if name == "aistudio":
+                    self.results[name] = "configured"
+                    say(f"– {label}  已配置，未检查生成权限")
+                elif not info.get("tools"):
+                    self.results[name] = "unknown"
+                    say(f"✓ {label}  登录已核，工具状态不明")
+                else:
+                    self.results[name] = "verified"
+                    say(f"✓ {label}  登录已实核  {info.get('allowance', '')}")
             else:
+                code = self.errors.get(name, self.errors.get(None, (None, None)))[1]
+                self.results[name] = ("authorizationRequired" if code in ("LOGIN_REQUIRED", "CONSENT_REQUIRED")
+                                      else "unknown")
                 say(f"✗ {label}  " + ("暂不可用" if problem or name in self.errors else "未完成"))
                 if problem:
                     hints.append(label + "：" + problem)
+        if None in self.errors:
+            # A failed Google check also invalidates the shared Notebook login.
+            self.results["notebook"] = ("authorizationRequired" if self.errors[None][1] == "LOGIN_REQUIRED"
+                                        else "unknown")
         if self.errors:
             self.stage, code, reason = next(iter(self.errors.values()))
             self.record(code, reason, final=True)
@@ -185,14 +215,15 @@ class Attempt:
             hints.append("重试请运行 " + retry_command(self.vault))
         else:
             self.stage = "完成"
-            self.record("OK", "已通过只读校验。", final=True)
+            self.record("OK", "登录流程已完成，各池请分别核对。", final=True)
         if not enabled and not self.errors:
             hints.append("账号或额度池已停用，原开关保持不变。")
         if skipped:
             hints.append("已跳过：" + "、".join(pools.LABELS[n] for n in enabled if n in skipped))
         title = "登录未完成" if None in self.errors else "登录完成"
-        frame(title, "现在能用：" + ("、".join(usable) or "本次未确认可用工具"),
-              *hints, "可以关闭这个窗口了。")
+        if registered:
+            say("可以问 AI「帮我查哪些池现在能用：" + "、".join(registered) + "」")
+        frame(title, *hints, "回到 AI 客户端说「查登录状态和六个额度池」。")
         return not self.errors
 
 
@@ -251,12 +282,14 @@ def optional_studio(vault):
     except Exception:
         say("AI Studio 开通中断，其他工具照常使用。")
     say("稍后可以运行 " + retry_command(vault) + " 再试。")
-    return False
+    return None
 
 
 def enroll(vault, registered, enabled):
     attempt = Attempt(vault)
     ready, skipped, details = set(), set(), {}
+    if registered:
+        attempt.binding = digest(registered["identity"])
     check_gemini = not registered or "gemini" in enabled
     address = None
 
@@ -270,10 +303,11 @@ def enroll(vault, registered, enabled):
             attempt.failed(Failure("BINDING_CHANGED" if found else "GOOGLE_EMAIL_UNAVAILABLE", ""), "flowmusic")
             return "done"
         sid = await pools.check_google(vault, cookies, found, registered, check_gemini)
+        attempt.binding = digest(vault.load()["identity"])
         address = found
         ready.add("gemini")
         for name in enabled:
-            if name in ("gemini", "aistudio") or (music_only and name != "flowmusic"):
+            if name in ("gemini", "aistudio", "notebook") or (music_only and name != "flowmusic"):
                 continue
             attempt.step(pools.LABELS[name] + " 校验")
             try:
@@ -329,7 +363,7 @@ def enroll(vault, registered, enabled):
                 check(silent=False, music_only=only)
             if address and address != previous:
                 say("已确认：" + account_line(vault, address))
-        if enabled:
+        if enabled and (not registered or set(enabled) - {"notebook"}):
             attempt.step("账号登记")
             config = pools.config(Path(default_home()), "aistudio") if "aistudio" in enabled else {}
             if vault.account in config.get("accountIds", [config.get("accountId")]):
@@ -337,10 +371,11 @@ def enroll(vault, registered, enabled):
             details.update(complete(vault, ready) or {})
             if "aistudio" in enabled and "aistudio" not in ready:
                 attempt.step("AI Studio 条款")
-                if optional_studio(vault):
+                studio = optional_studio(vault)
+                if studio:
                     details.update(complete(vault, {"aistudio"}) or {})
                     ready.add("aistudio")
-                else:
+                elif studio is False:
                     skipped.add("aistudio")
     except (Exception, KeyboardInterrupt) as exc:
         attempt.failed(exc)
