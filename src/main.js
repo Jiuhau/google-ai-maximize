@@ -105,9 +105,9 @@ async function serve() {
     cleanup.defer(() => tasks.close());
     tasks.watchPending();
     // Deletes the conversations this service opened once they are done with, if that is turned on.
-    const autoCleanup = watchAutoCleanup(home, tasks.removeConversations);
+    let autoCleanup = watchAutoCleanup(home, tasks.removeConversations);
     cleanup.defer(() => autoCleanup.close());
-    const logins = watchLogins(home, store, gemini);
+    let logins = watchLogins(home, store, gemini);
     cleanup.defer(() => logins.close());
     const queries = createQueries({ home, getTask: tasks.getTask, store, gemini, logins });
     cleanup.defer(() => queries.close());
@@ -115,23 +115,35 @@ async function serve() {
     const env = { home, store, tasks, gemini, logins, access, queries, readQuota: queries.readQuota };
     if (typeof env.readQuota !== 'function') throw Error('缺少额度查询组件，请重新运行安装命令更新。');
     const modules = [];
+    let workflow;
     for (const make of [makeQuotaInsights, makeHistory, makeWorkflow, makeAssistant]) {
       const feature = make(env);
+      if (make === makeWorkflow) workflow = feature;
       cleanup.defer(() => feature.close?.());
       modules.push(feature);
       for (const tool of feature.tools) {
         if (store.getTool(tool.name) || queries.tools.some(other => other.name === tool.name)) {
           throw Error('MCP 工具重复注册。');
         }
-        queries.tools.push({
-          ...tool,
-          call(input, signal, requestId) {
-            lifetime.signal.throwIfAborted();
-            return tool.call(input, AbortSignal.any([lifetime.signal, signal]), requestId);
-          },
-        });
+        queries.tools.push(tool);
       }
     }
+    // The bridge may disconnect before a login launcher or export has finished.
+    let calls = 0;
+    let updating = false;
+    queries.tools = queries.tools.map(tool => ({
+      ...tool,
+      async call(input, signal, requestId) {
+        lifetime.signal.throwIfAborted();
+        if (updating) throw Error('服务正在更新，请稍后再试。');
+        calls++;
+        try {
+          return await tool.call(input, AbortSignal.any([lifetime.signal, signal]), requestId);
+        } finally {
+          calls--;
+        }
+      },
+    }));
     for (const feature of modules) await feature.start?.();
     const mcp = createMcpHandler({
       listTools: access.catalog,
@@ -140,7 +152,22 @@ async function serve() {
       queries,
     });
     const token = randomBytes(32).toString('hex');
-    const server = http.createServer(createHandler({ store, tasks, mcp, token }));
+    function pauseForUpdate() {
+      // Include login probes and workers still closing after an aborted request.
+      if (calls || workflow.isBusy() !== false || process.getActiveResourcesInfo().includes('ProcessWrap')) return;
+      if (!tasks.pauseForUpdate()) return;
+      updating = true;
+      autoCleanup.close();
+      logins.close();
+      return () => {
+        logins = watchLogins(home, store, gemini);
+        autoCleanup = watchAutoCleanup(home, tasks.removeConversations);
+        tasks.resumeAfterUpdate();
+        updating = false;
+      };
+    }
+    const server = http.createServer(createHandler({ store, tasks, mcp, token, signal: lifetime.signal,
+      pauseForUpdate: process.argv[3] === '--supervised' ? pauseForUpdate : undefined }));
     cleanup.defer(() => {
       if (server.listening) drained = new Promise(resolve => server.close(resolve));
       lifetime.abort();

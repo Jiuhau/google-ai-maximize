@@ -87,10 +87,27 @@ export function createTasks(store, home, gemini, access) {
   const holders = new Map();
   // Accepted and unfinished work per account, from the moment the account is chosen.
   const loads = new Map();
-  let closed = false;
   const shutdown = new AbortController();
   let watch;
   const checking = new Map();
+  let closed = false;
+  let paused = false;
+  let background = 0;
+  // Cancellation can remove an active entry before its worker has actually returned.
+  async function track(work) {
+    background++;
+    try { return await work(); }
+    finally { background--; }
+  }
+
+  function pauseForUpdate() {
+    if (closed || paused || active.size || pending.size || accountQueues.size || checking.size
+        || background || gemini.pendingSubmissions().length !== 0 || gemini.lostReplies().length !== 0
+        || store.list().some(task => !['succeeded', 'failed', 'interrupted', 'cancelled'].includes(task.status)
+          || task.notebookFetch || (task.recovery !== undefined && task.recovery?.state !== 'gaveUp'))) return false;
+    paused = true;
+    return true;
+  }
 
   function setEnabled(kind, id, enabled) {
     store.setEnabled(kind, id, enabled);
@@ -303,8 +320,8 @@ export function createTasks(store, home, gemini, access) {
   // A task that only waits for a remote result may let the next one start.
   // So does a lookup the provider can answer beside the account's other work.
   function schedule(entry) {
-    if (!entry.task.accountId || entry.concurrent) return run(entry);
-    takeTurn(entry).then(() => run(entry)).finally(() => endTurn(entry));
+    if (!entry.task.accountId || entry.concurrent) return track(() => run(entry));
+    takeTurn(entry).then(() => track(() => run(entry))).finally(() => endTurn(entry));
   }
 
   // Waits in the queue of every account the entry has a place on, and takes the first turn that
@@ -515,7 +532,8 @@ export function createTasks(store, home, gemini, access) {
   }
 
   async function submit(name, input, options) {
-    return annotate(await accept(name, input, options));
+    if (paused) throw requestError('服务正在更新，请稍后再试。', 503);
+    return track(async () => annotate(await accept(name, input, options)));
   }
 
   async function accept(name, input, { replayOnly = false } = {}) {
@@ -746,8 +764,9 @@ export function createTasks(store, home, gemini, access) {
   function watchPending({ everyMs = 10_000, delayFor = checkDelay } = {}) {
     if (watch || closed) return;
     resumeWaiting();
-    lookBack();
+    track(lookBack);
     watch = setInterval(() => {
+      if (paused) return;
       try { notebook.poll(delayFor); } catch { /* Retry on the next tick. */ }
       let rows = [];
       try { rows = [...pendingSubmissions(), ...lostReplies()]; } catch { /* Tried again next round. */ }
@@ -804,6 +823,11 @@ export function createTasks(store, home, gemini, access) {
     store.interrupt();
   }
 
-  return { describe, setEnabled, listTools, submit, getTask, list: listTasks, cancel, removeConversations,
+  return { describe, setEnabled, listTools, submit, getTask, list: listTasks, cancel,
+    removeConversations: (...args) => {
+      if (paused) throw requestError('服务正在更新，请稍后再试。', 503);
+      return track(() => removeConversations(...args));
+    },
+    pauseForUpdate, resumeAfterUpdate() { paused = false; },
     pendingSubmissions, lostReplies, checkPending, watchPending, releasePending, close };
 }
