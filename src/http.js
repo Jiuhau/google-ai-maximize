@@ -81,15 +81,47 @@ function requireObject(body) {
   }
 }
 
-export function createHandler({ store, tasks, mcp, token }) {
+export function createHandler({ store, tasks, mcp, token, pauseForUpdate, signal }) {
   if (typeof token !== 'string' || !token) throw new TypeError('Token is required');
 
+  let draining = false;
+  let requests = 0;
   return async function handle(req, res) {
+    requests++;
     res.setHeader('Cache-Control', 'no-store');
     try {
       checkHeaders(req, token);
       const path = req.url;
       const method = req.method;
+      if (path === '/maintenance/drain' && method === 'POST' && pauseForUpdate) {
+        if (req.socket.remoteAddress !== '127.0.0.1' || req.headers.origin !== undefined) {
+          throw new HttpError(403, 'Local installer only');
+        }
+        const body = await readJson(req);
+        requireObject(body);
+        if (Object.keys(body).length !== 1 || !Number.isSafeInteger(body.pid) || body.pid <= 0) {
+          throw new HttpError(400, 'Expected process id');
+        }
+        // No await between the final checks and closing admission, including requests
+        // already reading a body or waiting on another handler on a reused socket.
+        let resume;
+        if (!draining && !signal?.aborted && requests === 1 && body.pid === process.pid) {
+          try { resume = pauseForUpdate(); } catch { /* Fail closed without exposing local state. */ }
+        }
+        if (typeof resume !== 'function') throw new HttpError(409, 'Service busy');
+        draining = true;
+        const expired = () => {
+          signal?.removeEventListener('abort', stop);
+          resume();
+          draining = false;
+        };
+        const timer = setTimeout(expired, 60_000);
+        timer.unref();
+        function stop() { clearTimeout(timer); }
+        signal?.addEventListener('abort', stop, { once: true });
+        return json(res, 200, { drained: true, pid: process.pid });
+      }
+      if (draining) throw new HttpError(503, '服务正在更新，请稍后再试。');
       if (path === '/mcp') {
         const body = method === 'POST' || method === 'PUT' ? await readJson(req) : undefined;
         await mcp(req, res, body);
@@ -188,6 +220,10 @@ export function createHandler({ store, tasks, mcp, token }) {
         req.resume();
       }
       json(res, status, { error: message });
+    } finally {
+      // A large result may still be flushing after the handler has returned.
+      if (res.writableFinished || res.destroyed || res.closed) requests--;
+      else res.once('close', () => { requests--; });
     }
   };
 }

@@ -61,10 +61,11 @@ test('first steps are terminal-only, repairs require a single known target', asy
   assert.match(cli(env, ['status']).stderr, /gmax doctor/);
 });
 
-async function serve(cleanup, env) {
+async function serve(cleanup, env, supervised = false) {
   // A process message allows graceful shutdown on Windows, where kill would skip finally.
   const child = spawn(process.execPath, ['--input-type=module', '-e', [
     'process.argv.push("main","serve");',
+    supervised ? 'process.argv.push("--supervised");' : '',
     'process.once("message", () => process.emit("SIGTERM"));',
     'try { await import("./src/main.js"); } finally { process.disconnect(); }',
   ].join('\n')], { env, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
@@ -81,10 +82,11 @@ async function serve(cleanup, env) {
     if (log.includes('已就绪')) resolve(true);
   }));
   assert.equal(await Promise.race([ready, closed]), true, log);
-  return async () => {
+  const stop = async () => {
     child.send('stop');
     assert.equal((await closed)[0], 0, log);
   };
+  return { pid: child.pid, stop };
 }
 
 test('both MCP transports expose the same local features and share task replay after restart', async t => {
@@ -102,7 +104,7 @@ test('both MCP transports expose the same local features and share task replay a
       notebookFetch: { identity: 'hidden-example' },
       result: { notebookId: 'example', artifacts: [{ filename: 'example.txt', path, sizeBytes: 4, mimeType: 'text/plain' }] } });
   } finally { db.close(); }
-  const stop = await serve(cleanup, env);
+  const { stop } = await serve(cleanup, env);
   if (process.platform === 'win32') {
     const isolated = { ...env };
     for (const key of Object.keys(isolated)) if (key.toUpperCase() === 'PATH') delete isolated[key];
@@ -172,7 +174,7 @@ test('both MCP transports expose the same local features and share task replay a
   assert.equal(JSON.parse(replies.get(101).result.content[0].text).recommendation, null);
   assert.equal(cli(env, ['tool', 'test.echo', 'off']).status, 0);
   await stop();
-  const shutdown = await serve(cleanup, env);
+  const { stop: shutdown } = await serve(cleanup, env);
   const restarted = await readConnection(join(home, 'connection.json'));
   assert.ok(!(await forward(restarted, list)).result.tools.some(t => t.name === 'test.echo'));
   const replay = await forward(restarted, call(10, 'test.echo', echo));
@@ -180,4 +182,38 @@ test('both MCP transports expose the same local features and share task replay a
   const blocked = await forward(restarted, call(11, 'test.echo', { ...echo, requestId: 'example-new' }));
   assert.ok(blocked.error || blocked.result.isError);
   await shutdown();
+});
+
+test('only an authenticated idle supervised instance pauses admission for its own installer', async t => {
+  const { env, cleanup } = await fixture(t);
+  async function service(supervised) {
+    const { pid, stop } = await serve(cleanup, env, supervised);
+    const { port, token } = await readConnection(join(env.GAM_HOME, 'connection.json'));
+    const url = 'http://127.0.0.1:' + port;
+    const post = (path, data, extra) => fetch(url + path, {
+      method: 'POST', body: JSON.stringify(data), redirect: 'error',
+      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', ...extra },
+    });
+    return { pid, stop, post, drain: (body = { pid }, extra) => post('/maintenance/drain', body, extra) };
+  }
+  const manual = await service(false);
+  assert.equal((await manual.drain()).status, 404);
+  await manual.stop();
+  const { pid, stop, post, drain } = await service(true);
+  assert.equal((await drain(undefined, { authorization: 'Bearer example' })).status, 401);
+  assert.equal((await drain(undefined, { origin: 'null' })).status, 403);
+  assert.equal((await drain({ pid: pid + 1 })).status, 409);
+  assert.equal((await drain({ pid, force: true })).status, 400);
+  const input = { tool: 'test.echo', input: { text: 'example', delayMs: 60000 } };
+  const task = await (await post('/tasks', input)).json();
+  assert.ok(task.id);
+  assert.equal((await drain()).status, 409);
+  assert.equal((await post('/tasks/' + task.id + '/cancel', {})).status, 200);
+  const result = await drain();
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), { drained: true, pid });
+  assert.equal((await drain()).status, 409);
+  assert.equal((await post('/tasks', input)).status, 503);
+  assert.equal((await post('/mcp', {})).status, 503);
+  await stop();
 });
