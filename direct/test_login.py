@@ -26,6 +26,18 @@ from vault import Failure, Vault, busy, digest
 
 
 class InputTests(unittest.TestCase):
+    def test_only_sqlite_warning_is_hidden(self):
+        result = unittest.mock.Mock(returncode=0, stdout="{}", stderr=(
+            "(node:1) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n"
+            "(Use `node --trace-warnings ...` to show where the warning was created)\n"
+            "(node:1) ExperimentalWarning: another feature\n"
+            "登记失败\n"))
+        with patch.object(login.subprocess, "run", return_value=result), patch.object(login, "say") as say:
+            login.complete(unittest.mock.Mock(account="fixture"), set())
+        self.assertEqual(say.call_args_list, [
+            unittest.mock.call("(node:1) ExperimentalWarning: another feature"),
+            unittest.mock.call("登记失败")])
+
     def test_windows_nul_is_not_console_input(self):
         with open(os.devnull) as source, patch.object(sys, "stdin", source):
             self.assertFalse(login.console_input())
@@ -145,6 +157,17 @@ class LoginTests(unittest.TestCase):
         with patch.object(sys, "argv", ["login.py", "--", *args]):
             return login.login()
 
+    def test_skipped_authorization_keeps_ai_window_open(self):
+        attempt = login.Attempt(self.vault)
+        with patch.dict(os.environ, GAM_LOGIN_WINDOW="1"), patch.object(login, "__name__", "__main__"):
+            with self.assertRaises(SystemExit) as result:
+                attempt.finish(["gemini", "aistudio"], {"gemini"}, {}, {"aistudio"})
+        self.assertEqual(result.exception.code, 2)
+        self.assertEqual(self.record()["code"], "OK")
+        self.assertTrue(self.console.getvalue().endswith(
+            "部分登录完成。\n已登录：Gemini\n待处理：AI Studio\n"
+            "请阅读 AI Studio 条款，同意后输入 yes。\n请重新运行 gmax login。\n"))
+
     def test_all_enabled_pools_share_one_browser(self):
         exe, folder = browser.browser_profile(self.vault, create=True)
         (folder / "Default").mkdir(parents=True)
@@ -155,7 +178,7 @@ class LoginTests(unittest.TestCase):
         self.completed.assert_called_once_with(unittest.mock.ANY, set(login.pools.LABELS))
         self.open.assert_not_called()
         self.assertNotIn("你要做的", self.console.getvalue())
-        self.assertIn("现在能用：Gemini、AI Mode、Flow、Flow Music、AI Studio", self.console.getvalue())
+        self.assertTrue(self.console.getvalue().endswith("登录完成。无需再操作。\n"))
         self.collect.assert_awaited_once()
         for check in [self.threads, self.balance, self.credits]:
             check.assert_called_once()
@@ -179,6 +202,10 @@ class LoginTests(unittest.TestCase):
 
         self.assertIn("用你想接入的、有 Google AI Pro 或 Ultra 订阅的 Google 账号", self.console.getvalue())
         self.assertIn("这个窗口别关，关掉 Chrome 后会自动继续", self.console.getvalue())
+        self.assertIn("正在核对登录和额度，请先别关这个窗口。", self.console.getvalue())
+        self.assertTrue(self.console.getvalue().endswith(
+            "部分登录完成。\n已登录：Gemini、AI Mode、Flow、Flow Music、Notebook\n"
+            "待处理：AI Studio\n请阅读 AI Studio 条款，同意后输入 yes。\n请重新运行 gmax login。\n"))
         self.assertEqual(self.open.call_args.args[-2:], (browser.GEMINI, flowmusic_session.PAGE))
 
     def test_only_music_needs_consent(self):
@@ -272,6 +299,8 @@ class LoginTests(unittest.TestCase):
         self.wait.side_effect = KeyboardInterrupt()
         self.assertFalse(self.invoke())
         self.assertIn("✗ Flow Music  未完成", self.console.getvalue())
+        self.assertTrue(self.console.getvalue().endswith(
+            "登录未完成。\n" + login.REASONS["INTERRUPTED"] + "\n请重新运行 gmax login。\n"))
         self.job.return_value.Close.assert_called_once()
         self.assertNotIn("请先完成 Google 登录", self.console.getvalue())
 

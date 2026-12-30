@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -6,7 +7,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { loginStatus } from '../src/login-status.js';
-import { printLoginStatus } from '../src/login-cli.js';
+import { finishWindow } from '../src/login-cli.js';
 import { loginTool } from '../src/login-tool.js';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -46,11 +47,6 @@ test('login opens only explicitly, status can be read afterwards without a brows
     ['verified', 'unknown', 'verified', 'authorizationRequired', 'configured', 'configured']);
   assert.match(row.pools.at(-1).example, /列出/);
   assert.doesNotMatch(JSON.stringify(row), /private detail|fixture|b{64}|@|就绪/);
-  const lines = [];
-  printLoginStatus(home, sample.id, true, line => lines.push(line));
-  assert.equal(lines.filter(line => line.includes(' · ')).length, 6);
-  assert.match(lines.join(' '), /AI Studio · 已配置.*Notebook · 已配置.*可以说「列出/);
-  assert.doesNotMatch(lines.join(' '), /private detail|fixture|b{64}|@|就绪/);
   assert.deepEqual(opened, ['personal']);
   save({ gemini: 'verified' }, 31 * 60_000);
   assert.equal(read().pools[0].state, 'configured');
@@ -161,4 +157,35 @@ test('passive empty notices preserve receipt restrictions and explicit refresh f
   assert.deepEqual(read(), ['unknown', 'unknown']);
   state = 'loginRequired';
   assert.deepEqual(read(), ['authorizationRequired', 'authorizationRequired']);
+});
+
+
+test('only a successful AI login counts down or closes on a keypress', async () => {
+  for (const [automatic, success, key, seconds] of [
+    [true, true, false, 30], [true, true, true, 1],
+    [true, false, false, 0], [false, true, false, 0], [false, false, false, 0],
+  ]) {
+    const input = new EventEmitter();
+    input.isTTY = true;
+    const actions = [];
+    input.resume = () => actions.push('keep');
+    input.pause = () => actions.push('close');
+    input.setRawMode = enabled => actions.push(enabled);
+    const lines = [];
+    let ticks = 0;
+    await finishWindow(success, {
+      automatic, input, write: line => lines.push(line),
+      wait: async ms => {
+        assert.equal(ms, 1000);
+        ticks++;
+        if (key) input.emit('data', Buffer.from('x'));
+      },
+    });
+    assert.equal(ticks, seconds);
+    assert.deepEqual(actions, seconds ? [true, 'close', false] : automatic ? ['keep'] : []);
+    assert.equal(lines.at(-1), seconds
+      ? '\r这个窗口可以关了。' + (key ? 30 : 1) + ' 秒后自动关闭，按任意键立即关闭。 '
+      : '这个窗口可以关了。\n');
+    assert.equal(input.listenerCount('data'), 0);
+  }
 });

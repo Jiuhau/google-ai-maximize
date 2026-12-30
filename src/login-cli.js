@@ -1,5 +1,5 @@
 import { createInterface } from 'node:readline/promises';
-import { loginStatus } from './login-status.js';
+import { setTimeout as delay } from 'node:timers/promises';
 import { acceptLoginHandoff, loginSelection, withLoginLock } from './login-tool.js';
 import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -10,21 +10,48 @@ import { readConnection, forward } from './stdio.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
-export function printLoginStatus(home, accountId, success, say = console.log) {
-  const { accounts, next } = loginStatus({ home }, accountId);
-  if (!accounts.length && success) say(next);
-  for (const row of accounts) {
-    if (!success && !row.checkedAt) continue;
-    say('六池登录状态（本机账号 ' + row.accountId + '）');
-    for (const pool of row.pools) {
-      say(pool.label + ' · ' + pool.status + '  ' + pool.next);
-      if (pool.example) say('  可以说「' + pool.example + '」');
+export async function finishWindow(success, {
+  automatic, input = process.stdin, write = process.stdout.write.bind(process.stdout), wait = delay,
+}) {
+  if (!automatic || !success) {
+    write('这个窗口可以关了。\n');
+    // Keep the dedicated console alive after releasing the maintenance lock.
+    if (automatic && input.isTTY) input.resume();
+    return;
+  }
+  const stop = new AbortController();
+  const close = () => stop.abort();
+  input.setRawMode(true);
+  input.once('data', close);
+  try {
+    for (let seconds = 30; seconds > 0 && !stop.signal.aborted; seconds--) {
+      write('\r这个窗口可以关了。' + seconds + ' 秒后自动关闭，按任意键立即关闭。 ');
+      await wait(1000, undefined, { signal: stop.signal });
     }
-    say(next);
+  } catch (error) {
+    if (error.name !== 'AbortError') throw error;
+  } finally {
+    input.off('data', close);
+    input.pause();
+    input.setRawMode(false);
   }
 }
 
 export async function runLogin(args) {
+  const automatic = process.env.GAM_LOGIN_WINDOW === '1';
+  let success;
+  try {
+    success = await login(args);
+  } catch (error) {
+    console.error('登录未完成。' + (error.cliHint ?? error.message ?? String(error)));
+    console.error('请重新运行 gmax login。');
+    process.exitCode = 1;
+    success = false;
+  }
+  if (success !== undefined) await finishWindow(success, { automatic });
+}
+
+async function login(args) {
   const interactive = process.stdin.isTTY && process.stdout.isTTY && process.stderr.isTTY;
   if (args.length > 1) {
     throw Error('用法为 gmax login 或 gmax login 本机账号名。密码和验证码只填在 Google 页面上。');
@@ -60,12 +87,10 @@ async function runLocked(home, args, interactive) {
     const result = spawnSync(join(root, 'direct', '.venv', 'Scripts', 'python.exe'),
       ['-I', join(root, 'direct', 'login.py'), '--', accountId], { cwd: root, env, stdio: 'inherit' });
     if (result.error) throw Error('登录组件未安装，请在项目目录运行 .\\install.cmd。');
-    process.exitCode = result.status ?? 1;
-    if (result.status === 0 || result.status === 1) {
-      try { printLoginStatus(home, accountId, result.status === 0); }
-      catch { console.log('暂时无法读取六池状态，请检查本机数据目录权限。'); }
-    }
-    return;
+    if (![0, 1, 2].includes(result.status)) throw Error('登录程序中断，请检查本机安装。');
+    // A skipped authorization can leave a successful receipt but needs manual follow-up.
+    process.exitCode = result.status;
+    return result.status === 0;
   }
   if (process.env.GAM_LOGIN_WINDOW) throw Error('没有可用的交互终端，请在本机普通终端运行 gmax login。');
   // Ask the limited, interactive logon task to create the console even if the caller is elevated.
