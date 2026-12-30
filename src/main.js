@@ -206,7 +206,7 @@ try {
   const args = process.argv.slice(2);
   if (args[0] === 'serve') {
     await serve();
-  } else if (['accounts', 'doctor', 'alias'].includes(args[0])) {
+  } else if (['accounts', 'doctor', 'alias', 'login'].includes(args[0])) {
     // Node 24 emits this warning at the first SQLite import, including transitive imports.
     const emit = process.emitWarning;
     process.emitWarning = function (warning, type, ...rest) {

@@ -169,6 +169,7 @@ class Attempt:
 
     def finish(self, enabled, ready, details, skipped):
         registered = []
+        pending = []
         hints = []
         for name in enabled:
             label = pools.ALL_LABELS[name]
@@ -176,7 +177,9 @@ class Attempt:
                 if None not in self.errors:
                     self.results[name] = "configured"
                     registered.append(label)
-                    say("– Notebook  已配置，沿用已启用的直连账号，尚未核对用量")
+                    say("✓ Notebook  已登录，首次使用时再检查")
+                else:
+                    say("✗ Notebook  未完成")
                 continue
             info = details.get(name, {})
             ok = name in ready and name not in self.errors and None not in self.errors
@@ -186,22 +189,24 @@ class Attempt:
             if name in skipped:
                 self.results[name] = "authorizationRequired"
                 say(f"– {label}  已跳过")
+                pending.append(label)
             elif ok and not problem:
                 registered.append(label)
                 if name == "aistudio":
                     self.results[name] = "configured"
-                    say(f"– {label}  已配置，未检查生成权限")
+                    say(f"✓ {label}  已登录，首次使用时再检查")
                 elif not info.get("tools"):
                     self.results[name] = "unknown"
-                    say(f"✓ {label}  登录已核，工具状态不明")
+                    say(f"✓ {label}  已登录，首次使用时再检查")
                 else:
                     self.results[name] = "verified"
-                    say(f"✓ {label}  登录已实核  {info.get('allowance', '')}")
+                    say(f"✓ {label}  登录成功")
             else:
                 code = self.errors.get(name, self.errors.get(None, (None, None)))[1]
                 self.results[name] = ("authorizationRequired" if code in ("LOGIN_REQUIRED", "CONSENT_REQUIRED")
                                       else "unknown")
                 say(f"✗ {label}  " + ("暂不可用" if problem or name in self.errors else "未完成"))
+                pending.append(label)
                 if problem:
                     hints.append(label + "：" + problem)
         if None in self.errors:
@@ -213,18 +218,35 @@ class Attempt:
             self.record(code, reason, final=True)
             hints.extend((pools.LABELS[key] + "：" if key else "") + message
                          for key, (_, _, message) in self.errors.items())
-            hints.append("重试请运行 " + retry_command(self.vault))
         else:
             self.stage = "完成"
             self.record("OK", "登录流程已完成，各池请分别核对。", final=True)
-        if not enabled and not self.errors:
-            hints.append("账号或额度池已停用，原开关保持不变。")
+        say("")
+        if not registered:
+            say("登录未完成。")
+            if not enabled and not self.errors:
+                hints.append("账号或额度池已停用。请先启用。")
+        elif pending or self.errors:
+            say("部分登录完成。")
+            say("已登录：" + "、".join(registered))
+            if pending:
+                say("待处理：" + "、".join(pending))
+        else:
+            say("登录完成。无需再操作。")
+            return True
+        for hint in hints:
+            say(hint)
         if skipped:
-            hints.append("已跳过：" + "、".join(pools.LABELS[n] for n in enabled if n in skipped))
-        title = "登录未完成" if None in self.errors else "登录完成"
-        if registered:
-            say("可以问 AI「帮我查哪些池现在能用：" + "、".join(registered) + "」")
-        frame(title, *hints, "回到 AI 客户端说「查登录状态和六个额度池」。")
+            if "aistudio" in skipped:
+                say("请阅读 AI Studio 条款，同意后输入 yes。")
+            if "flowmusic" in skipped:
+                say("请在 Flow Music 用同一 Google 账号登录并授权。")
+        if not hints and not skipped:
+            say("未能确认登录状态。请检查网络。")
+        say("请重新运行 " + retry_command(self.vault) + "。")
+        # Keep the login result and stored receipt independent of window retention.
+        if not self.errors and __name__ == "__main__" and os.environ.get("GAM_LOGIN_WINDOW") == "1":
+            sys.exit(2)
         return not self.errors
 
 
@@ -261,9 +283,19 @@ async def verify(state):
 
 def complete(vault, ready):
     script = Path(__file__).resolve().parent.parent / "src" / "finish-login.js"
-    result = subprocess.run(["node.exe", "--disable-warning=ExperimentalWarning", str(script),
+    result = subprocess.run(["node.exe", str(script),
                              vault.account, *sorted(ready)], stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8")
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace")
+    # Only drop the SQLite warning and its immediately following trace hint.
+    sqlite_warning = "ExperimentalWarning: SQLite is an experimental feature and might change at any time"
+    skip_hint = False
+    for line in result.stderr.splitlines():
+        if skip_hint and line.startswith("(Use ") and "--trace-warnings" in line:
+            skip_hint = False
+            continue
+        skip_hint = line.startswith("(node:") and line.endswith(sqlite_warning)
+        if not skip_hint:
+            say(line)
     if result.returncode:
         raise Failure("ENROLL_FAILED", "")
     return json.loads(result.stdout)
@@ -360,7 +392,7 @@ def enroll(vault, registered, enabled):
                 if music:
                     pages.append(pools.music.PAGE)
                 browser.interactive_login(vault, *pages)
-                say("正在核对登录和额度……")
+                say("正在核对登录和额度，请先别关这个窗口。")
                 check(silent=False, music_only=only)
             if address and address != previous:
                 say("已确认：" + account_line(vault, address))
@@ -449,6 +481,7 @@ def login_locked(home, args):
         if not account and len(registered) > 1:
             say("已登记的账号：" + "、".join(Vault(name).account for name in registered))
             say("请指定要登录的账号，例如 gmax login " + next(iter(registered)))
+            say("登录未完成。请选择账号后重试。")
             return False
         vault = Vault(account or next(iter(registered), "personal"))
         vault.display_name = os.environ.pop("GAM_LOGIN_NAME", None)
@@ -490,6 +523,6 @@ if __name__ == "__main__":
     try:
         sys.exit(0 if login() else 1)
     except Failure as exc:
-        sys.exit(exc.error["message"])
+        sys.exit("登录未完成。" + exc.error["message"] + "\n请重新运行 gmax login。")
     except (Exception, KeyboardInterrupt):
         sys.exit("登录未完成，请检查本机账号配置和数据目录权限后重新运行。")

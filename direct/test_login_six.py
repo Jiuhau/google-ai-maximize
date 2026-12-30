@@ -23,7 +23,7 @@ class LoginSummary(unittest.TestCase):
         fake.threads.assert_not_called()
         fake.balance.assert_not_called()
         fake.music.assert_not_called()
-        self.assertIn("Notebook  已配置", fake.console.getvalue())
+        self.assertIn("Notebook  已登录，首次使用时再检查", fake.console.getvalue())
         self.assertNotIn("已实核", fake.console.getvalue())
 
     def test_browser_receipt_read_in_new_process(self):

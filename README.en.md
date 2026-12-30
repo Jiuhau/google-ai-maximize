@@ -72,7 +72,7 @@ Run `gmax login` in a new PowerShell or CMD window, or explicitly request Google
 
 4. Keep the login terminal open and close the dedicated Chrome window to continue. Closing the terminal early also closes the browser it launched. Run `gmax login` again to restart.
 
-5. If AI Studio presents terms, read them and enter `yes` to accept or press Enter to skip. Check each pool’s status and next steps. New direct accounts automatically enable eligible services. Existing legacy accounts retain their scope.
+5. If AI Studio presents terms, read them and enter `yes` to accept or press Enter to skip. Check each pool’s status and next steps. New direct accounts automatically enable eligible services. Existing legacy accounts retain their scope. After full success, the window opened by the AI client closes in 30 seconds or immediately on any keypress. It stays open on partial success or failure. A manual login returns to your command prompt.
 
 ### Multiple accounts
 
