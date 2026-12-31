@@ -1,6 +1,6 @@
 // Keeps the service of this checkout running for the logon task made by register.ps1, or for
-// the launch agent made by register.sh. See docs/release-direct.md. Stop it with rollback.ps1
-// or rollback.sh.
+// the launch agent made by launchd.mjs. See docs/release-direct.md. Stop it with rollback.ps1
+// or `launchd.mjs unregister`.
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, closeSync, mkdirSync, openSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';

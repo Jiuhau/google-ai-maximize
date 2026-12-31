@@ -6,7 +6,7 @@
 
 ### Added
 
-- macOS 支持：`./install.sh` 安装和更新，launchd 自启，`gmax` 命令，Claude Code、Codex 和 Cursor 的 MCP 登记，凭据用登录钥匙串里的密钥加密。可用 Gemini、Notebook 和 Flow Music，AI Studio、AI Mode 和 Flow 仍只在 Windows 上可用。真实账号尚未在 macOS 验收，见 [macOS 说明](docs/macos.md)。
+- macOS 支持：`./install.sh` 安装和更新，launchd 自启，`gmax` 命令，Claude Code、Codex 和 Cursor 的 MCP 登记，凭据用登录钥匙串里的密钥加密。可用 Gemini、Notebook 和 Flow Music，AI Studio、AI Mode 和 Flow 仍只在 Windows 上可用。真实账号验收过的项目见 [macOS 说明](docs/macos.md)。
 - Windows 安装器支持服务自启、MCP 客户端登记和 `gmax` 命令行。内置使用指南、本机回显和连接诊断。
 - 支持专用 Chrome 登录、多账号选择、工具和额度池开关、额度查询及本机用量记录。
 - Gemini 支持对话、搜索、文件分析、深度调研、画布、学习材料和多媒体生成。多步任务和计划提醒需本人授权。

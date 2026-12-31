@@ -48,12 +48,12 @@ export function failureCode(text) {
   return text.length <= 600 && declines.some(pattern => pattern.test(start)) ? 'REFUSED' : 'NO_DELIVERABLE';
 }
 
-// Gemini's own words as they may appear in an error message: one line, cut short, and
-// without links, addresses, local paths or Google's IDs.
-// Local paths as macOS writes them. Windows keeps to its own form above.
+// Local paths as macOS writes them. Windows keeps to its own form in quoted().
 const posixPath = process.platform === 'win32' ? /(?!)/g
   : /(?<![\w.:/])\/(?:Users|home|private|var|tmp|Volumes|Applications|Library|opt)\/[^\s，。！？"'<>]+/g;
 
+// Gemini's own words as they may appear in an error message: one line, cut short, and
+// without links, addresses, local paths or Google's IDs.
 export function quoted(text) {
   if (typeof text !== 'string') return '';
   return text

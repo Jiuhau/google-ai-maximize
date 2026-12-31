@@ -9,7 +9,7 @@ import { installer, setupScript, windows } from './platform.js';
 
 const source = resolve(fileURLToPath(new URL('..', import.meta.url)));
 
-// The installer's own script of that name: setup.ps1 on Windows, setup.sh elsewhere.
+// The installer's own script of that name: setup.ps1 on Windows, setup-mac.mjs elsewhere.
 function powershell(root, script, args = []) {
   const [program, argv] = windows
     ? [join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
