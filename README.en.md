@@ -2,9 +2,9 @@
 
 # Google AI Maximize
 
-Use your Google AI Pro or Ultra subscription from AI clients and the command line through a local Windows service.
+Use your Google AI Pro or Ultra subscription from AI clients and the command line through a local service on Windows or macOS.
 
-[![MIT License](https://img.shields.io/badge/license-MIT-blue)](LICENSE) ![Windows](https://img.shields.io/badge/platform-Windows-0078D4) ![MCP](https://img.shields.io/badge/protocol-MCP-555555)
+[![MIT License](https://img.shields.io/badge/license-MIT-blue)](LICENSE) ![Windows](https://img.shields.io/badge/platform-Windows-0078D4) ![macOS](https://img.shields.io/badge/platform-macOS-555555) ![MCP](https://img.shields.io/badge/protocol-MCP-555555)
 
 <a href="README.md">简体中文</a> · <strong>English</strong> · <a href="README.ja.md">日本語</a>
 
@@ -40,6 +40,8 @@ irm https://raw.githubusercontent.com/Jiuhau/google-ai-maximize/main/install.ps1
 ```
 
 With a local checkout, run `.\install.cmd` from the repository root. The default installation directory is `%LOCALAPPDATA%\Programs\GoogleAI-Maximize`. Set `GAM_INSTALL_DIR` before installation to override it. Before updating, wait for tasks and background retrieval to finish and follow the [update guide](docs/release-direct.md).
+
+On macOS, run `./install.sh` from the repository root. It uses Homebrew for missing software, and the Gemini, Notebook and Flow Music pools are available. See the [macOS notes](docs/macos.md) for installation, differences from Windows and what has been verified.
 
 The installer starts the local service, enables startup at Windows sign-in, adds `gmax` to the user PATH and registers missing MCP entries for detected installations of Claude Code, Codex and Cursor. For other clients, see [client setup](docs/stdio.md).
 
@@ -217,11 +219,11 @@ Notebook reuses enabled direct accounts.
 
 ## Security and privacy
 
-For personal use on your own Windows computer. Grant access only to trusted local clients.
+For personal use on your own Windows or macOS computer. Grant access only to trusted local clients.
 
 - The project collects no telemetry and sends no credentials or cookies to project servers. Google receives requests and selected files and may retain conversations.
 
-- Direct accounts use separate Chrome profiles. Windows DPAPI encrypts credentials for the current user. Moving the directory or changing users may prevent decryption.
+- Direct accounts use separate Chrome profiles. Windows DPAPI encrypts credentials for the current user. On macOS they are encrypted with a key kept in the login keychain. Moving the directory or changing users may prevent decryption.
 
 - AI Studio, AI Mode and Flow use web automation, which can lead to account restrictions. Direct Gemini web access depends on the separately installed Gemini-API (AGPL-3.0). Website changes may affect availability.
 
@@ -233,7 +235,7 @@ The service, CLI, login, account management, stdio bridge and startup script sha
 
 1. Use `GAM_HOME` when set. For custom or isolated setups, use the same value in the service, terminal and client.
 
-2. The default is `%LOCALAPPDATA%\Google AI Maximize Direct`. It takes priority when both directories contain accounts.
+2. The default is `%LOCALAPPDATA%\Google AI Maximize Direct`, or `~/Library/Application Support/Google AI Maximize Direct` on macOS. It takes priority when both directories contain accounts.
 
 3. If the default has neither `accounts.json` nor a `direct` folder and the legacy directory `%LOCALAPPDATA%\Google AI Maximize` contains accounts, keep using the legacy directory.
 

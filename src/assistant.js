@@ -3,6 +3,7 @@ import { localNames } from './account-names.js';
 import { loginMessage, loginStatus } from './login-status.js';
 import { recovery, toolLimits } from './assistant-help.js';
 import { example, recommend, routes } from './assistant-routes.js';
+import { samplePath } from './platform.js';
 
 const pools = ['gemini', 'aistudio', 'aimode', 'flowmusic', 'flow', 'notebook'];
 const schema = z.strictObject({
@@ -83,7 +84,7 @@ const samples = {
   'gemini.learning': [{ operation: 'quiz', prompt: '植物分类', requestId: 'example-replace-once' }],
   'gemini.agent': [{ operation: 'status', agentId: 'example-agent' }],
   'gemini.schedule': [{ operation: 'list', accountId: 'example' }],
-  'aistudio.transcribe': [{ file: 'C:/example/audio.wav', requestId: 'example-replace-once' }],
+  'aistudio.transcribe': [{ file: samplePath('C:/example/audio.wav'), requestId: 'example-replace-once' }],
   'flow.upscale': [{ ...piece, maxCredits: 0 }],
   'flow.edit': [{ ...piece, prompt: '调整光线', maxCredits: 10 }],
   'flow.extend': [{ ...piece, prompt: '抬高镜头', durationSeconds: 3, maxCredits: 9 }],

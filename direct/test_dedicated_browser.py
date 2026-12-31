@@ -106,7 +106,7 @@ class BrowserTests(unittest.TestCase):
     def test_windows_job_closes_only_its_own_child(self):
         import subprocess
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
-                                 creationflags=subprocess.CREATE_NO_WINDOW)
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         job = browser.browser_job()
         try:
             try:

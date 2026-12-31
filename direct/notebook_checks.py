@@ -4,9 +4,11 @@ import asyncio
 import hashlib
 import ipaddress
 import math
+import ntpath
 import os
 import re
 import socket
+import stat
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -150,22 +152,18 @@ async def public_url(value):
 
 @contextmanager
 def staged_file(request):
-    import win32file
-
     stage = Path(field(request.get("stagingDir")))
     name = field(request.get("filename"))
     ext = attachments.extension_of(name)
     root = data_root() / "staging"
     if (stage.parent != root or not re.fullmatch(r"[a-fA-F0-9-]{36}", stage.name)
-            or stage.resolve(strict=True) != stage or os.path.isreserved(name)
+            or stage.resolve(strict=True) != stage or ntpath.isreserved(name)
             or ext not in ("txt", "pdf")):
         raise invalid()
     path = stage / name
     if path.resolve(strict=True) != path or not path.is_file():
         raise invalid()
-    # Keep writers and deleters out until the SDK finishes streaming this file.
-    handle = win32file.CreateFile(str(path), win32file.GENERIC_READ, win32file.FILE_SHARE_READ,
-                                  None, win32file.OPEN_EXISTING, 0, None)
+    handle = hold_for_reading(path)
     try:
         info = path.stat()
         if info.st_nlink != 1 or not 0 < info.st_size <= 10 * 1024 * 1024:
@@ -184,6 +182,43 @@ def staged_file(request):
         yield path, attachments.TYPES[ext]
     finally:
         handle.Close()
+
+
+class _Held:
+    def __init__(self, fd):
+        self.fd = fd
+
+    def Close(self):
+        os.close(self.fd)
+
+
+def hold_for_reading(path):
+    """Keep writers and deleters out until the SDK finishes streaming this file.
+
+    Windows refuses them outright. Elsewhere nothing can: the file sits in a directory made for
+    this one request, open to this user only, and what is held here is at least the very file
+    that was checked, never one a link leads to.
+    """
+    if os.name == "nt":
+        import win32file
+        return win32file.CreateFile(str(path), win32file.GENERIC_READ, win32file.FILE_SHARE_READ,
+                                    None, win32file.OPEN_EXISTING, 0, None)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        raise invalid() from None
+    try:
+        import fcntl
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise invalid()
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        raise invalid() from None
+    except BaseException:
+        os.close(fd)
+        raise
+    return _Held(fd)
 
 
 def unknown_quota():

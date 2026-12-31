@@ -11,7 +11,7 @@ npm ci --offline --ignore-scripts --no-audit --no-fund
 npm test -- test/echo.test.js
 ```
 
-第二条命令通过仓库的 `npm test` 调用 Node.js 测试运行器，只跑本机回显测试。它用模拟写入检查输入校验、延时、取消和错误处理，无需打开浏览器或登录。改动其他模块时，请把测试路径换成对应的测试文件，并在 PR 中列出实际运行的命令和结果。文档改动请核对链接、命令和示例。
+第二条命令通过仓库的 `npm test` 调用 Node.js 测试运行器，只跑本机回显测试。`npm test` 会预先加载 `scripts/env-for-tests.mjs`，macOS 上直接用 `node --test` 时请加 `--import ./scripts/env-for-tests.mjs`，原因见 [macOS 说明](docs/macos.md#开发与测试)。它用模拟写入检查输入校验、延时、取消和错误处理，无需打开浏览器或登录。改动其他模块时，请把测试路径换成对应的测试文件，并在 PR 中列出实际运行的命令和结果。文档改动请核对链接、命令和示例。
 
 ## 提交 PR
 

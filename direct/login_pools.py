@@ -2,8 +2,10 @@
 
 import asyncio
 import json
+import os
 import re
 import sqlite3
+import sys
 from contextlib import closing
 
 import dedicated_browser as browser
@@ -14,6 +16,13 @@ from vault import Failure, digest, login_required
 LABELS = {"gemini": "Gemini", "aimode": "AI Mode", "flow": "Flow",
           "flowmusic": "Flow Music", "aistudio": "AI Studio"}
 ALL_LABELS = {**LABELS, "notebook": "Notebook"}
+# Their pages are worked through Windows UI Automation (aistudio.py). Same list and same switch
+# as src/platform.js.
+WINDOWS_ONLY = ("aimode", "flow", "aistudio")
+
+
+def supported(name):
+    return sys.platform == "win32" or name not in WINDOWS_ONLY or os.environ.get("GAM_ALL_POOLS") == "1"
 
 
 def config(home, name):
@@ -40,6 +49,8 @@ def enabled(home, account, registered):
     pools = []
     for name in ALL_LABELS:
         if name in off or (home / (name + ".off")).exists():
+            continue
+        if not supported(name):
             continue
         if name not in ("gemini", "notebook") and registered and name not in registered.get("automatic", {}).get("pendingPools", []):
             data = config(home, name)

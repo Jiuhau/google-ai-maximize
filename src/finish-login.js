@@ -10,6 +10,7 @@ import { aiModeAccounts, setAiModeAccounts } from './aimode-accounts.js';
 import { flowAccounts, setFlowAccounts } from './flow-accounts.js';
 import { flowMusicAccounts, setFlowMusicAccounts } from './flowmusic-accounts.js';
 import { studioAccounts, setStudioAccounts } from './aistudio-accounts.js';
+import { poolSupported } from './platform.js';
 
 const pools = {
   aimode: [aiModeAccounts, setAiModeAccounts, 'AI Mode', 'Google 搜索额度，不显示余额', ['search']],
@@ -37,7 +38,7 @@ export async function finishLogin(home, id, ready, directProvider, say = console
   function activatePools(pending) {
     const opened = [];
     for (const [name, [list, set, label, allowance, tools]] of Object.entries(pools)) {
-      if (!ready.includes(name) || !on(name) || existsSync(join(home, name + '.off'))) continue;
+      if (!ready.includes(name) || !on(name) || !poolSupported(name) || existsSync(join(home, name + '.off'))) continue;
       const ids = list(home);
       if (!ids.includes(id)) {
         if (!pending.includes(name)) continue;

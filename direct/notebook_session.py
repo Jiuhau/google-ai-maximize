@@ -124,7 +124,7 @@ def _bound_state(vault, expected_identity):
 
 
 async def credentials(vault, no_browser, expected_identity=None):
-    # Only the dedicated profile can populate this account-bound, DPAPI-encrypted
+    # Only the dedicated profile can populate this account-bound, sealed (seal.py)
     # snapshot. Quota always comes from the server, including in noBrowser mode.
     path = vault.path.with_suffix(".notebook.dpapi")
     if no_browser:

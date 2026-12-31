@@ -6,6 +6,7 @@ import contextlib
 import getpass
 import json
 import os
+import sqlite3
 import sys
 import stat
 import subprocess
@@ -94,10 +95,10 @@ def instructions(vault, address, title, music, music_only, *, switch=False):
         steps = ["在 Gemini 登录 Google，密码和验证码只填在 Google 页面。"]
         if music:
             steps.append("要用音乐，切到 Flow Music 点「用 Google 登录」并选同一个号。")
-    steps.append(f"看到登录成功后，关闭整个专用 {title} 窗口。")
+    steps.append(f"看到登录成功后，{browser.closing_step(f'专用 {title} ')}。")
     frame(account_line(vault, address), "你要做的" + ("（Google 已登录，只差 Flow Music）" if music_only else ""),
           *(f"{i}. {step}" for i, step in enumerate(steps, 1)),
-          f"这个窗口别关，关掉 {title} 后会自动继续")
+          f"这个窗口别关，{browser.closing_note(title)}")
     if music:
         say("领取音乐积分需要你同意查看 Google One 会员及福利状态。")
 
@@ -283,7 +284,9 @@ async def verify(state):
 
 def complete(vault, ready):
     script = Path(__file__).resolve().parent.parent / "src" / "finish-login.js"
-    result = subprocess.run(["node.exe", str(script),
+    # The Node.js that runs the service, when the launcher named it: a PATH may hold an older one.
+    node = os.environ.get("GAM_NODE") or ("node.exe" if os.name == "nt" else "node")
+    result = subprocess.run([node, str(script),
                              vault.account, *sorted(ready)], stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace")
     # Only drop the SQLite warning and its immediately following trace hint.
@@ -385,7 +388,7 @@ def enroll(vault, registered, enabled):
             if action in ("google", "music", "switch_music"):
                 only = action != "google"
                 music = "flowmusic" in enabled
-                title = "Chrome" if exe.name.lower() == "chrome.exe" else "Edge"
+                title = "Chrome" if "chrome" in exe.name.lower() else "Edge"
                 attempt.step("Flow Music 登录" if only else "Google 登录")
                 instructions(vault, address or previous, title, music, only, switch=action == "switch_music")
                 pages = [] if only else [browser.GEMINI]
@@ -417,6 +420,8 @@ def enroll(vault, registered, enabled):
 
 def console_input():
     """Windows reports NUL as a TTY too. Require a real console input handle."""
+    if os.name != "nt":
+        return sys.stdin.isatty()
     import ctypes
     import msvcrt
     from ctypes import wintypes
@@ -431,7 +436,7 @@ def console_input():
 @contextlib.contextmanager
 def login_lock(home):
     # Windows CRT read handles can coexist, but conflict with the updater's FileShare.None.
-    fd = None
+    fd = hold = None
     try:
         try:
             if not home.is_absolute():
@@ -444,10 +449,18 @@ def login_lock(home):
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_size or info.st_nlink != 1:
                 raise ValueError
-        except (OSError, ValueError):
+            if os.name != "nt":
+                # No file can be kept from others here. A read transaction beside the lock file
+                # says the same to the updater: see withLoginLock in src/login-tool.js.
+                hold = sqlite3.connect(home / "mcp-maintenance.sqlite", timeout=0, isolation_level=None)
+                hold.execute("BEGIN")
+                hold.execute("SELECT count(*) FROM sqlite_master").fetchall()
+        except (OSError, ValueError, sqlite3.Error):
             raise Failure("MAINTENANCE", "服务维护中或无法安全取得登录锁，请稍后再试。") from None
         yield
     finally:
+        if hold is not None:
+            hold.close()
         if fd is not None:
             os.close(fd)
 
@@ -473,9 +486,13 @@ def login():
 
 def login_locked(home, args):
     if not args.check and not args.configure_existing:
-        import ctypes
         if sys.__stdout__.isatty():
-            ctypes.windll.kernel32.SetConsoleTitleW("Google AI Maximize 登录")
+            if os.name == "nt":
+                import ctypes
+                ctypes.windll.kernel32.SetConsoleTitleW("Google AI Maximize 登录")
+            else:
+                sys.__stdout__.write("\033]0;Google AI Maximize 登录\007")
+                sys.__stdout__.flush()
         registered = pools.accounts(home)
         account = args.alias or args.account or ("personal" if args.personal else None)
         if not account and len(registered) > 1:

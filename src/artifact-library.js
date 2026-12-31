@@ -8,6 +8,7 @@ import { boundedRead, identify } from './gemini/assets.js';
 import { inspectMp3, wav } from './gemini/features/media-bytes.js';
 import { secretContent, sensitivePath } from './gemini/sensitive.js';
 import { verifiedImage } from './task-images.js';
+import { systemPath } from './platform.js';
 
 export const taskId = z.string().regex(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
 export const exportSchema = z.strictObject({
@@ -151,6 +152,7 @@ export function assertExportDirectory(home, directory) {
 }
 
 function target(home, dir) {
+  dir = systemPath(dir);
   if (!home || !path.isAbsolute(home) || !path.isAbsolute(dir) || /^[\\/]{2}/.test(dir)
       || process.platform === 'win32' && !/^[a-z]:[\\/]/i.test(dir)) invalid();
   const root = path.parse(dir).root;

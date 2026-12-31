@@ -3,6 +3,7 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loginTime, sessionChecked } from './login-status.js';
+import { venvPython } from './platform.js';
 
 const names = { notebook: 'Notebook', gemini: 'Gemini', flow: 'Flow', flowmusic: 'Flow Music', aimode: 'AI Mode', aistudio: 'AI Studio' };
 const period = 15 * 60_000;
@@ -36,7 +37,7 @@ export function loginNotices(home, accountId) {
 async function probe(home, accountId, pools, signal) {
   const { environmentKeys } = await import('./gemini/direct.js');
   const root = fileURLToPath(new URL('../', import.meta.url));
-  const python = process.env.GAM_DIRECT_PYTHON || join(root, 'direct', '.venv', 'Scripts', 'python.exe');
+  const python = process.env.GAM_DIRECT_PYTHON || venvPython(root);
   return new Promise(resolveProbe => {
     const child = execFile(python, ['-I', '-B', join(root, 'direct', 'login_watch.py')], {
       cwd: root, signal, windowsHide: true, timeout: 50_000, maxBuffer: 4096,

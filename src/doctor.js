@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { clients, findCommand, handshake, root } from './setup-clients.js';
+import { clients, findCommand, gmaxCommand, handshake, root } from './setup-clients.js';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
 import { aiModeStatus } from './aimode-accounts.js';
@@ -14,6 +14,7 @@ import { definitions } from './gemini/contracts.js';
 import { readConnection } from './stdio.js';
 import { loginNotices } from './login-watch.js';
 import { localLoginState } from './login-status.js';
+import { chromeInstalled, installerFix, mac, poolSupported, setupScript, venvPython, windows } from './platform.js';
 
 export function localAccountStatus(home) {
   const { accounts } = accountReader(home, definitions)();
@@ -65,23 +66,21 @@ const pools = [
 ];
 
 export async function diagnose(home, { ping = heartbeat, env = process.env,
-  python = new URL('../direct/.venv/Scripts/python.exe', import.meta.url) } = {}) {
-  const notes = ['Windows 本机诊断（不访问 Google，登录和额度以本机记录为准）'];
+  python = venvPython(root) } = {}) {
+  const notes = [(mac ? 'macOS' : 'Windows') + ' 本机诊断（不访问 Google，登录和额度以本机记录为准）'];
   const [major, minor] = process.versions.node.split('.').map(Number);
   const supported = major > 24 || major === 24 && minor >= 14;
   notes.push('Node.js ' + process.versions.node + (supported ? ' 符合版本要求' : ' 请升级至 24.14 或以上'));
-  const chrome = [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA]
-    .some(base => base && existsSync(join(base, 'Google', 'Chrome', 'Application', 'chrome.exe')));
+  const chrome = chromeInstalled(env);
   notes.push(chrome ? '已找到 Chrome' : '默认位置未找到 Chrome。');
   const exe = python instanceof URL ? fileURLToPath(python) : python;
-  const missing = ['node.exe', 'npm.cmd', 'uv.exe'].filter(name => !findCommand(env, [name]));
+  const missing = (windows ? ['node.exe', 'npm.cmd', 'uv.exe'] : ['node', 'npm', 'uv']).filter(name => !findCommand(env, [name]));
   if (missing.length) notes.push('当前 PATH 未找到 ' + missing.join('、') + '。');
   const component = existsSync(exe) && spawnSync(exe, ['-I', '-B', '-c',
     'import sys,tomllib;sys.exit(sys.version_info[:2] != (3,13))'],
     { env, windowsHide: true, timeout: 4000 }).status === 0;
   notes.push(component ? '登录组件已找到' : '缺少登录组件。');
-  const command = findCommand(env, ['gmax.exe', 'gmax.bat', 'gmax.cmd']);
-  const onPath = command?.toLowerCase() === join(root, 'bin', 'gmax.cmd').toLowerCase();
+  const { command, onPath } = gmaxCommand(env);
   if (!onPath) notes.push(command ? 'gmax 指向其他程序。' : '当前 PATH 未找到 gmax。');
   let online = false;
   try {
@@ -119,6 +118,10 @@ export async function diagnose(home, { ping = heartbeat, env = process.env,
   const enabled = id => direct.some(row => row.id === id && row.enabled);
   const settings = await switches(home);
   for (const [id, label, status] of pools) {
+    if (!poolSupported(id)) {
+      notes.push(label + ' · 这台电脑的系统暂不支持');
+      continue;
+    }
     const off = settings?.get(id) === false || existsSync(join(home, id + '.off'));
     const toggle = off ? '关闭' : settings ? '开启' : '开关未知';
     let availability = '可用性未知';
@@ -146,7 +149,7 @@ export async function diagnose(home, { ping = heartbeat, env = process.env,
     notes.push(label + ' · ' + toggle + ' · ' + availability);
   }
   const problem = rows.find(row => row.state === 'stale') ?? rows.find(row => row.state === 'missing');
-  const fix = target => onPath ? 'gmax doctor --fix ' + target : '在安装目录运行 .\\install.cmd -Fix ' + target;
+  const fix = target => onPath ? 'gmax doctor --fix ' + target : '在安装目录运行 ' + installerFix(target);
   let next;
   if (command && !onPath) next = '请先检查 PATH 中冲突的 gmax 命令。';
   else if (missing.length || !supported || !chrome || !component || !onPath || rows.some(row => row.state === 'unavailable')) next = fix('environment');
@@ -166,8 +169,11 @@ export async function diagnose(home, { ping = heartbeat, env = process.env,
 
 export async function repair(home, target, { run = spawnSync } = {}) {
   if (!['service', 'environment', 'claude', 'codex', 'cursor'].includes(target)) throw Error('未知修复目标。');
-  const result = run(join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(root, 'scripts', 'setup.ps1'), '-Fix', target],
+  const [program, args] = windows
+    ? [join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(root, 'scripts', 'setup.ps1'), '-Fix', target]]
+    : setupScript(root, 'setup', ['-Fix', target]);
+  const result = run(program, args,
     { cwd: root, windowsHide: true, stdio: 'inherit', env: { ...process.env, GAM_REPAIR_HOME: home } });
   if (result.status !== 0) throw Error('修复未完成，请按上方提示处理后重试。');
   return target === 'environment' ? ['请新开终端运行 gmax doctor。'] : diagnose(home);

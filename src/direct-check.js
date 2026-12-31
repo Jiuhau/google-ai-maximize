@@ -5,6 +5,7 @@ import { definitions } from './gemini/contracts.js';
 import { accountReader, directAlias } from './gemini/access/accounts.js';
 import { lastFailure, loginMessage } from './login-status.js';
 import { dataHome } from './data-home.js';
+import { venvPython, windows } from './platform.js';
 
 const home = dataHome();
 
@@ -19,9 +20,10 @@ if (prior) console.log(prior);
 delete process.env.GAM_DIRECT_PYTHON;
 const provider = createDirectProvider(home);
 try {
-  const interpreter = fileURLToPath(new URL('../direct/.venv/Scripts/python.exe', import.meta.url));
+  const interpreter = venvPython(fileURLToPath(new URL('..', import.meta.url)));
   const dependencies = spawnSync(interpreter, ['-I', '-c',
-    'import importlib.metadata as m; import gemini_webapi, win32crypt; assert m.version("gemini-webapi") == "2.1.1"'],
+    'import importlib.metadata as m; import gemini_webapi, ' + (windows ? 'win32crypt' : 'cryptography')
+      + '; assert m.version("gemini-webapi") == "2.1.1"'],
     { stdio: 'ignore', windowsHide: true, timeout: 10000 });
   if (dependencies.status !== 0) throw Object.assign(new Error(), { code: 'NOT_INSTALLED' });
   const report = await provider.probe({ id, transport: 'gemini-webapi' });

@@ -2,9 +2,9 @@
 
 # Google AI Maximize
 
-Windows のローカルサービスを介して、AI クライアントやコマンドラインから個人の Google AI Pro または Ultra の契約を利用できます。
+Windows または macOS のローカルサービスを介して、AI クライアントやコマンドラインから個人の Google AI Pro または Ultra の契約を利用できます。
 
-[![MIT License](https://img.shields.io/badge/license-MIT-blue)](LICENSE) ![Windows](https://img.shields.io/badge/platform-Windows-0078D4) ![MCP](https://img.shields.io/badge/protocol-MCP-555555)
+[![MIT License](https://img.shields.io/badge/license-MIT-blue)](LICENSE) ![Windows](https://img.shields.io/badge/platform-Windows-0078D4) ![macOS](https://img.shields.io/badge/platform-macOS-555555) ![MCP](https://img.shields.io/badge/protocol-MCP-555555)
 
 <a href="README.md">简体中文</a> · <a href="README.en.md">English</a> · <strong>日本語</strong>
 
@@ -40,6 +40,8 @@ irm https://raw.githubusercontent.com/Jiuhau/google-ai-maximize/main/install.ps1
 ```
 
 ソースが手元にある場合は、リポジトリのルートで `.\install.cmd` を実行します。既定のインストール先は`%LOCALAPPDATA%\Programs\GoogleAI-Maximize`です。変更する場合は事前に `GAM_INSTALL_DIR` を設定します。更新前にタスクとバックグラウンド取得の完了を待ち、[更新手順](docs/release-direct.md)を確認してください。
+
+macOS ではリポジトリのルートで `./install.sh` を実行します。不足分は Homebrew で導入し、Gemini、Notebook、Flow Music の 3 つのプールを利用できます。導入方法、Windows との違い、検証状況は [macOS の説明](docs/macos.md)を参照してください。
 
 インストーラーはサービスを起動し、Windows サインイン時の自動起動を設定し、ユーザー PATH に `gmax` を追加します。検出した Claude Code、Codex、Cursor に不足している MCP 登録を追加します。他のクライアントについては[接続手順](docs/stdio.md)を参照してください。
 
@@ -217,11 +219,11 @@ Web 版の契約枠を使い、有料 API キーは不要です。初回アッ�
 
 ## セキュリティとプライバシー
 
-個人が所有する Windows PC での利用に限定します。信頼できるローカルクライアントにのみアクセスを許可してください。
+個人が所有する Windows PC または Mac での利用に限定します。信頼できるローカルクライアントにのみアクセスを許可してください。
 
 - プロジェクトはテレメトリを収集せず、認証情報や Cookie をプロジェクトのサーバーに送信しません。Google はリクエストと送信したファイルを受け取り、会話を保持する場合があります。
 
-- 直接接続アカウントは個別の Chrome プロファイルを使います。認証情報は現在の Windows ユーザーの DPAPI で暗号化します。ディレクトリの移動やユーザー変更で復号できなくなる場合があります。
+- 直接接続アカウントは個別の Chrome プロファイルを使います。認証情報は現在の Windows ユーザーの DPAPI で暗号化します。macOS ではログインキーチェーンに保存した鍵で暗号化します。ディレクトリの移動やユーザー変更で復号できなくなる場合があります。
 
 - AI Studio、AI Mode、Flow は Web 操作を自動化するため、アカウントが制限される場合があります。Gemini の Web 直接接続には別途インストールする Gemini-API（AGPL-3.0）が必要です。サイトの変更で利用できなくなる場合があります。
 
@@ -233,7 +235,7 @@ Web 版の契約枠を使い、有料 API キーは不要です。初回アッ�
 
 1. `GAM_HOME` を設定した場合は指定先を使います。カスタム設定や分離した試用環境ではサービス、端末、クライアントで同じ値を使います。
 
-2. 既定は `%LOCALAPPDATA%\Google AI Maximize Direct` です。両方にアカウントがある場合はこちらを優先します。
+2. 既定は `%LOCALAPPDATA%\Google AI Maximize Direct`、macOS では `~/Library/Application Support/Google AI Maximize Direct` です。両方にアカウントがある場合はこちらを優先します。
 
 3. 既定の場所に `accounts.json` も `direct` フォルダーもなく、旧ディレクトリ `%LOCALAPPDATA%\Google AI Maximize` にアカウントがある場合は旧ディレクトリを使います。
 

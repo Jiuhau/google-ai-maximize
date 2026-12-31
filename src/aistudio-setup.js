@@ -4,13 +4,14 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { OnboardError } from './gemini/onboard.js';
+import { installer, venvPython } from './platform.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
 // True once the account can use AI Studio. The script says itself what went wrong.
 export function runStudioSetup(home, id) {
-  const python = process.env.GAM_DIRECT_PYTHON || join(root, 'direct', '.venv', 'Scripts', 'python.exe');
-  if (!existsSync(python)) throw new OnboardError('缺少 Python 环境，请在项目目录运行 .\\install.cmd。');
+  const python = process.env.GAM_DIRECT_PYTHON || venvPython(root);
+  if (!existsSync(python)) throw new OnboardError('缺少 Python 环境，请在项目目录运行 ' + installer + '。');
   // The same proxy default as direct-check.cmd --login.
   const env = { ...process.env, GAM_HOME: resolve(home), PYTHONUTF8: '1' };
   return new Promise((done, reject) => {

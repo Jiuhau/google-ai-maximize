@@ -3,7 +3,7 @@
 Same arrangement as aimode_session.py: the Gemini vault holds only the __Secure-* cookies, while
 Flow's batchexecute endpoints want the whole set (SID, HSID, SSID, APISID, SAPISID, NID ...).
 It is read headlessly from the account's own dedicated browser and saved beside the vault, one
-file per account: DPAPI, current user only, its own entropy. The vault itself is only read here.
+file per account: sealed for the current user (seal.py), its own entropy. The vault itself is only read here.
 No value ever reaches a message, a log or the command line.
 """
 
@@ -16,6 +16,7 @@ import time
 from urllib.parse import urlsplit
 
 import dedicated_browser as browser
+import seal
 from vault import Failure, digest, login_required, shared_file
 
 PAGE = "https://flow.google.com/"
@@ -28,7 +29,7 @@ def session_path(vault):
 
 
 def _entropy(path):
-    return ("gam-flow-v1:" + os.path.normcase(str(path))).encode()
+    return ("gam-flow-v1:" + seal.path_key(path)).encode()
 
 
 def usable(cookies, now=None):
@@ -59,11 +60,9 @@ def checked(rows, sid):
 
 
 def save(vault, sid, rows):
-    import win32crypt
-
     path = session_path(vault)
     clear = json.dumps({"version": 1, "identity": digest(sid), "savedAt": time.time(), "cookies": rows})
-    blob = win32crypt.CryptProtectData(clear.encode(), "GAM Flow", _entropy(path), None, None, 1)
+    blob = seal.protect(clear.encode(), "GAM Flow", _entropy(path))
     with tempfile.NamedTemporaryFile(dir=path.parent, delete_on_close=False, suffix=".tmp") as tmp:
         tmp.write(blob)
         tmp.flush()
@@ -74,11 +73,9 @@ def save(vault, sid, rows):
 
 def load(vault, sid):
     """The saved set, or None when there is none for this account's current session."""
-    import win32crypt
-
     path = session_path(vault)
     try:
-        _, clear = win32crypt.CryptUnprotectData(shared_file(path.read_bytes), _entropy(path), None, None, 1)
+        clear = seal.unprotect(shared_file(path.read_bytes), _entropy(path))
         saved = json.loads(clear)
         if saved["version"] != 1 or saved["identity"] != digest(sid):
             return None

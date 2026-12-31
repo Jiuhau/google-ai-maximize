@@ -16,7 +16,7 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from dedicated_browser import browser_profile, collect, launch, owned_processes
+from dedicated_browser import OwnerSignal, browser_profile, closing_step, collect, launch, owned_processes, quit_browser
 from vault import Failure, Vault
 
 TASKS_PAGE = "https://gemini.google.com/customize/connectors/connector_google_tasks"
@@ -46,7 +46,7 @@ GUIDE = """<!doctype html><meta charset="utf-8"><title>关联 Google Tasks（可
 <li>切到旁边的 Gemini 标签页（或<a href="{page}">点这里打开</a>）。要求登录就先登录这个账号。</li>
 <li>确认页面右上角的账号是你想关联的那个。</li>
 <li>点 Google Tasks 的「关联」，看完授权框，同意就点「关联」，不同意就点「取消」。</li>
-<li><b>关闭整个浏览器窗口</b>，回到终端看核验结果。</li>
+<li><b>{closing}</b>，回到终端看核验结果。</li>
 </ol>
 <p>手动路径：左侧「自定义」→「关联应用」→「Google Workspace」→「Google Tasks」→「关联」。</p>
 """
@@ -58,7 +58,8 @@ def say(text):
 
 def write_guide(vault):
     guide = vault.profile / "connect-tasks.html"
-    guide.write_text(GUIDE.format(account=vault.account, page=TASKS_PAGE), encoding="utf-8")
+    guide.write_text(GUIDE.format(account=vault.account, page=TASKS_PAGE,
+                                  closing=closing_step("浏览器")), encoding="utf-8")
     return guide
 
 
@@ -91,17 +92,22 @@ async def read_page(cdp, session):
 
 
 def wait_for_owner(exe, profile):
-    """Until the owner has closed every window of this dedicated profile."""
+    """Until the owner has closed every window of this dedicated profile.
+
+    Where the browser outlives its windows, until they quit it or ask here to have it quit.
+    """
     opened = time.monotonic() + OPEN_WAIT
     while not owned_processes(exe, profile):
         if time.monotonic() > opened:
             raise Failure("BROWSER_UNAVAILABLE", "专用浏览器没有打开。")
         time.sleep(POLL)
     deadline = time.monotonic() + CLOSE_WAIT
+    owner = OwnerSignal()
     while owned_processes(exe, profile):
         if time.monotonic() > deadline:
             raise Failure("ACCOUNT_BUSY", "等待超时，专用浏览器还开着。关掉窗口后重新运行本命令。")
-        time.sleep(POLL)
+        if owner.wait(POLL):
+            quit_browser(exe, profile)
 
 
 def connect(account, *, check_only=False):
@@ -116,7 +122,7 @@ def connect(account, *, check_only=False):
                 guide = write_guide(vault)
                 # Without background mode the processes end with the last window.
                 launch(exe, profile, "--disable-background-mode", guide.as_uri(), TASKS_PAGE)
-                say("已打开专用浏览器。请照说明页操作，完成（或决定不关联）后关闭整个浏览器窗口。")
+                say("已打开专用浏览器。请照说明页操作，完成（或决定不关联）后" + closing_step("浏览器") + "。")
                 wait_for_owner(exe, profile)
             say("正在只读核验关联状态（不向 Gemini 发消息）……")
             return asyncio.run(collect(vault, TASKS_PAGE, read_page), loop_factory=asyncio.SelectorEventLoop)

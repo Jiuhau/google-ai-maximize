@@ -398,6 +398,8 @@ def download_button(nodes):
 
 class Window:
     def __init__(self, exe, profile):
+        if sys.platform != "win32":
+            raise Failure("PLATFORM_UNSUPPORTED", "这个额度池靠 Windows 界面自动化操作网页，这台电脑的系统暂不支持。")
         import comtypes.client
         comtypes.client.GetModule("UIAutomationCore.dll")
         from comtypes.gen import UIAutomationClient as api

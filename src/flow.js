@@ -20,6 +20,7 @@ import { inspectMedia } from './gemini/features/media-bytes.js';
 import { stagedBytes, withStage } from './gemini/direct/media.js';
 import { sensitiveFile, sensitivePath } from './gemini/sensitive.js';
 import { refusal } from './refusals.js';
+import { installer, localPath, venvPython } from './platform.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const worker = join(root, 'direct', 'flow.py');
@@ -101,7 +102,7 @@ const requestId = z.string().min(1).max(128).refine(filled, '不能为空白')
   .describe('全局唯一，只有重试同一请求时沿用');
 const accountId = z.string().min(1).optional().describe('指定账号。指定了就只用它，不换号');
 
-const picturePath = z.string().max(250).regex(/^[A-Za-z]:[\\/][^"\r\n]+$/);
+const picturePath = z.string().max(250).regex(localPath());
 const references = z.array(picturePath).min(1).max(maxReferences).optional()
   .describe('参考图，本机 PNG/JPEG/WebP 绝对路径，最多 3 张，每张 20 MB 以内，会上传到 Flow 素材库');
 const picturesFor = input => input.referenceImages ?? [input.firstFrame, input.lastFrame].filter(Boolean);
@@ -192,7 +193,7 @@ const reasons = {
   INVALID_PROFILE: '专用浏览器目录无效，请检查账号配置。',
   INVALID_PROXY: '代理地址无效，请检查 GAM_PROXY。',
   INVALID_REQUEST: '请求内容无效。',
-  NOT_INSTALLED: '缺少 Python 环境，请在项目目录运行 .\\install.cmd。',
+  NOT_INSTALLED: '缺少 Python 环境，请在项目目录运行 ' + installer + '。',
   CONSENT_REQUIRED: 'Flow 弹出了需要账号本人处理的窗口，服务不代点。',
   PAGE_CHANGED: 'Flow 页面和预期不一样，可能改版了。',
   VERIFICATION_REQUIRED: 'Google 要求人机验证，需要本人在专用浏览器里处理。',
@@ -302,7 +303,7 @@ function spawnWorker(home, script, request, accepts, signal, spawnProcess, onSub
     let submitted = false;
     const fail = (code, state = submitted ? 'unknown' : 'notStarted', detail) =>
       reject(new FlowError(code, state, detail, undefined, request.accountId));
-    const python = process.env.GAM_DIRECT_PYTHON || join(root, 'direct', '.venv', 'Scripts', 'python.exe');
+    const python = process.env.GAM_DIRECT_PYTHON || venvPython(root);
     if (spawnProcess === spawn && !existsSync(python)) return fail('NOT_INSTALLED');
     if (signal.aborted) return fail('WORKER_TIMEOUT');
     let child;

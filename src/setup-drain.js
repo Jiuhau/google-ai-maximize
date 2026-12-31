@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dataHome } from './data-home.js';
+import { setupScript, windows } from './platform.js';
 
 // Only these pre-drain sources persist each queued task before scheduling it.
 // A 404 alone is not evidence that this compatibility barrier is sufficient.
@@ -89,10 +90,13 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
           !Number.isSafeInteger(+pid) || +pid <= 0) throw Error();
       await drain({ home, root, pid: +pid, get: (path, id) => local({ port, token }, path, id),
         stop(start) {
+          const given = ['-Root', root, '-Expected', stamp, '-Since', String(start)];
           const script = fileURLToPath(new URL('../scripts/setup-stop.ps1', import.meta.url));
-          const result = spawnSync(join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-            ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script,
-              '-Root', root, '-Expected', stamp, '-Since', String(start)], { windowsHide: true, stdio: 'inherit' });
+          const [program, args] = windows
+            ? [join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+              ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, ...given]]
+            : setupScript(fileURLToPath(new URL('..', import.meta.url)), 'setup-stop', given);
+          const result = spawnSync(program, args, { windowsHide: true, stdio: 'inherit' });
           if (result.status !== 0) throw Error();
         } });
     }

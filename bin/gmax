@@ -1,0 +1,12 @@
+#!/bin/sh
+# The command line of the installation this file belongs to, also when reached through a link.
+# install.sh puts a launcher of its own on PATH that names the Node.js it was installed with.
+self=$0
+while [ -L "$self" ]; do
+  target=$(readlink "$self")
+  case $target in
+    /*) self=$target ;;
+    *) self=$(dirname "$self")/$target ;;
+  esac
+done
+exec "${GAM_NODE:-node}" "$(cd "$(dirname "$self")/.." && pwd -P)/src/main.js" "$@"

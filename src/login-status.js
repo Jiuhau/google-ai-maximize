@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { dataHome } from './data-home.js';
+import { poolSupported } from './platform.js';
 
 export function loginCommand(id, home = dataHome()) {
   if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) return 'gmax login';
@@ -187,6 +188,7 @@ export function loginStatus({ home, store, logins }, accountId) {
         const show = (state, next) => ({ pool, label, state, status: labels[state], next,
           ...(['configured', 'verified'].includes(state) && tools.some(t => t.id === tool && t.effective) && { example }) });
         if (!account.enabled) return show('disabled', '账号已停用，请先核对账号开关。');
+        if (!poolSupported(pool)) return show('disabled', '这台电脑的系统暂不支持这个额度池。');
         if (existsSync(join(home, pool + '.off')) || settings.pools.some(p => p.id === pool && !p.enabled)
             || (store && tools.length && !tools.some(t => t.effective))) return show('disabled', '请核对额度池和工具开关。');
         if (interrupted) return show('unknown', '登录仍在进行或已中断，请查看本机登录终端。');

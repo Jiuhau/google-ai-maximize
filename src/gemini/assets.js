@@ -6,6 +6,7 @@ import { crc32, inflateRawSync } from 'node:zlib';
 import { accountReader } from './access/accounts.js';
 import { definitions } from './contracts.js';
 import { secretContent, sensitiveFile, sensitivePath } from './sensitive.js';
+import { systemPath } from '../platform.js';
 
 export const MAX_ASSET_BYTES = 20 * 1024 * 1024;
 const MAX_METADATA_BYTES = 4096;
@@ -223,7 +224,7 @@ async function storeAsset(home, accountOwner, filename, bytes, declaredMime) {
 
 // An explicit local file named by the caller. `home` itself is never readable this way.
 function localSource(home, file) {
-  const source = path.resolve(file);
+  const source = systemPath(path.resolve(file));
   if (process.platform === 'win32' && !/^[a-z]:\\/i.test(source)) throw invalid();
   const relative = path.relative(home, source);
   if (!relative || (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative))) throw invalid();
