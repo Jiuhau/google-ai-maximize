@@ -6,6 +6,8 @@
 irm https://raw.githubusercontent.com/Jiuhau/google-ai-maximize/main/install.ps1 | iex
 ```
 
+macOS 用 `./install.sh`，流程和下面相同，名称和路径的对应关系见 [macOS 说明](macos.md)。
+
 已有源码请直接在主目录运行 `.\install.cmd`，不要在临时工作树登记自启。同名任务指向其他目录时会停止安装，原任务不变。`<仓库>` 指主目录检出（`main`），命令在 PowerShell 里执行。
 
 ## 运行形态

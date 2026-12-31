@@ -2,9 +2,9 @@
 
 # Google AI Maximize
 
-通过 Windows 本地服务，让 AI 客户端和命令行使用个人 Google AI Pro 或 Ultra 订阅。
+通过 Windows 或 macOS 上的本地服务，让 AI 客户端和命令行使用个人 Google AI Pro 或 Ultra 订阅。
 
-[![MIT License](https://img.shields.io/badge/license-MIT-blue)](LICENSE) ![Windows](https://img.shields.io/badge/platform-Windows-0078D4) ![MCP](https://img.shields.io/badge/protocol-MCP-555555)
+[![MIT License](https://img.shields.io/badge/license-MIT-blue)](LICENSE) ![Windows](https://img.shields.io/badge/platform-Windows-0078D4) ![macOS](https://img.shields.io/badge/platform-macOS-555555) ![MCP](https://img.shields.io/badge/protocol-MCP-555555)
 
 <strong>简体中文</strong> · <a href="README.en.md">English</a> · <a href="README.ja.md">日本語</a>
 
@@ -43,6 +43,8 @@ irm https://raw.githubusercontent.com/Jiuhau/google-ai-maximize/main/install.ps1
 
 已有源码时，在项目根目录运行 `.\install.cmd`。默认安装位置为`%LOCALAPPDATA%\Programs\GoogleAI-Maximize`，可在安装前设置 `GAM_INSTALL_DIR`。更新前等待任务和后台取件结束，参阅[更新说明](docs/release-direct.md)。
 
+macOS 在源码主目录运行 `./install.sh`，用 Homebrew 补缺项，可用 Gemini、Notebook 和 Flow Music 三个池。安装方式、和 Windows 的差别及验证情况见 [macOS 说明](docs/macos.md)。
+
 安装器启动本地服务，设置 Windows 登录自启，将 `gmax` 加入用户 PATH，并为检测到的 Claude Code、Codex 和 Cursor 补充缺失的 MCP 登记。其他客户端见[客户端接入](docs/stdio.md)。
 
 ### 2. 验证连接
@@ -72,7 +74,7 @@ gmax status
 
 3. 使用 Flow Music 时，选择“用 Google 登录”，用同一账号确认条款和授权。领取积分需要允许查看 Google One 会员和福利状态。仅缺这项授权时只打开 Flow Music 页面。
 
-4. 保持登录终端打开，关闭专用 Chrome 窗口后程序自动继续。提前关闭终端会同时退出本次启动的浏览器，此时重新运行 `gmax login`。
+4. 保持登录终端打开，关闭专用 Chrome 窗口后程序自动继续。macOS 上关窗口不会退出 Chrome，请按 ⌘Q 退出，或回到登录终端按回车。提前关闭终端会同时退出本次启动的浏览器，此时重新运行 `gmax login`。
 
 5. 如出现 AI Studio 条款，阅读原文并同意后输入 `yes`，直接按 Enter 跳过。检查各池状态和下一步提示。新直连账号自动开通符合条件的服务，旧账号沿用原有范围。 AI 客户端打开的窗口在全部登录成功后 30 秒自动关闭，按任意键可立即关闭。部分成功或失败时窗口保留。手动运行的终端会返回命令行。
 
@@ -219,11 +221,11 @@ node src/accounts-cli.js autoclean-status
 
 ## 安全与隐私
 
-仅供个人在自己的 Windows 电脑上使用。只向可信的本机客户端开放访问。
+仅供个人在自己的 Windows 或 macOS 电脑上使用。只向可信的本机客户端开放访问。
 
 - 项目不收集遥测数据，不向项目服务器上传凭据或 Cookie。Google 会收到请求和主动提交的文件，可能保留对话。
 
-- 直连账号使用独立 Chrome 配置，凭据由当前 Windows 用户的 DPAPI 加密。移动目录或更换用户可能影响解密。
+- 直连账号使用独立 Chrome 配置，凭据由当前 Windows 用户的 DPAPI 加密，macOS 上用存在登录钥匙串里的密钥加密。移动目录或更换用户可能影响解密。
 
 - AI Studio、AI Mode 和 Flow 使用网页自动化，存在账号受限风险。Gemini 网页直连依赖单独安装的 Gemini-API（AGPL-3.0），网页变更可能影响可用性。
 
@@ -235,7 +237,7 @@ node src/accounts-cli.js autoclean-status
 
 1. 设置了 `GAM_HOME` 时使用指定目录。自定义或隔离试用时，服务、终端和客户端须使用相同值。
 
-2. 默认使用 `%LOCALAPPDATA%\Google AI Maximize Direct`。两个目录均有账号时优先使用此目录。
+2. 默认使用 `%LOCALAPPDATA%\Google AI Maximize Direct`，macOS 上是 `~/Library/Application Support/Google AI Maximize Direct`。两个目录均有账号时优先使用此目录。
 
 3. 默认目录中既无 `accounts.json` 也无 `direct` 文件夹，且旧目录 `%LOCALAPPDATA%\Google AI Maximize` 有账号时，继续使用旧目录。
 
@@ -247,7 +249,7 @@ node src/accounts-cli.js autoclean-status
 
 | 主题 | 文档 |
 | --- | --- |
-| 安装与接入 | [安装与更新](docs/release-direct.md) · [客户端接入](docs/stdio.md) · [命令行入门](docs/cli-quickstart.md) · [参数表](docs/cli-tools.md) |
+| 安装与接入 | [安装与更新](docs/release-direct.md) · [macOS](docs/macos.md) · [客户端接入](docs/stdio.md) · [命令行入门](docs/cli-quickstart.md) · [参数表](docs/cli-tools.md) |
 | 账号与任务 | [直连与旧配置](docs/direct-accounts.md) · [账号管理](docs/accounts.md) · [额度](docs/direct-quota.md) · [任务与错误](docs/runtime.md) · [历史](docs/history.md) · [工作流](docs/workflow.md) · [授权](docs/consent.md) · [素材导入](docs/assets.md) · [清理](docs/cleanup.md) |
 | Gemini | [登录与会话](docs/direct-sdk.md) · [进程适配](docs/direct-transport.md) · [搜索与分析](docs/direct-find.md) · [调研](docs/direct-research.md) · [图片与画布](docs/direct-media.md) · [音视频](docs/direct-av.md) · [学习](docs/direct-learning.md) · [任务与提醒](docs/direct-tasks.md) |
 | 其他服务 | [AI Studio](docs/aistudio.md) · [AI Mode](docs/aimode.md) · [Flow Music](docs/flowmusic.md) · [Flow](docs/flow.md) · [Notebook](docs/notebook.md) |

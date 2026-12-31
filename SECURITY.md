@@ -1,10 +1,10 @@
 # 安全与隐私
 
-Google AI Maximize 仅供个人在自己的 Windows 电脑上使用。只给可信的本机客户端接入权限。
+Google AI Maximize 仅供个人在自己的 Windows 或 macOS 电脑上使用。只给可信的本机客户端接入权限。
 
 ## 登录与数据
 
-- 通过 `gmax login` 在专用 Chrome 中登录。密码和验证码只填在 Google 页面。直连账号使用独立的浏览器配置，凭据由当前 Windows 用户的 DPAPI 加密保存。
+- 通过 `gmax login` 在专用 Chrome 中登录。密码和验证码只填在 Google 页面。直连账号使用独立的浏览器配置，凭据由当前 Windows 用户的 DPAPI 加密保存，macOS 上用存在登录钥匙串里的密钥加密保存。
 - 项目不收集遥测数据，也不向项目服务器上传凭证或 Cookie。访问 Google 服务时会使用登录态，Google 会收到请求内容和你选择提交的文件，网页可能保留对话。
 - 账号绑定、连接令牌、任务记录、素材和成品保存在仓库外。请保护整个数据目录和浏览器配置，避免共享或提交。详见[数据目录](README.md#数据目录)和[登录与会话](docs/direct-sdk.md)。
 
