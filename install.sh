@@ -30,7 +30,11 @@ main() {
         /opt/homebrew/opt/node/bin/node /opt/homebrew/opt/node@24/bin/node \
         /usr/local/opt/node/bin/node /usr/local/opt/node@24/bin/node; do
       if [ -n "$candidate" ] && [ -x "$candidate" ] && new_enough "$candidate"; then
-        echo "$candidate"
+        # fnm gives every terminal a link of its own that is gone when the terminal closes.
+        case $candidate in
+          */fnm_multishells/*) "$candidate" -p process.execPath ;;
+          *) echo "$candidate" ;;
+        esac
         return 0
       fi
     done

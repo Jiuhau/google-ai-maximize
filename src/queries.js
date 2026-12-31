@@ -11,6 +11,7 @@ import { describeIssues } from './refusals.js';
 import { unfinished } from './task-state.js';
 import { notebookPrices, quotaDetails } from './quota-status.js';
 import { quotaLogins } from './quota-logins.js';
+import { poolSupported } from './platform.js';
 
 const maxWaitSeconds = 60; // Under the bridge's 75 s for one call and Codex's 90 s.
 // How long the pools that read a real figure are given, all told, inside one allowance query.
@@ -148,7 +149,8 @@ export function createQueries({ home, getTask, store, gemini, logins }, { pollMs
       }
       const missing = notices.filter(row => row.pool === id && row.state === 'loginRequired'
         && !shown.some(account => account.accountId === row.accountId));
-      const empty = accountId === undefined ? '没有开通账号' : '这个池里没有这个账号';
+      const empty = !poolSupported(id) ? '这台电脑的系统暂不支持这个额度池'
+        : accountId === undefined ? '没有开通账号' : '这个池里没有这个账号';
       pools[id] = {
         enabled: on,
         ...(!counted.has(id) && { remaining: noNumbers }),
