@@ -21,11 +21,14 @@ export function legacyCheckout(root) {
     .update(readFileSync(join(root, 'src', name + '.js'), 'utf8').replaceAll('\r\n', '\n')).digest('hex') === hash);
 }
 
-function local({ port, token }, path, pid) {
+// Settles only once its own connection is closed. The stop script runs while this process is
+// blocked waiting for it, and takes any connection still open for a client in the middle of something.
+export function local({ port, token }, path, pid) {
   return new Promise((resolve, reject) => {
     const req = request({ hostname: '127.0.0.1', port, path, method: pid ? 'POST' : 'GET',
       agent: false, signal: AbortSignal.timeout(3500),
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' } }, res => {
+      const { socket } = res;
       const chunks = [];
       let size = 0;
       res.on('data', chunk => {
@@ -34,8 +37,11 @@ function local({ port, token }, path, pid) {
       });
       res.on('error', reject);
       res.on('end', () => {
-        try { resolve({ code: res.statusCode, body: JSON.parse(Buffer.concat(chunks)) }); }
-        catch { reject(Error()); }
+        let reply;
+        try { reply = { code: res.statusCode, body: JSON.parse(Buffer.concat(chunks)) }; }
+        catch { return reject(Error()); }
+        if (socket.closed) resolve(reply);
+        else socket.once('close', () => resolve(reply));
       });
     });
     req.on('error', reject);
