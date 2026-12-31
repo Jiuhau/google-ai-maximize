@@ -4,9 +4,10 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
+import { createServer as createSocketServer } from 'node:net';
 import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { clients, handshake, root, noUsableRegistration } from '../src/setup-clients.js';
 import { drain } from '../src/setup-drain.js';
 import { prepare } from '../src/setup-update.js';
@@ -197,6 +198,30 @@ test('drain rejects unknown, pending, recovering, active workflows and wrong PID
   await drain({ home, root: base, pid: 3, get: (path, pid) => ({
     code: 200, body: path === '/tasks' ? { tasks: [] } : path === '/pending' ? { pending: [] } : { drained: true, pid },
   }), stop(start) { assert.ok(start <= Date.now()); return true; } }).then(ok => assert.equal(ok, true));
+});
+
+test('the drain request has closed its own connection before the service is stopped', async t => {
+  // A plain socket that only closes its own half, as the system sees the service do: an HTTP
+  // server reports the connection closed whether or not the other side has let go of it.
+  const { promise: closed, resolve: close } = Promise.withResolvers();
+  const server = createSocketServer({ allowHalfOpen: true }, socket => {
+    socket.on('error', close).on('end', close);
+    socket.once('data', () => socket.end('HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n{"drained":true}'));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  // As in the installer, the process blocks right after the reply: here until it is told to go on.
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { readSync } from 'node:fs';
+    import { local } from ${JSON.stringify(new URL('../src/setup-drain.js', import.meta.url).href)};
+    await local({ port: ${server.address().port}, token: 'example' }, '/maintenance/drain', 1);
+    readSync(0, Buffer.alloc(1));
+  `], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+  t.after(() => { child.kill(); server.close(); });
+  const late = new Promise(resolve => setTimeout(resolve, 5000, 'still open').unref());
+  assert.notEqual(await Promise.race([closed.then(() => 'closed'), late]), 'still open');
+  child.stdin.end('x');
+  assert.equal((await once(child, 'exit'))[0], 0);
 });
 
 test('legacy admission barrier blocks a racing submission and rechecks recovery before stop', async t => {
