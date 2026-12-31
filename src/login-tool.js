@@ -2,7 +2,8 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { connect, createServer } from 'node:net';
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -11,6 +12,7 @@ import { directAlias, accountReader, directOperations } from './gemini/access/ac
 import { definitions } from './gemini/contracts.js';
 import { directory, validName } from './account-names.js';
 import { localLoginState, loginMessage, loginCommand } from './login-status.js';
+import { installer, nodePath, poolSupported, unsupportedPool, venvPython, windows } from './platform.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const reply = (text, isError = false) => ({ content: [{ type: 'text', text }], ...(isError && { isError }) });
@@ -62,11 +64,30 @@ export function loginSelection(home, input, expected) {
 
 const maintenance = '服务维护中或无法安全取得登录锁，请稍后再试。';
 
+// Outside Windows a file can always be opened by someone else. There the same is said through
+// a database beside the lock file: every login holds a read transaction on it, the updater's
+// exclusive one fails while any is open, and none can begin while the updater holds its own.
+// The system ends either with its process. direct/login.py and scripts/setup-mac.mjs do the same.
+async function sharedHold(home) {
+  if (windows) return;
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(join(home, 'mcp-maintenance.sqlite'), { timeout: 0 });
+  try {
+    db.exec('BEGIN');
+    db.prepare('SELECT count(*) FROM sqlite_master').get();
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+  return db;
+}
+
 // Windows shares Node's read handle with other logins. The updater requests FileShare.None.
 // Never truncate or remove this file: all processes must open the same object.
 export async function withLoginLock(home, work) {
   const file = join(home, 'mcp-maintenance.lock');
   let fd;
+  let hold;
   try {
     try {
       mkdirSync(home, { recursive: true });
@@ -77,16 +98,19 @@ export async function withLoginLock(home, work) {
       const path = lstatSync(file);
       if (!stat.isFile() || stat.size || stat.nlink !== 1 || !path.isFile()
           || path.dev !== stat.dev || path.ino !== stat.ino) throw Error();
+      hold = await sharedHold(home);
     } catch { throw Error(maintenance); }
     return await work();
   } finally {
+    hold?.close();
     if (fd !== undefined) closeSync(fd);
   }
 }
 
 // The detached console must take its own shared handle before the launcher lets go.
 // Only an ephemeral rendezvous name crosses the process boundary, never login data.
-const pipe = id => '\\\\.\\pipe\\gmax-login-' + id;
+// A named pipe on Windows. Elsewhere a socket in this user's own temporary directory.
+const pipe = id => windows ? '\\\\.\\pipe\\gmax-login-' + id : join(tmpdir(), 'gmax-login-' + id);
 export async function handoffLogin(start) {
   const id = randomUUID();
   const server = createServer(socket => {
@@ -109,7 +133,34 @@ export async function acceptLoginHandoff(id) {
   finally { socket.destroy(); }
 }
 
+const quote = text => "'" + text.replaceAll("'", "'\\''") + "'";
+
+// Terminal runs a .command file in a window of its own, with the rights of the user at the
+// screen and no permission prompt. The file holds no login data and removes itself.
+async function launchTerminal(home, id) {
+  if (process.getuid() === 0) throw Error();
+  const folder = join(home, 'login-windows');
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  if (lstatSync(folder).isSymbolicLink()) throw Error();
+  await handoffLogin(async token => {
+    const file = join(folder, token + '.command');
+    writeFileSync(file, ['#!/bin/sh', 'rm -f "$0"',
+      // The same temporary directory, so that both ends name the same socket.
+      'export GAM_HOME=' + quote(home) + ' GAM_LOGIN_WINDOW=1 GAM_LOGIN_HANDOFF=' + quote(token) + ' TMPDIR=' + quote(tmpdir()),
+      // id is restricted to letters, digits, hyphens and underscores.
+      'cd ' + quote(root) + ' && GAM_NODE=' + quote(nodePath()) + ' exec ' + quote(nodePath()) + ' src/main.js login ' + quote(id), ''].join('\n'),
+    { mode: 0o700, flag: 'wx' });
+    try {
+      await promisify(execFile)('/usr/bin/open', ['-a', 'Terminal', file], { timeout: 8000 });
+    } catch (error) {
+      rmSync(file, { force: true });
+      throw error;
+    }
+  });
+}
+
 async function launch(home, id) {
+  if (!windows) return launchTerminal(home, id);
   const shell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   await handoffLogin(token => promisify(execFile)(shell, ['-NoProfile', '-NonInteractive', '-Command', [
     "$ErrorActionPreference = 'Stop'",
@@ -140,15 +191,16 @@ export function loginTool(home, { rehearse = false, open = launch } = {}) {
     if (menu) return reply(menu, true);
     if (rehearse) return reply('演练模式，未打开登录窗口。本机账号名为 ' + name + '。');
     try {
-      if (open === launch && !existsSync(join(root, 'direct', '.venv', 'Scripts', 'python.exe'))) {
-        return reply('登录组件还没装好，请在项目目录运行 .\\install.cmd。', true);
+      if (open === launch && !existsSync(venvPython(root))) {
+        return reply('登录组件还没装好，请在项目目录运行 ' + installer + '。', true);
       }
       const email = emailHint(home, id);
       await open(home, id);
       const who = email ? '上次使用 ' + email + '（本机叫 ' + name + '），完整邮箱见终端首行。'
         : '本机账号名为 ' + name + '。';
       return reply('已打开 Google AI Maximize 登录窗口。' + who
-        + '先等自动检查。没有弹出 Chrome 就看终端结果。弹出时只做「你要做的」里列的步骤，完成后关掉专用 Chrome。密码和验证码只填在 Google 页面上。'
+        + '先等自动检查。没有弹出 Chrome 就看终端结果。弹出时只做「你要做的」里列的步骤，完成后'
+        + (windows ? '关掉专用 Chrome' : '按 ⌘Q 退出专用 Chrome，或回到终端按回车') + '。密码和验证码只填在 Google 页面上。'
         + '终端会显示各池状态。换个对话也可以说「查登录状态和六个额度池」或「查 Notebook 用量」，查状态无需再开登录窗口。');
     } catch {
       return reply('无法打开普通权限的登录窗口，请在本机普通终端运行 ' + loginCommand(id, home) + '。', true);
@@ -172,6 +224,7 @@ export function onboarding(home, store) {
           const inputSchema = direct.get(tool.name);
           return inputSchema ? [{ ...tool, inputSchema }] : [];
         }
+        if (!poolSupported(tool.pool)) return [];
         if (tool.pool !== 'test' && tool.pool !== 'gemini' && existsSync(join(home, tool.pool + '.off'))) return [];
         return [tool];
       });
@@ -181,12 +234,13 @@ export function onboarding(home, store) {
       if (/paid fallback/i.test(reason)) return '没有确认额外扣费已关闭，已拦住请求，请在 Google 订阅设置里关闭额外扣费后再试。';
       if (/quota exhausted/i.test(reason)) return '订阅额度已用完，请查额度确认恢复时间或换账号。';
       if (/quota/i.test(reason)) return '读不到订阅额度，已拦住请求，请检查网络后再查额度。';
-      if (/dependency|worker or/i.test(reason)) return '登录组件还没装好，请在项目目录运行 .\\install.cmd。';
+      if (/dependency|worker or/i.test(reason)) return '登录组件还没装好，请在项目目录运行 ' + installer + '。';
       if (reason && /[\u4e00-\u9fff]/.test(reason)) return reason;
       return '当前账号暂时无法使用这个工具，请让我查额度，核对登录和订阅状态。';
     },
     problem(tool, input) {
       if (tool.pool === 'test') return;
+      if (!poolSupported(tool.pool)) return unsupportedPool;
       const { accounts, reason } = read();
       if (reason && reason !== 'No accounts configured') return '账号清单无法读取，请检查数据目录里的 accounts.json 和读取权限后再试。';
       if (!accounts.length) return loginMessage();

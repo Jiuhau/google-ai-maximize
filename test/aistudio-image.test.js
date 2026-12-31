@@ -68,7 +68,7 @@ test('fields outside the contract are refused', t => {
     { files: ['a.png'] }, { files: ['C:\\a.txt'] }, { count: 2 }, { prompt: ' ' }]) {
     assert.equal(tool.inputSchema.safeParse({ prompt: '猫', requestId: 'r', ...fields }).success, false, JSON.stringify(fields));
   }
-  assert.ok(tool.inputSchema.safeParse({ prompt: '猫', requestId: 'r', files: ['C:/图/a.JPEG'] }).success);
+  assert.ok(tool.inputSchema.safeParse({ prompt: '猫', requestId: 'r', files: [process.platform === 'win32' ? 'C:/图/a.JPEG' : '/图/a.JPEG'] }).success);
 });
 
 test('the size is read from WebP headers too', () => {

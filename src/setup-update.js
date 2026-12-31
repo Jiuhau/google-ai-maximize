@@ -5,13 +5,17 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dataHome } from './data-home.js';
+import { installer, setupScript, windows } from './platform.js';
 
 const source = resolve(fileURLToPath(new URL('..', import.meta.url)));
 
+// The installer's own script of that name: setup.ps1 on Windows, setup.sh elsewhere.
 function powershell(root, script, args = []) {
-  const result = spawnSync(join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(root, 'scripts', script), ...args],
-    { cwd: root, stdio: 'inherit', windowsHide: true });
+  const [program, argv] = windows
+    ? [join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(root, 'scripts', script), ...args]]
+    : setupScript(root, script.replace(/\.ps1$/, ''), args);
+  const result = spawnSync(program, argv, { cwd: root, stdio: 'inherit', windowsHide: true });
   if (result.status !== 0) throw Error();
 }
 
@@ -24,7 +28,7 @@ function inside(base, file) {
 // Only advance the branch after the replacement service passed its health check.
 function fastForward(root, stage) {
   const git = (cwd, ...args) => {
-    const child = spawnSync('git.exe', ['-C', cwd, ...args], { encoding: 'utf8', windowsHide: true });
+    const child = spawnSync(windows ? 'git.exe' : 'git', ['-C', cwd, ...args], { encoding: 'utf8', windowsHide: true });
     if (child.status !== 0) throw Error();
     return child.stdout.trim();
   };
@@ -102,7 +106,7 @@ export function prepare({ home, root, stage, checkOnly = false, run = path => po
       } catch {
         throw Object.assign(Error('自动回退未完成，请保留备份，关闭占用程序后按文档还原。'), { unsafeRollback: true });
       }
-      if (fresh && existsSync(join(root, 'install.cmd'))) throw Error('首次安装未完成。请在已下载的程序目录运行 .\\install.cmd 续装。');
+      if (fresh && existsSync(join(root, installer))) throw Error('首次安装未完成。请在已下载的程序目录运行 ' + installer + ' 续装。');
       if (fresh) throw Error('首次安装未完成，请重新运行原安装命令。');
       throw Error('安装失败，已保留原有版本和数据。');
     }

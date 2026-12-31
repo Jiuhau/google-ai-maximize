@@ -5,11 +5,12 @@ import { fileURLToPath } from 'node:url';
 import { environmentKeys } from './gemini/direct.js';
 import { loginMessage } from './login-status.js';
 import { knownIds } from './notebook-contracts.js';
+import { installer, venvPython } from './platform.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const script = join(root, 'direct', 'notebook_worker.py');
 const messages = {
-  NOT_INSTALLED: '缺少 Notebook 组件，请在项目目录运行 .\\install.cmd。',
+  NOT_INSTALLED: '缺少 Notebook 组件，请在项目目录运行 ' + installer + '。',
   WORKER_TIMEOUT: 'Notebook 进程超时或中断。',
   INVALID_RESPONSE: '无法核实 Notebook 返回的结果。',
   DOWNLOAD_FAILED: '成品已生成，下载或保存失败。',
@@ -31,7 +32,7 @@ export function failure(code, remoteState, detail, ids = {}) {
 
 export function runWorker(home, request, { signal, spawnProcess = spawn, progress, writing }) {
   return new Promise((resolveResult, reject) => {
-    const python = process.env.GAM_DIRECT_PYTHON || join(root, 'direct', '.venv', 'Scripts', 'python.exe');
+    const python = process.env.GAM_DIRECT_PYTHON || venvPython(root);
     if (signal.aborted) return reject(failure('WORKER_TIMEOUT', 'notStarted'));
     if (spawnProcess === spawn && (!existsSync(python) || !existsSync(script))) return reject(failure('NOT_INSTALLED', 'notStarted'));
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>

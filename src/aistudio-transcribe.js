@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { stagedBytes, withStage } from './gemini/direct/media.js';
 import { refusal } from './refusals.js';
+import { localPath } from './platform.js';
 
 const worker = join(fileURLToPath(new URL('../', import.meta.url)), 'direct', 'aistudio_transcribe.py');
 const models = ['gemini-3.5-transcribe', 'gemini-transcribe-1'];
@@ -18,7 +19,7 @@ const transcriptLimit = 64 * 1024 * 1024;
 const budgetMs = 90 * 60_000;
 
 const inputSchema = (requestId, accountId) => z.strictObject({
-  file: z.string().max(250).regex(/^[A-Za-z]:[\\/][^"\r\n]+$/).describe('要转写的本机音频，绝对路径；会存进账号的 Google Drive'),
+  file: z.string().max(250).regex(localPath()).describe('要转写的本机音频，绝对路径；会存进账号的 Google Drive'),
   languages: z.array(z.string().min(2).max(40)).min(1).max(10).optional()
     .describe('音频里的语言，用页面上的英文名，如 Chinese (Simplified)、English；不填自动识别'),
   speakers: z.boolean().default(false).describe('区分说话人，最长 15 分钟、最多 8 人'),

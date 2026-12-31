@@ -1,11 +1,11 @@
 // The one rule every entry point uses to find the data directory.
 // direct/vault.py carries the same rule for the Python entry points.
 import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { localData, systemPath } from './platform.js';
 
 function standardHomes(env) {
-  const base = env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local');
+  const base = localData(env);
   return {
     service: resolve(base, 'Google AI Maximize Direct'),
     legacy: resolve(base, 'Google AI Maximize'),
@@ -18,7 +18,7 @@ const hasAccounts = home => ['accounts.json', 'direct'].some(name => existsSync(
 // GAM_HOME wins. Otherwise the released service's directory, unless only the old default holds
 // accounts. Exactly one directory is ever used; data is not merged or moved.
 export function dataHome(env = process.env) {
-  if (env.GAM_HOME) return resolve(env.GAM_HOME);
+  if (env.GAM_HOME) return systemPath(resolve(env.GAM_HOME));
   const { service, legacy } = standardHomes(env);
   return !hasAccounts(service) && hasAccounts(legacy) ? legacy : service;
 }

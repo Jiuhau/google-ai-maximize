@@ -3,6 +3,7 @@
 import { resolve } from 'node:path';
 import { z } from 'zod';
 import { stagedBytes, withStage } from './gemini/direct/media.js';
+import { localPath } from './platform.js';
 
 // Image models the page offers to a Pro account without an API key (2026-12-23).
 const models = ['gemini-nano-banana-3', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image',
@@ -42,7 +43,7 @@ export function inspectImage(bytes) {
 export function createImageTool(home, { common, work, StudioError, requestId, accountId, budgetMs }) {
   const inputSchema = z.strictObject({
     prompt: z.string().min(1).max(100_000).refine(value => value.trim().length > 0, '不能为空白'),
-    files: z.array(z.string().max(250).regex(/^[A-Za-z]:[\\/][^"\r\n]+\.(png|jpe?g|webp)$/i, '须是 PNG、JPEG 或 WebP 的绝对路径'))
+    files: z.array(z.string().max(250).regex(localPath('\\.(png|jpe?g|webp)', 'i'), '须是 PNG、JPEG 或 WebP 的绝对路径'))
       .min(1).max(10).optional().describe('要改或要参考的本机图片，绝对路径；会存进账号的 Google Drive'),
     model: z.enum(models).default(models[0]),
     aspectRatio: z.enum(ratios).optional().describe('宽:高，不填由模型定；模型没有的比例报 UNSUPPORTED_SETTING，不发送'),

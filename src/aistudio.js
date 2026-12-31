@@ -16,6 +16,7 @@ import { inspectMedia, maxMediaBytes } from './gemini/features/media-bytes.js';
 import { checkAudio, createTranscribeTool } from './aistudio-transcribe.js';
 import { refusal } from './refusals.js';
 import { createVideoTool } from './aistudio-video.js';
+import { installer, localPath, venvPython } from './platform.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const worker = join(root, 'direct', 'aistudio.py');
@@ -49,7 +50,7 @@ const generateSchema = z.strictObject({
     .describe('系统指令：对整个回答的要求，如语气、语言、角色；不填就是没有'),
   temperature: z.number().min(0).max(2).refine(value => Math.abs(value * 20 - Math.round(value * 20)) < 1e-6, '须是 0.05 的倍数').optional()
     .describe('温度，0 到 2，步长 0.05，越高越发散；不填用默认的 1。模型没有这项时报 UNSUPPORTED_SETTING，不发送'),
-  files: z.array(z.string().max(250).regex(/^[A-Za-z]:[\\/][^"\r\n]+$/)).min(1).max(10).optional()
+  files: z.array(z.string().max(250).regex(localPath())).min(1).max(10).optional()
     .describe('要分析的本机文件，绝对路径；会存进账号的 Google Drive'),
   outputSchema: z.record(z.string(), z.unknown()).optional()
     .refine(value => value === undefined || (value.type === 'object' && JSON.stringify(value).length <= 50_000), '最外层须是 {"type":"object"}，不超过 5 万字符')
@@ -131,7 +132,7 @@ const reasons = {
   INVALID_PROFILE: '专用浏览器目录无效，请检查账号配置。',
   INVALID_PROXY: '代理地址无效，请检查 GAM_PROXY。',
   INVALID_REQUEST: '请求内容无效。',
-  NOT_INSTALLED: '缺少 Python 环境，请在项目目录运行 .\\install.cmd。',
+  NOT_INSTALLED: '缺少 Python 环境，请在项目目录运行 ' + installer + '。',
   CONSENT_REQUIRED: 'AI Studio 有需要账号本人同意的内容。请本人在终端运行 node src/accounts-cli.js aistudio-setup <账号别名> 开通。',
   MODEL_UNAVAILABLE: '这个账号的页面上用不了这个模型。',
   UNSUPPORTED_SETTING: '这个模型不支持所选的设置。',
@@ -215,7 +216,7 @@ function spawnWorker(home, request, accepts, signal, spawnProcess, script = work
     let submitted = false;
     const fail = (code, state = submitted ? 'unknown' : 'notStarted', detail, more) =>
       reject(Object.assign(new StudioError(code, state, detail, request.accountId), more));
-    const python = process.env.GAM_DIRECT_PYTHON || join(root, 'direct', '.venv', 'Scripts', 'python.exe');
+    const python = process.env.GAM_DIRECT_PYTHON || venvPython(root);
     if (spawnProcess === spawn && !existsSync(python)) return fail('NOT_INSTALLED');
     if (signal.aborted) return fail('WORKER_TIMEOUT');
     let child;

@@ -1,9 +1,10 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dataHome } from './data-home.js';
+import { commandNames, nodePath, venvPython, windows } from './platform.js';
 
 export const root = fileURLToPath(new URL('..', import.meta.url));
 const bridge = join(root, 'src', 'stdio.js');
@@ -23,8 +24,35 @@ export function findCommand(env, names) {
   }
 }
 
+// Where the installer puts the command on macOS, and what it writes there: the Node.js it was
+// run with and this installation, by full path.
+export const gmaxLink = env => join(env.HOME || '', '.local', 'bin', 'gmax');
+const quote = text => "'" + text.replaceAll("'", "'\\''") + "'";
+// `base` is the installation the command is for. An update runs from a download beside it.
+export const gmaxLauncher = (node = nodePath(), base = root) =>
+  '#!/bin/sh\n# Google AI Maximize. Written by install.sh, which also replaces it.\n'
+  + 'GAM_NODE=' + quote(node) + ' exec ' + quote(node) + ' ' + quote(join(base, 'src', 'main.js')) + ' "$@"\n';
+
+// The gmax a terminal would run, and whether it is this installation's.
+export function gmaxCommand(env = process.env, base = root) {
+  if (windows) {
+    const command = findCommand(env, ['gmax.exe', 'gmax.bat', 'gmax.cmd']);
+    return { command, onPath: command?.toLowerCase() === join(root, 'bin', 'gmax.cmd').toLowerCase() };
+  }
+  const command = findCommand(env, ['gmax']);
+  let onPath = false;
+  try {
+    // Either a link straight into this checkout, or the launcher the installer wrote for it,
+    // whichever Node.js that names.
+    const linked = join(base, 'bin', 'gmax');
+    onPath = Boolean(command) && (existsSync(linked) && realpathSync(command) === realpathSync(linked)
+      || readFileSync(command, 'utf8').endsWith(' ' + quote(join(base, 'src', 'main.js')) + ' "$@"\n'));
+  } catch { /* unreadable: not ours */ }
+  return { command, onPath };
+}
+
 function locations(env) {
-  const user = env.USERPROFILE;
+  const user = windows ? env.USERPROFILE : env.HOME;
   if (!user || !isAbsolute(user)) return {};
   const claude = env.CLAUDE_CONFIG_DIR || user;
   const cursor = join(user, '.cursor');
@@ -34,7 +62,8 @@ function locations(env) {
     codex: [join(codex, 'config.toml'), codex],
     cursor: [join(cursor, 'mcp.json'), cursor],
   };
-  for (const base of [env.LOCALAPPDATA, env.ProgramFiles].filter(Boolean)) {
+  if (!windows) locations.cursor.push('/Applications/Cursor.app', join(user, 'Applications', 'Cursor.app'));
+  else for (const base of [env.LOCALAPPDATA, env.ProgramFiles].filter(Boolean)) {
     locations.cursor.push(join(base, 'Programs', 'cursor', 'Cursor.exe'), join(base, 'Cursor', 'Cursor.exe'));
   }
   return locations;
@@ -86,14 +115,14 @@ export async function handshake(home, env = process.env) {
 }
 
 export function clients({ env = process.env, action = 'inspect', target,
-  python = join(root, 'direct', '.venv', 'Scripts', 'python.exe') } = {}) {
+  python = venvPython(root) } = {}) {
   const paths = locations(env);
   return Object.keys(labels).filter(id => !target || id === target).map(id => {
     const files = paths[id];
     let state = 'absent';
-    if (files && (files.some(f => isAbsolute(f) && existsSync(f)) || findCommand(env, [id + '.cmd', id + '.exe']))) {
+    if (files && (files.some(f => isAbsolute(f) && existsSync(f)) || findCommand(env, commandNames(id).reverse()))) {
       const child = spawnSync(python, ['-I', '-B', join(root, 'scripts', 'setup-client.py'), id, files[0],
-        process.execPath, bridge, action], { env, encoding: 'utf8', windowsHide: true, timeout: 8000 });
+        nodePath(env), bridge, action], { env, encoding: 'utf8', windowsHide: true, timeout: 8000 });
       const code = child.stdout?.trim();
       state = child.status === 0 && Object.hasOwn(details, code) ? code : 'unavailable';
     }
@@ -123,6 +152,6 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   }
   if (!target) {
     console.log('手动配置（仅复制到受信任的客户端）');
-    console.log(JSON.stringify({ mcpServers: { google_ai_maximize: { command: process.execPath, args: [bridge] } } }));
+    console.log(JSON.stringify({ mcpServers: { google_ai_maximize: { command: nodePath(), args: [bridge] } } }));
   }
 }

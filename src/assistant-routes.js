@@ -4,6 +4,7 @@ import { notebookPrices, quotaDetails } from './quota-status.js';
 import { estimateQuota } from './quota-insights.js';
 import { videoSeconds } from './gemini/media-options.js';
 import { ultraSeconds } from './flow.js';
+import { samplePath } from './platform.js';
 
 const book = { accountId: 'example', notebookId: 'example-book' };
 const prompt = { prompt: '描述春天的湖面' };
@@ -18,7 +19,7 @@ const studio = operation => route('notebook.studio', { ...book, operation }, '�
 const research = mode => route('notebook.sources',
   { ...book, operation: 'researchStart', mode, query: '候鸟如何识别迁徙方向？' },
   (mode === 'fast' ? '快速' : '深度') + '研究仅搜索公开网页。用原 researchId 查 researchStatus，完成后由用户选择导入项。');
-const file = 'C:/example/material.pdf';
+const file = samplePath('C:/example/material.pdf');
 
 export const routes = {
   chat: [route('gemini.chat', { operation: 'new', ...prompt }, '使用 Gemini 订阅窗口。'),

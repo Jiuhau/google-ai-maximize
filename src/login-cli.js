@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { dataHome } from './data-home.js';
 import { readConnection, forward } from './stdio.js';
+import { installer, nodePath, venvPython, windows } from './platform.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
@@ -38,7 +39,8 @@ export async function finishWindow(success, {
 }
 
 export async function runLogin(args) {
-  const automatic = process.env.GAM_LOGIN_WINDOW === '1';
+  // Only a Windows console closes with its command. A Terminal window stays for its owner.
+  const automatic = process.env.GAM_LOGIN_WINDOW === '1' && windows;
   let success;
   try {
     success = await login(args);
@@ -81,12 +83,14 @@ async function runLocked(home, args, interactive) {
   const { id: accountId, name } = selection;
   if (interactive) {
     const env = { ...process.env, GAM_HOME: home, GAM_LOGIN_NAME: name, PYTHONUTF8: '1' };
+    // Outside Windows a PATH may list an older Node.js first: the enrollment that follows uses this one.
+    if (!windows) env.GAM_NODE = nodePath();
     delete env.GAM_LOGIN_HANDOFF;
     for (const key of Object.keys(env)) if (/^(https?_proxy|all_proxy)$/i.test(key)) delete env[key];
     if (existsSync(join(home, 'legacy-proxy'))) env.GAM_PROXY ||= 'http://127.0.0.1:7897';
-    const result = spawnSync(join(root, 'direct', '.venv', 'Scripts', 'python.exe'),
+    const result = spawnSync(venvPython(root),
       ['-I', join(root, 'direct', 'login.py'), '--', accountId], { cwd: root, env, stdio: 'inherit' });
-    if (result.error) throw Error('登录组件未安装，请在项目目录运行 .\\install.cmd。');
+    if (result.error) throw Error('登录组件未安装，请在项目目录运行 ' + installer + '。');
     if (![0, 1, 2].includes(result.status)) throw Error('登录程序中断，请检查本机安装。');
     // A skipped authorization can leave a successful receipt but needs manual follow-up.
     process.exitCode = result.status;
@@ -101,7 +105,7 @@ async function runLocked(home, args, interactive) {
       params: { name: 'account.login', arguments: { accountId } } });
   } catch { /* handled below */ }
   const text = reply?.result?.content?.[0]?.text;
-  if (!text) throw Error('登录服务未连接，请在项目目录运行 .\\install.cmd 后再试。');
+  if (!text) throw Error('登录服务未连接，请在项目目录运行 ' + installer + ' 后再试。');
   if (reply.result.isError) throw Error(text);
   console.log(text.startsWith('演练模式') ? text : '已在新窗口打开登录，本机账号为 ' + name
     + '。请按终端指引操作，密码和验证码只填在 Google 页面。结束后可以说「查登录状态和六个额度池」。');

@@ -18,6 +18,7 @@ import { decodeAsset } from './features/analyze.js';
 // Podcast, scheduled tasks and agent live in longrun/.
 import { createLongrun } from './longrun/index.js';
 import { longrunOperations } from './longrun/registry.js';
+import { venvPython } from '../platform.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const worker = join(root, 'direct', 'worker.py');
@@ -227,7 +228,7 @@ export function createDirectProvider(home, { spawnProcess = spawn, timeoutMs, st
     const task = new Promise((resolveResult, reject) => {
       const state = () => submits && sent ? 'unknown' : 'notStarted';
       const fail = code => reject(new DirectError(code, state()));
-      const python = process.env.GAM_DIRECT_PYTHON || join(root, 'direct', '.venv', 'Scripts', 'python.exe');
+      const python = process.env.GAM_DIRECT_PYTHON || venvPython(root);
       if (!isAbsolute(python) || (spawnProcess === spawn && (!existsSync(python) || !existsSync(worker)))) {
         fail('NOT_INSTALLED');
         return;

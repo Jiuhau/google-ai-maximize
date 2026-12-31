@@ -11,6 +11,7 @@ import { aiModeAccounts, aiModeStatus, notePause, noteQuota, noteRest, noteSucce
 import { localTime } from './aistudio-accounts.js';
 import { environmentKeys, recordTiming } from './gemini/direct.js';
 import { refusal } from './refusals.js';
+import { installer, venvPython } from './platform.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const worker = join(root, 'direct', 'aimode.py');
@@ -54,7 +55,7 @@ const reasons = {
   INVALID_PROFILE: '专用浏览器目录无效，请检查账号配置。',
   INVALID_PROXY: '代理地址无效，请检查 GAM_PROXY。',
   INVALID_REQUEST: '请求内容无效。',
-  NOT_INSTALLED: '缺少 Python 环境，请在项目目录运行 .\\install.cmd。',
+  NOT_INSTALLED: '缺少 Python 环境，请在项目目录运行 ' + installer + '。',
   CONSENT_REQUIRED: 'AI Mode 有需要账号本人同意的内容，服务不代点。',
   PAGE_CHANGED: 'Google 的页面或回复和预期不一样，可能改版了。',
   MODEL_UNAVAILABLE: '没能在页面上选中指定的模型。',
@@ -114,7 +115,7 @@ function spawnWorker(home, request, signal, spawnProcess, onSubmitted) {
     let submitted = false;
     const fail = (code, state = submitted ? 'unknown' : 'notStarted', detail, more) =>
       reject(Object.assign(new AiModeError(code, state, detail, undefined, request.accountId), more));
-    const python = process.env.GAM_DIRECT_PYTHON || join(root, 'direct', '.venv', 'Scripts', 'python.exe');
+    const python = process.env.GAM_DIRECT_PYTHON || venvPython(root);
     if (spawnProcess === spawn && !existsSync(python)) return fail('NOT_INSTALLED');
     if (signal.aborted) return fail('WORKER_TIMEOUT');
     let child;

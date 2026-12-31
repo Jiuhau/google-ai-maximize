@@ -7,6 +7,7 @@ import { readInput } from './cli-input.js';
 import { loginNotices } from './login-watch.js';
 import { dataHome } from './data-home.js';
 import { unfinished as pending } from './task-state.js';
+import { installer } from './platform.js';
 
 const usage = [
   'login [account]',
@@ -64,7 +65,7 @@ async function readConnection() {
   if (!port || port[0] !== url || Number(port[1]) > 65535 ||
       typeof token !== 'string' || token.match(/^[A-Za-z0-9._~+/-]+=*$/)?.[0] !== token) {
     // Preserve the error message for existing runCli integrations.
-    throw Object.assign(new Error('连接信息无效，请在项目目录运行 .\\install.cmd 重启服务。'), {
+    throw Object.assign(new Error('连接信息无效，请在项目目录运行 ' + installer + ' 重启服务。'), {
       cliHint: '连接信息无效，请运行 gmax doctor 检查服务，按提示修复。',
     });
   }

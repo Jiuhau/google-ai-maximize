@@ -11,15 +11,17 @@ import { clients, handshake, root, noUsableRegistration } from '../src/setup-cli
 import { drain } from '../src/setup-drain.js';
 import { prepare } from '../src/setup-update.js';
 import { diagnose, repair } from '../src/doctor.js';
+import { installer, installerFix, venvPython, windows } from '../src/platform.js';
 
 function fixture(t) {
   const base = mkdtempSync(join(tmpdir(), 'gam-setup-'));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const home = join(base, 'home');
-  const env = { USERPROFILE: base, LOCALAPPDATA: base, SystemRoot: process.env.SystemRoot,
+  const env = { USERPROFILE: base, HOME: base, LOCALAPPDATA: base, SystemRoot: process.env.SystemRoot,
     TEMP: base, TMP: base, GAM_HOME: home, PATH: join(root, 'bin') };
   for (const name of ['.cursor', '.codex', '.claude', 'home']) mkdirSync(join(base, name));
-  const python = process.env.PYTHON_EXAMPLE || spawnSync(process.platform === 'win32' ? 'python.exe' : 'python3',
+  // The project's own interpreter when it is installed: a system one may be too old for the script.
+  const python = process.env.PYTHON_EXAMPLE || [venvPython(root)].find(existsSync) || spawnSync(process.platform === 'win32' ? 'python.exe' : 'python3',
     ['-I', '-B', '-c', 'import sys;print(sys.executable)'], { encoding: 'utf8' }).stdout?.trim();
   assert.ok(python);
   return { base, home, env, python, read: (action, target) => clients({ env, action, target, python }) };
@@ -84,10 +86,11 @@ test('stale paths need explicit repair, including when client command is unavail
 
 test('doctor checks the local heartbeat, initialization and essential MCP tools', async t => {
   const { read, env, home, python, base } = fixture(t);
-  const chrome = join(base, 'Google', 'Chrome', 'Application');
+  const chrome = windows ? join(base, 'Google', 'Chrome', 'Application')
+    : join(base, 'Applications', 'Google Chrome.app', 'Contents', 'MacOS');
   mkdirSync(chrome, { recursive: true });
-  writeFileSync(join(chrome, 'chrome.exe'), '');
-  for (const cmd of ['node.exe', 'npm.cmd', 'uv.exe']) writeFileSync(join(base, cmd), '');
+  writeFileSync(join(chrome, windows ? 'chrome.exe' : 'Google Chrome'), '');
+  for (const cmd of windows ? ['node.exe', 'npm.cmd', 'uv.exe'] : ['node', 'npm', 'uv']) writeFileSync(join(base, cmd), '');
   env.PATH += delimiter + base;
   const names = ['account.login', 'task.get'];
   const calls = [];
@@ -125,7 +128,7 @@ test('doctor checks the local heartbeat, initialization and essential MCP tools'
   writeFileSync(join(home, 'connection.json'), '{}');
   assert.equal(await handshake(home, env), false);
   assert.match((await diagnose(home, opt))[0], /--fix service/);
-  assert.match((await diagnose(home, { env: { ...env, PATH: '' }, python: 'absent' }))[0], /install.cmd -Fix environment/);
+  assert.match((await diagnose(home, { env: { ...env, PATH: '' }, python: 'absent' }))[0], new RegExp(installerFix('environment').replace(/[.\\]/g, '\\$&')));
 });
 
 test('repair rejects unknown targets and propagates errors without exposing output', async () => {
@@ -136,7 +139,7 @@ test('repair rejects unknown targets and propagates errors without exposing outp
       args = argv;
       return { status: 1, stderr: 'private' };
     } }), /修复未完成/);
-    assert.deepEqual(args.slice(-2), ['-Fix', target]);
+    assert.deepEqual(args.slice(-2), [windows ? '-Fix' : '--fix', target]);
   }
 });
 
@@ -249,20 +252,18 @@ test('fresh failure offers to resume and never claims an old version', t => {
   const { base, home } = fixture(t);
   const root = join(base, 'initial'), stage = join(base, 'source');
   mkdirSync(stage);
-  writeFileSync(join(stage, 'install.cmd'), '');
+  writeFileSync(join(stage, installer), '');
   assert.throws(() => prepare({ home, root, stage, run() { throw Error(); } }), /首次安装.*续装/);
-  assert.ok(existsSync(join(root, 'install.cmd')));
+  assert.ok(existsSync(join(root, installer)));
 });
 
-test('fast forward keeps the main checkout and linked worktree metadata through health rollback', {
-  skip: process.platform !== 'win32',
-}, t => {
+test('fast forward keeps the main checkout and linked worktree metadata through health rollback', t => {
   const { base, home } = fixture(t);
   const root = join(base, 'source with spaces'), stage = join(base, 'download');
   const env = { ...process.env, GIT_CONFIG_GLOBAL: join(base, 'empty'), GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: 'Example', GIT_AUTHOR_EMAIL: 'example@example.invalid',
     GIT_COMMITTER_NAME: 'Example', GIT_COMMITTER_EMAIL: 'example@example.invalid' };
-  const git = (cwd, ...args) => execFileSync('git.exe', ['-C', cwd, ...args], {
+  const git = (cwd, ...args) => execFileSync(windows ? 'git.exe' : 'git', ['-C', cwd, ...args], {
     env, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
   }).trim();
   mkdirSync(root);

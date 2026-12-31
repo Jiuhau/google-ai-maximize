@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { stagedBytes, withStage } from './gemini/direct/media.js';
 import { inspectMedia } from './gemini/features/media-bytes.js';
 import { refusal } from './refusals.js';
+import { localPath } from './platform.js';
 
 const worker = join(fileURLToPath(new URL('../', import.meta.url)), 'direct', 'aistudio_video.py');
 const models = ['gemini-omni-1.2-flash'];
@@ -23,7 +24,7 @@ const seconds = 10;
 
 const inputSchema = (requestId, accountId) => z.strictObject({
   prompt: z.string().min(1).max(10_000).refine(value => value.trim().length > 0, '不能为空白').describe('视频内容，声音和镜头也写在这里'),
-  images: z.array(z.string().max(250).regex(/^[A-Za-z]:[\\/][^"\r\n]+$/)).min(1).max(3).optional()
+  images: z.array(z.string().max(250).regex(localPath())).min(1).max(3).optional()
     .describe('参考图，本机图片的绝对路径；会存进账号的 Google Drive'),
   durationSeconds: z.literal(seconds).default(seconds).describe(`时长（秒），只能是 ${seconds}：在网页上改过时长就一直不出片`),
   aspectRatio: z.enum(['16:9', '9:16']).optional().describe('宽:高，不填由页面自动定'),

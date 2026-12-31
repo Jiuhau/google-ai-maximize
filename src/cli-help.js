@@ -12,6 +12,7 @@ import { createFlowMusicTools } from './flowmusic.js';
 import { createFlowTools } from './flow.js';
 import { contracts as notebookTools } from './notebook-contracts.js';
 import { echoTool } from './tools/echo.js';
+import { samplePath, windows } from './platform.js';
 
 const unsupported = '本机订阅直连账号不支持（只有网页账号实现过），现在调用会被拒';
 
@@ -572,9 +573,20 @@ export function operationsFor(name) {
   }));
 }
 
-export function exampleInput(name, operation) {
+// The examples are written once, with Windows paths, and that is how the field page prints
+// them. Everything else gets them with the paths of the system it runs on.
+function pageExample(name, operation) {
   const fields = guides[name].examples[operation];
   return fields && (single.has(name) ? fields : { operation, ...fields });
+}
+
+const native = value => typeof value === 'string' ? (/^[A-Za-z]:[\\/]/.test(value) ? samplePath(value) : value)
+  : Array.isArray(value) ? value.map(native)
+    : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, native(item)]))
+      : value;
+
+export function exampleInput(name, operation) {
+  return native(pageExample(name, operation));
 }
 
 function split(shape) {
@@ -618,7 +630,8 @@ export function helpText(name, operation) {
     const input = item.supported && exampleInput(name, item.name);
     if (input) lines.push('  示例（在项目目录里执行）：', '    ' + command(name, input));
   }
-  lines.push('', 'PowerShell 里先执行：', ...encodingLines.map(line => '  ' + line),
+  // Only a Windows console needs to be told to send and show UTF-8.
+  lines.push('', ...(windows ? ['PowerShell 里先执行：', ...encodingLines.map(line => '  ' + line)] : []),
     '--wait 会一直等到出结果；不加则先返回任务号 id，之后用 node src/main.js get <任务号> --wait 查。');
   return lines.join('\n');
 }
@@ -666,7 +679,7 @@ export function renderMarkdown() {
     if (notes.length) lines.push('', ...notes.map(item => `- \`${item.name}\`：${item.note}`));
     lines.push('', '```powershell');
     for (const item of all.filter(item => item.supported)) {
-      const input = exampleInput(name, item.name);
+      const input = pageExample(name, item.name);
       if (input) lines.push(command(name, input));
     }
     lines.push('```');

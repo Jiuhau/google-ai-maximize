@@ -50,12 +50,17 @@ export function failureCode(text) {
 
 // Gemini's own words as they may appear in an error message: one line, cut short, and
 // without links, addresses, local paths or Google's IDs.
+// Local paths as macOS writes them. Windows keeps to its own form above.
+const posixPath = process.platform === 'win32' ? /(?!)/g
+  : /(?<![\w.:/])\/(?:Users|home|private|var|tmp|Volumes|Applications|Library|opt)\/[^\s，。！？"'<>]+/g;
+
 export function quoted(text) {
   if (typeof text !== 'string') return '';
   return text
     .replace(/https?:\/\/[^\s，。！？、）》」"'<>]+/gi, '[链接]')
     .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, '[邮箱]')
     .replace(/\b[A-Za-z]:\\[^\s，。！？"'<>]+/g, '[路径]')
+    .replace(posixPath, '[路径]')
     .replace(/\b(?:c|r|rc)_[A-Za-z0-9_-]{8,}/g, '[编号]')
     .replace(/[A-Za-z0-9_+/=-]{32,}/g, '[长串]')
     .replace(/[\p{Cc}\s]+/gu, ' ').trim().slice(0, 200);

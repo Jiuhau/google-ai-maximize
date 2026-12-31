@@ -13,6 +13,7 @@ import { inspectAccount, eligibility } from './provider.js';
 import { conversations } from './access/conversations.js';
 import { tasksMark } from './longrun/tasks-link.js';
 import { openSession, checkTarget, permissionDiagnostic, BrowserError } from './browser/session.js';
+import { venvPython } from '../platform.js';
 
 export class OnboardError extends Error {}
 const fail = message => { throw new OnboardError(message); };
@@ -261,14 +262,15 @@ function status(account, sample, blocked) {
 // to the terminal; the last output line is the verified state.
 function runConnect(home, id) {
   const root = fileURLToPath(new URL('../../', import.meta.url));
-  const python = path.join(root, 'direct', '.venv', 'Scripts', 'python.exe');
+  const python = venvPython(root);
   if (!fs.existsSync(python)) fail('Python environment missing. Run: uv sync --frozen --project direct --python 3.13');
   // The same proxy default as direct-check.cmd --login.
   const env = { ...process.env, GAM_HOME: home,
     PYTHONUTF8: '1' };
   return new Promise((resolve, reject) => {
     const child = spawn(python, ['-I', path.join(root, 'direct', 'connect.py'), '--account', id],
-      { cwd: root, env, stdio: ['ignore', 'pipe', 'inherit'] });
+      // Outside Windows the owner may end the wait from the terminal: see OwnerSignal in direct/dedicated_browser.py.
+      { cwd: root, env, stdio: [process.platform === 'win32' ? 'ignore' : 'inherit', 'pipe', 'inherit'] });
     let output = '';
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', chunk => { output = (output + chunk).slice(-4096); });

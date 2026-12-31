@@ -12,6 +12,7 @@ import { environmentKeys, recordTiming } from './gemini/direct.js';
 import { stagedBytes, withStage } from './gemini/direct/media.js';
 import { inspectMedia, maxMediaBytes } from './gemini/features/media-bytes.js';
 import { refusal } from './refusals.js';
+import { installer, venvPython } from './platform.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const worker = join(root, 'direct', 'flowmusic.py');
@@ -143,7 +144,7 @@ const reasons = {
   INVALID_PROXY: '代理地址无效，请检查 GAM_PROXY。',
   INVALID_REQUEST: '请求内容无效。',
   INVALID_HOME: '数据目录无效。',
-  NOT_INSTALLED: '缺少 Python 环境，请在项目目录运行 .\\install.cmd。',
+  NOT_INSTALLED: '缺少 Python 环境，请在项目目录运行 ' + installer + '。',
   CREDITS_EXHAUSTED: 'Flow Music 的积分不够，没有发送。',
   GENERATION_FAILED: 'Flow Music 说这次没有做出歌曲。',
   NO_SONG: 'Flow Music 回了话，但没有生成歌曲。',
@@ -218,7 +219,7 @@ function spawnWorker(home, request, accepts, signal, spawnProcess, onSubmitted) 
     let submitted = false;
     const fail = (code, state = submitted ? 'unknown' : 'notStarted', detail) =>
       reject(new FlowMusicError(code, state, detail, request.accountId));
-    const python = process.env.GAM_DIRECT_PYTHON || join(root, 'direct', '.venv', 'Scripts', 'python.exe');
+    const python = process.env.GAM_DIRECT_PYTHON || venvPython(root);
     if (spawnProcess === spawn && !existsSync(python)) return fail('NOT_INSTALLED');
     if (signal.aborted) return fail('WORKER_TIMEOUT');
     let child;

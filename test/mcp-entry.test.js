@@ -36,7 +36,7 @@ test('first steps are terminal-only, repairs require a single known target', asy
     import children from 'node:child_process';
     import { syncBuiltinESMExports } from 'node:module';
     children.spawnSync = (_, args) => {
-      if (args.at(-2) === '-Fix') console.log('requested ' + args.at(-1));
+      if (['-Fix', '--fix'].includes(args.at(-2))) console.log('requested ' + args.at(-1));
       return { status: 1 };
     };
     syncBuiltinESMExports();

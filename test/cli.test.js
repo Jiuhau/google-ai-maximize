@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { installer } from '../src/platform.js';
 
 const token = 'test-secret-credential';
 const cliUrl = new URL('../src/cli.js', import.meta.url).href;
@@ -142,7 +143,7 @@ test('CLI maps commands, reads stdin and handles failures safely', async t => {
     const result = await invoke(home, ['tools']);
     assert.equal(result.code, 1);
     assert.equal(result.stdout, '');
-    assert.equal(JSON.parse(result.stderr).error, '连接信息无效，请在项目目录运行 .\\install.cmd 重启服务。');
+    assert.equal(JSON.parse(result.stderr).error, '连接信息无效，请在项目目录运行 ' + installer + ' 重启服务。');
   }
   assert.equal(requests.length, 0);
 

@@ -7,16 +7,20 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { dataHome, ignoredHome } from '../src/data-home.js';
+import { localData, venvPython } from '../src/platform.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
 function fixture(t) {
   const base = mkdtempSync(join(tmpdir(), 'gam-home-'));
   t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
-  const env = { ...process.env, LOCALAPPDATA: base };
+  // Each system keeps local data somewhere else under the user's own directory.
+  const env = { ...process.env, LOCALAPPDATA: base, HOME: base };
   delete env.GAM_HOME;
-  const service = join(base, 'Google AI Maximize Direct');
-  const legacy = join(base, 'Google AI Maximize');
+  delete env.XDG_DATA_HOME;
+  const local = localData(env);
+  const service = join(local, 'Google AI Maximize Direct');
+  const legacy = join(local, 'Google AI Maximize');
   const enrol = (home, name = 'accounts.json') => {
     mkdirSync(home, { recursive: true });
     writeFileSync(join(home, name), '[]');
@@ -41,8 +45,8 @@ test('one data directory is chosen, and GAM_HOME always wins', t => {
   assert.equal(ignoredHome({ ...env, GAM_HOME: own }), undefined);
 });
 
-const python = [join(root, 'direct/.venv/Scripts/python.exe'), join(root, '../../direct/.venv/Scripts/python.exe')]
-  .find(existsSync) ?? 'python';
+const python = [venvPython(root), venvPython(join(root, '../..'))].find(existsSync)
+  ?? (process.platform === 'win32' ? 'python' : 'python3');
 
 test('the Python entry points follow the same rule', t => {
   const { env, service, legacy, enrol } = fixture(t);

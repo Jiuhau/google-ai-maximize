@@ -6,10 +6,11 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { dataHome } from './data-home.js';
+import { installer } from './platform.js';
 
 const requestLimit = 1024 * 1024;
 const responseLimit = 4 * 1024 * 1024;
-const unavailable = 'Google AI Maximize 服务未连接，请用 gmax doctor 核对服务和客户端接入。缺少命令时在项目目录运行 .\\install.cmd，再重新连接 MCP。';
+const unavailable = 'Google AI Maximize 服务未连接，请用 gmax doctor 核对服务和客户端接入。缺少命令时在项目目录运行 ' + installer + '，再重新连接 MCP。';
 const methods = new Set([
   'initialize', 'notifications/initialized', 'ping', 'tools/list', 'tools/call',
   'prompts/list', 'prompts/get', 'resources/list', 'resources/templates/list', 'resources/read',

@@ -2,7 +2,7 @@ import { watchLogins } from './login-watch.js';
 import http from 'node:http';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { fstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runCli } from './cli.js';
 import { listenLoopback } from './listen.js';
@@ -191,6 +191,13 @@ async function serve() {
         process.once('SIGINT', stop);
         process.once('SIGTERM', stop);
         server.once('error', fail);
+        // Windows ends a supervised service together with its supervisor. Elsewhere the
+        // supervisor holds the other end of this pipe open, and its closing says the same.
+        // Node.js hands a child its pipe as a socket. Anything else was not opened by a supervisor.
+        if (process.argv[3] === '--supervised' && process.platform !== 'win32') {
+          const input = fstatSync(0);
+          if (input.isSocket() || input.isFIFO()) process.stdin.once('end', stop).once('error', stop).resume();
+        }
       });
     } finally {
       process.off('SIGINT', stop);

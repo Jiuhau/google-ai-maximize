@@ -1,10 +1,12 @@
-// Keeps the service of this checkout running for the logon task made by register.ps1.
-// See docs/release-direct.md. Stop it with rollback.ps1.
+// Keeps the service of this checkout running for the logon task made by register.ps1, or for
+// the launch agent made by register.sh. See docs/release-direct.md. Stop it with rollback.ps1
+// or rollback.sh.
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, closeSync, mkdirSync, openSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dataHome } from '../../src/data-home.js';
+import { nodePath } from '../../src/platform.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const rehearse = process.argv.includes('--rehearse');
@@ -32,8 +34,10 @@ function run() {
   const output = openSync(log, 'a');
   const started = Date.now();
   // The extra argument tells rollback.ps1 which service processes are ours.
-  const child = spawn(process.execPath, [join(root, 'src', 'main.js'), 'serve', '--supervised'],
-    { cwd: root, env, stdio: ['ignore', output, output], windowsHide: true });
+  const child = spawn(nodePath(), [join(root, 'src', 'main.js'), 'serve', '--supervised'],
+    // Windows ends the service with this process. Elsewhere it watches this pipe close instead.
+    { cwd: root, env, stdio: [process.platform === 'win32' ? 'ignore' : 'pipe', output, output], windowsHide: true });
+  child.stdin?.on('error', () => {});
   closeSync(output);
   note(`service started, pid ${child.pid}`);
   child.on('error', error => note(error.message));

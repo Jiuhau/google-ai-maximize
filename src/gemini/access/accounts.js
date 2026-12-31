@@ -9,6 +9,7 @@ import { published as modelNames } from '../model-names.js';
 import { secondsFor } from '../media-options.js';
 import { featureOperations, featureReads, impliedReads } from '../direct/registry.js';
 import { longrunOperations, longrunReads } from '../longrun/registry.js';
+import { installer } from '../../platform.js';
 
 export function routes(registry) {
   const available = new Map();
@@ -62,7 +63,7 @@ export function directProbeReason(error, id = error?.accountId) {
     case 'INVALID_PROFILE': return 'INVALID_PROFILE: 专用浏览器目录无效。';
     case 'IDENTITY_MISMATCH': return 'SDK account identity mismatch';
     case 'NOT_INSTALLED':
-    case 'ERR_MODULE_NOT_FOUND': return '缺少直连组件，请在项目目录运行 .\\install.cmd。';
+    case 'ERR_MODULE_NOT_FOUND': return '缺少直连组件，请在项目目录运行 ' + installer + '。';
     case 'WORKER_TIMEOUT': return 'WORKER_TIMEOUT: 账号检查超时，没有提交任何内容，稍后会自动再查。';
     case 'AMBIGUOUS': return 'AMBIGUOUS: 找到不止一个相同内容的对话，分不清哪个是这次提交。';
     case 'LOOKALIKE': return 'LOOKALIKE: 提交的同一时刻有一个对不上的新对话或新提醒，不能断定没有提交，需要人工核对。';
