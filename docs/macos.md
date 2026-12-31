@@ -25,11 +25,13 @@
 | launchd 自启、`gmax status`、本机回显、`gmax doctor` 及各项 `--fix` | 通过 |
 | 向 Claude Code 和 Codex 登记 MCP | 通过 |
 | 登录窗口、专用 Chrome 登录、登记账号（Pro 订阅账号） | 通过 |
-| Gemini 对话 | 通过 |
+| Gemini 对话、联网搜索、本机文件分析、图片生成并保存 | 通过 |
+| Notebook 列出和新建笔记本、添加本机文件来源、带引用问答 | 通过 |
+| Flow Music 生成并保存 WAV | 通过 |
 | Gemini、Notebook、Flow Music 的额度和档位读取 | 通过 |
 | 两套离线测试，含用真实 Chrome 无头读取假 cookie 的专用浏览器测试 | 通过 |
 
-其余操作（Gemini 的搜索、调研和媒体生成，Notebook 的来源、问答和成品，Flow Music 的生成和编辑）走的是同一套账号、会话和进程机制，但**没有在 macOS 上逐项验收**，功能覆盖表里的记录都来自 Windows。遇到问题请提 Issue，附 `gmax doctor` 的输出（不要附连接文件和账号信息）。
+其余操作（Gemini 的调研、视频、音乐、画布、学习材料、多步任务和提醒，Notebook 的研究和成品，Flow Music 的改编、延长和分轨）走的是同一套账号、会话和进程机制，但**没有在 macOS 上逐项验收**，功能覆盖表里的记录都来自 Windows。遇到问题请提 Issue，附 `gmax doctor` 的输出（不要附连接文件和账号信息）。
 
 ## 安装
 
