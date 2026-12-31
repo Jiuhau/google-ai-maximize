@@ -6,7 +6,7 @@ cookies (`sb-sb-auth-token.0` and `.1`); the access token lasts an hour and come
 token and the site's public `apikey`.
 
 So the session is read once, headlessly, from the account's own dedicated browser, and saved under
-the data directory: DPAPI, current user only, its own entropy, one file per account. From then on
+the data directory: sealed for the current user (seal.py), its own entropy, one file per account. From then on
 it renews itself over HTTP and the browser is not needed. Nothing here reaches a message, a log or
 the command line. The service's own data directory is only read for the dedicated browser.
 
@@ -26,6 +26,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import dedicated_browser as browser
+import seal
 from vault import Failure, busy, digest, shared_file, default_home
 
 PAGE = "https://www.flowmusic.app/"
@@ -49,7 +50,7 @@ def store_path(account):
 
 
 def _entropy(path):
-    return ("gam-flowmusic-v1:" + os.path.normcase(str(path))).encode()
+    return ("gam-flowmusic-v1:" + seal.path_key(path)).encode()
 
 
 def _claim(token):
@@ -131,13 +132,11 @@ def fresh(session, now=None, margin=MARGIN):
 
 
 def save(account, sid, session):
-    import win32crypt
-
     path = store_path(account)
     path.parent.mkdir(parents=True, exist_ok=True)
     clear = json.dumps({"version": VERSION, "identity": digest(sid), "savedAt": time.time(),
                         "session": session})
-    blob = win32crypt.CryptProtectData(clear.encode(), "GAM Flow Music", _entropy(path), None, None, 1)
+    blob = seal.protect(clear.encode(), "GAM Flow Music", _entropy(path))
     with tempfile.NamedTemporaryFile(dir=path.parent, delete_on_close=False, suffix=".tmp") as tmp:
         tmp.write(blob)
         tmp.flush()
@@ -149,11 +148,9 @@ def save(account, sid, session):
 
 def load(account, sid):
     """The saved session for this account's current Google sign-in, or None."""
-    import win32crypt
-
     path = store_path(account)
     try:
-        _, clear = win32crypt.CryptUnprotectData(shared_file(path.read_bytes), _entropy(path), None, None, 1)
+        clear = seal.unprotect(shared_file(path.read_bytes), _entropy(path))
         saved = json.loads(clear)
         if saved["version"] != VERSION or saved["identity"] != digest(sid):
             return None
@@ -212,11 +209,9 @@ def from_browser(vault):
 @contextmanager
 def renewing(vault):
     """Serialize token rotation with interactive sign-in, independently of generations."""
-    import msvcrt
     with vault.path.with_suffix(".music.lockfile").open("a+b") as lock:
-        lock.seek(0)
         try:
-            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            seal.try_lock(lock)
         except OSError:
             raise busy() from None
         yield

@@ -682,6 +682,7 @@ class SpeechTests(WorkerCase):
             self.assertEqual((error["code"], error["remoteState"], window.sent), (code, "notStarted", 0))
 
 
+@unittest.skipUnless(sys.platform == "win32", "the window is started through Windows")
 class LaunchTests(unittest.TestCase):
     def test_the_browser_is_started_without_the_offer_to_restore_pages(self):
         window = studio.Window.__new__(studio.Window)

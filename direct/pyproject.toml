@@ -6,10 +6,11 @@ dependencies = [
     "gemini-webapi==2.1.1",
     "comtypes>=1.4.13; sys_platform == 'win32'",
     "pywin32>=310; sys_platform == 'win32'",
+    "cryptography>=45; sys_platform == 'darwin'",
     "notebooklm-py==0.8.7",
     "httpx[socks]==0.28.1",
 ]
 
 [tool.uv]
 package = false
-environments = ["sys_platform == 'win32'"]
+environments = ["sys_platform == 'win32'", "sys_platform == 'darwin'"]

@@ -1,4 +1,4 @@
-"""Current-user DPAPI storage. No account identifiers in filenames or messages."""
+"""Storage sealed for the current user (see seal.py). No account identifiers in filenames or messages."""
 
 import hashlib
 import json
@@ -11,6 +11,8 @@ import time
 from contextlib import contextmanager, suppress
 from copy import deepcopy
 from pathlib import Path
+
+import seal
 
 
 class Failure(Exception):
@@ -57,12 +59,21 @@ def valid(value):
     return isinstance(value, str) and bool(value.strip()) and "\0" not in value
 
 
+def local_data():
+    """Where this user's applications keep local data. Same as src/platform.js."""
+    if seal.WINDOWS:
+        return Path(os.environ["LOCALAPPDATA"])
+    if seal.MAC:
+        return Path.home() / "Library" / "Application Support"
+    return Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+
+
 def default_home():
     """Same rule as src/data-home.js: one directory, never a mix of the two."""
     root = os.getenv("GAM_HOME")
     if root:
         return root
-    base = Path(os.environ["LOCALAPPDATA"])
+    base = local_data()
     service, legacy = base / "Google AI Maximize Direct", base / "Google AI Maximize"
 
     def has_accounts(home):
@@ -98,21 +109,18 @@ class Vault:
         self.account = account
         self.path = root / (digest(account) + ".dpapi")
         self.profile = root / "browser-profiles" / account
-        self.entropy = ("gam-direct-v1:" + os.path.normcase(str(self.path))).encode()
+        self.entropy = ("gam-direct-v1:" + seal.path_key(self.path)).encode()
 
     @contextmanager
     def locked(self, *, create=False):
         if not create and not self.path.is_file():
             raise login_required()
-        import msvcrt
-
         if create:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-        # Windows releases the byte-range lock even if the parent kills this worker.
+        # The system releases the lock even if the parent kills this worker.
         with self.path.with_suffix(".lockfile").open("a+b") as lock:
-            lock.seek(0)
             try:
-                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                seal.try_lock(lock)
             except OSError:
                 raise busy() from None
             self._lock = lock
@@ -142,12 +150,9 @@ class Vault:
         From here on `save` only leaves a note of what this request added (see `absorb`): the
         saved state belongs to whoever holds the account now.
         """
-        import msvcrt
-
         self.save(state)
         self._base = deepcopy(state)
-        self._lock.seek(0)
-        msvcrt.locking(self._lock.fileno(), msvcrt.LK_UNLCK, 1)
+        seal.unlock(self._lock)
 
     def absorb(self, state):
         """Take over what earlier requests noted after giving the account back."""
@@ -174,11 +179,7 @@ class Vault:
                 state[section] = {**(state.get(section) or {}), **rows}
 
     def _read(self, path):
-        import win32crypt
-
-        blob = shared_file(path.read_bytes)
-        _, clear = win32crypt.CryptUnprotectData(blob, self.entropy, None, None, 1)
-        return json.loads(clear)
+        return json.loads(seal.unprotect(shared_file(path.read_bytes), self.entropy))
 
     def load(self):
         try:
@@ -211,12 +212,8 @@ class Vault:
             self._write(self.path.with_suffix(f".{secrets.token_hex(8)}.late"), note)
 
     def _write(self, path, state):
-        import win32crypt
-
-        blob = win32crypt.CryptProtectData(
-            json.dumps(state, allow_nan=False).encode(), "GAM direct", self.entropy,
-            None, None, 1  # CRYPTPROTECT_UI_FORBIDDEN, current user only
-        )
+        # Current user only.
+        blob = seal.protect(json.dumps(state, allow_nan=False).encode(), "GAM direct", self.entropy)
         with tempfile.NamedTemporaryFile(dir=self.path.parent, delete_on_close=False,
                                          suffix=".tmp") as tmp:
             tmp.write(blob)

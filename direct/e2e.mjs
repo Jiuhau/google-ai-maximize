@@ -5,9 +5,10 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { venvPython } from '../src/platform.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const python = process.env.GAM_DIRECT_PYTHON || path.join(root, 'direct', '.venv', 'Scripts', 'python.exe');
+const python = process.env.GAM_DIRECT_PYTHON || venvPython(root);
 assert.ok(existsSync(python), 'Install direct/.venv, or point GAM_DIRECT_PYTHON at one, before running this test.');
 const temporary = mkdtempSync(path.join(root, '.direct-e2e-'));
 const project = path.join(temporary, 'project');

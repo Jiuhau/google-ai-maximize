@@ -77,7 +77,8 @@ class GoogleAddressTests(unittest.IsolatedAsyncioTestCase):
 class LoginTests(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.dict(os.environ, GAM_HOME=str(self.home)))
+        # Every pool's page is stood in for here, also on a system that cannot open them all.
+        self.enterContext(patch.dict(os.environ, GAM_HOME=str(self.home), GAM_ALL_POOLS="1"))
         self.vault = Vault("sample")
         with self.vault.locked(create=True):
             self.original = self.vault.credentials("fixture-original", "")
@@ -201,7 +202,7 @@ class LoginTests(unittest.TestCase):
         self.open.assert_called_once()
 
         self.assertIn("用你想接入的、有 Google AI Pro 或 Ultra 订阅的 Google 账号", self.console.getvalue())
-        self.assertIn("这个窗口别关，关掉 Chrome 后会自动继续", self.console.getvalue())
+        self.assertIn("这个窗口别关，" + browser.closing_note("Chrome"), self.console.getvalue())
         self.assertIn("正在核对登录和额度，请先别关这个窗口。", self.console.getvalue())
         self.assertTrue(self.console.getvalue().endswith(
             "部分登录完成。\n已登录：Gemini、AI Mode、Flow、Flow Music、Notebook\n"

@@ -3,7 +3,9 @@ import asyncio
 import json
 import os
 import re
+import signal
 import subprocess
+import sys
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -12,15 +14,20 @@ from urllib.parse import urlsplit
 from vault import HOST, Failure, login_required, valid
 
 GEMINI = "https://gemini.google.com/"
+WINDOWS = sys.platform == "win32"
 BROWSERS = {
     "chrome": ("Google", "Chrome", "Application", "chrome.exe"),
     "edge": ("Microsoft", "Edge", "Application", "msedge.exe"),
+} if WINDOWS else {
+    "chrome": ("Google Chrome.app", "Contents", "MacOS", "Google Chrome"),
+    "edge": ("Microsoft Edge.app", "Contents", "MacOS", "Microsoft Edge"),
 }
 
 
 def executable(name):
-    for base in (os.getenv("ProgramFiles"), os.getenv("ProgramFiles(x86)"),
-                 os.getenv("LOCALAPPDATA")):
+    bases = ((os.getenv("ProgramFiles"), os.getenv("ProgramFiles(x86)"), os.getenv("LOCALAPPDATA"))
+             if WINDOWS else ("/Applications", Path.home() / "Applications"))
+    for base in bases:
         if base:
             path = Path(base).joinpath(*BROWSERS[name])
             if path.is_file():
@@ -63,9 +70,43 @@ def browser_profile(vault, *, create=False):
     return executable(name), root / "data"
 
 
+class Owned:
+    """A process of a dedicated browser, under the names the Windows query gives it."""
+
+    def __init__(self, pid, parent):
+        self.ProcessId, self.ParentProcessId = pid, parent
+
+    def Terminate(self):
+        os.kill(self.ProcessId, signal.SIGKILL)
+
+
+def _own_processes():
+    """(pid, parent, command line) for each process of this user."""
+    try:
+        # Without a UTF-8 locale, as under launchd, ps spells every non-ASCII letter of a path
+        # as an escape and no profile outside ASCII would ever be recognized.
+        text = subprocess.run(["/bin/ps", "-x", "-ww", "-o", "pid=,ppid=,command="], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20, check=True,
+                              env={**os.environ, "LC_ALL": "en_US.UTF-8"}).stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.SubprocessError):
+        # Never read a failed listing as "nothing is running".
+        raise Failure("BROWSER_UNAVAILABLE", "无法确认专用浏览器进程。") from None
+    for line in text.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+            yield int(parts[0]), int(parts[1]), parts[2]
+
+
 def owned_processes(exe, profile):
     # Chrome may relaunch without elevation, so Popen.pid alone is unreliable.
     # Query only processes explicitly using this exact application-owned profile.
+    if not WINDOWS:
+        # The helpers are programs of their own inside the same application bundle.
+        home = str(exe.parents[2]) + os.sep if len(exe.parents) > 2 else str(exe)
+        flag = f"--user-data-dir={profile}"
+        return [Owned(pid, parent) for pid, parent, command in _own_processes()
+                if command.startswith(home) and command.partition(flag)[1]
+                and command.partition(flag)[2][:1] in ("", " ")]
     import win32com.client
     escaped = (str(profile).replace("\\", "\\\\").replace("'", "\\'")
                .replace("[", "[[]").replace("%", "[%]").replace("_", "[_]"))
@@ -106,9 +147,32 @@ def launch(exe, profile, *args):
                             stderr=subprocess.DEVNULL)
 
 
+class Guard:
+    """Stands in for the Windows job: guard.py ends what it was given when this is closed,
+    and also when this process ends without closing it."""
+
+    def __init__(self):
+        self.watcher = subprocess.Popen(
+            [sys.executable, "-I", "-B", str(Path(__file__).with_name("guard.py"))],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True)
+
+    def add(self, pid):
+        self.watcher.stdin.write(b"%d\n" % pid)
+        self.watcher.stdin.flush()
+
+    def Close(self):
+        with suppress(OSError):
+            self.watcher.stdin.close()
+        with suppress(subprocess.TimeoutExpired):
+            self.watcher.wait(timeout=15)
+
+
 def browser_job():
     # A cancelled Node request can terminate Python without running finally.
     # Windows closes this handle and terminates the owned headless browser.
+    if not WINDOWS:
+        return Guard()
     import win32job
     job = win32job.CreateJobObject(None, "")
     limits = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
@@ -118,6 +182,8 @@ def browser_job():
 
 
 def protect_process(job, pid):
+    if not WINDOWS:
+        return job.add(pid)
     import win32api
     import win32con
     import win32job
@@ -129,6 +195,74 @@ def protect_process(job, pid):
             win32job.AssignProcessToJobObject(job, handle)
     finally:
         handle.Close()
+
+
+def quit_browser(exe, profile, patience=10):
+    """Have a dedicated browser end the way its own Quit does, so that it saves its session."""
+    owned = owned_processes(exe, profile)
+    pids = {item.ProcessId for item in owned}
+    for item in owned:
+        if item.ParentProcessId not in pids:
+            with suppress(OSError):
+                os.kill(item.ProcessId, signal.SIGTERM)
+    deadline = time.monotonic() + patience
+    while owned_processes(exe, profile) and time.monotonic() < deadline:
+        time.sleep(.2)
+    for item in owned_processes(exe, profile):
+        with suppress(OSError):
+            item.Terminate()
+
+
+def hears_enter():
+    """Whether Enter typed in the terminal can reach OwnerSignal."""
+    if not WINDOWS:
+        with suppress(Exception):
+            return sys.stdin.isatty()
+    return False
+
+
+class OwnerSignal:
+    """The owner saying they are finished, where closing the last window does not end the browser.
+
+    macOS keeps an application running without windows. There the owner quits it, or presses
+    Enter in the terminal and it is quit for them.
+    """
+
+    def __init__(self):
+        self.listening = hears_enter()
+        if self.listening:
+            with suppress(Exception):
+                import termios
+                termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)  # nothing typed earlier counts
+
+    def wait(self, seconds):
+        """Up to `seconds`. True as soon as Enter is pressed."""
+        if self.listening:
+            import select
+            with suppress(OSError, ValueError):
+                if not select.select([sys.stdin], [], [], seconds)[0]:
+                    return False
+                if sys.stdin.readline():
+                    return True
+            self.listening = False  # the input is gone: only quitting the browser counts now
+            return False
+        time.sleep(seconds)
+        return False
+
+
+def closing_step(browser):
+    """What the owner does when finished, in the words of the system they are on."""
+    if WINDOWS:
+        return f"关闭整个{browser}窗口"
+    quit = f"按 ⌘Q 退出{browser.strip()}（只关窗口不算退出）"
+    # Enter only counts where OwnerSignal can hear it.
+    return quit + "，或回到终端按回车" if hears_enter() else quit
+
+
+def closing_note(title):
+    if WINDOWS:
+        return f"关掉 {title} 后会自动继续"
+    return f"退出 {title} 或在这里按回车后会自动继续" if hears_enter() else f"退出 {title} 后会自动继续"
 
 
 def interactive_login(vault, *pages):

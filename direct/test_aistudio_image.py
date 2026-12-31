@@ -180,7 +180,7 @@ class ImageTests(WorkerCase):
         opened = self.opened
         for fields in (dict(prompt=" "), dict(background="red"), dict(files="a.png"), dict(stagingDir="Z:/none"), dict(aspectRatio=1)):
             self.assertEqual(self.draw(window, **fields)["error"]["code"], "INVALID_REQUEST")
-        self.assertEqual(self.draw(window, files=["C:/gone/a.png"])["error"]["code"], "UPLOAD_FAILED")
+        self.assertEqual(self.draw(window, files=["C:/gone/a.png" if os.name == "nt" else "/gone/a.png"])["error"]["code"], "UPLOAD_FAILED")
         self.assertEqual(self.opened, opened)
 
 
