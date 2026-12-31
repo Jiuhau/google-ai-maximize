@@ -300,7 +300,7 @@ test('staged ZIP can move on Windows and recover even when activation exits nonz
     mkdirSync(join(stage, 'src'), { recursive: true });
     mkdirSync(join(stage, 'scripts'));
     writeFileSync(join(stage, 'package.json'), '{"type":"module"}');
-    for (const file of ['setup-update.js', 'data-home.js']) {
+    for (const file of ['setup-update.js', 'data-home.js', 'platform.js']) {
       copyFileSync(join(root, 'src', file), join(stage, 'src', file));
     }
     writeFileSync(join(stage, 'scripts', 'setup-runtime.ps1'), 'exit 0');
